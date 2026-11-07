@@ -28,6 +28,15 @@ set_tests_properties(stageviz.python_documentation stageviz.python_documentation
     TIMEOUT 30
 )
 
+add_test(
+    NAME stageviz.renderman_preflight
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_renderman_preflight.py"
+)
+set_tests_properties(stageviz.renderman_preflight PROPERTIES
+    LABELS "python;regression"
+    TIMEOUT 30
+)
+
 # Reuse the application's sources and dependency settings so Session and its
 # collaborators are tested without replacing them with test doubles. This
 # executable has a QCoreApplication entry point and does not initialize Python.
@@ -74,6 +83,7 @@ foreach(case IN ITEMS
     progressive_material_bindings_api
     render_material_color_spaces_api
     render_scene_index_removal
+    hydra_renderer_discovery
     save_twice_usda
     save_twice_usdc
     save_failure

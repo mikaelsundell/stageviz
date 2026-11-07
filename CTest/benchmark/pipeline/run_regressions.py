@@ -40,6 +40,8 @@ def phases(root, name, performance=False, performance_baseline=None):
         return [('suite', load + extra + "; assert ns['run']() is True")]
     if name == 'testlayers':
         return [('suite', load + "; assert ns['_TEST_RESULT'] is True")]
+    if name == 'testhydrarenderer':
+        return [('discovery', load + "; assert ns['_TEST_RESULT'] is True")]
     if name == 'testpayloadindicator':
         return [('setup', load + "; test=ns['PayloadIndicatorTest'](disposable=True); test.setup()"),
                 ('mute', 'test.mute()'), ('structure', 'test.structure()'), ('cleanup', 'test.cleanup()')]

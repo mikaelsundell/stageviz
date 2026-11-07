@@ -337,6 +337,13 @@ Run them without a build using `python3 CTest/check_python_documentation.py` and
 `python3 CTest/test_python_documentation.py`. These checks do not initialize USD,
 Qt or the viewer, and do not replace behavior regressions or graphics checks.
 
+`stageviz.hydra_renderer_discovery` verifies metadata-only Hydra plugin discovery,
+including repeated enumeration of a registered plugin with a missing library.
+It requires neither RenderMan nor a graphics context. The embedded companion is
+`python/testhydrarenderer.py`. Run `python3 CTest/test_renderman_preflight.py`
+from the repository root for standalone binary compatibility preflight tests.
+See [Hydra rendering](../docs/hydra-renderer.md) for the current phase boundary.
+
 This directory registers native C++ regression tests through CTest. Enable
 them with `BUILD_TESTING=ON` in a configured Stageviz development build. The
 native executable uses a separate `QCoreApplication`; the GUI executable uses

@@ -19,6 +19,7 @@ This document records deliberate boundaries rather than claiming C++ parity.
 | command | Undo/redo/history queries plus selection, composition/layers, metadata, creation, namespace, properties, transforms/pivots and material connection commands | Python functions dispatch commands and return None; they do not return Command objects or generic transactions. Some commands finish asynchronously. Supported attribute values are a limited subset of VtValue. |
 | Render / ViewportCapture | Weak active-viewport access, prim diagnostics, owned color/object-ID snapshots, and the menu's tiled visible-path scan/collection | No public constructors. `capturePaths(accumulate=True)` shares the menu collection; False is a fresh scan without collection changes. Image snapshots use a separate viewport-resolution scan. Capture requires an initialized supported viewport/graphics context. |
 | RenderEngine | Owned offscreen renderer, stage/size/camera setters, selected settings, file rendering, AOV/Hgi queries | Partial native interface; see below. |
+| HydraRenderer | Static available_renderers() returns registered plugin metadata | Discovery only; no constructor, delegate loading, support checks or rendering sessions. No new constants. |
 
 Module integer constants cover the documented enum inputs; UI additionally
 exposes nested IntEnum classes and member aliases. Constants alias native enum

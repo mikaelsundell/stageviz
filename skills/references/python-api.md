@@ -18,6 +18,7 @@ This is the public Python surface implemented in `sources/python/`. Start with t
 - [stageviz.ViewCamera](#stagevizviewcamera)
 - [stageviz.UI](#stagevizui)
 - [stageviz.RenderEngine](#stagevizrenderengine)
+- [stageviz.HydraRenderer](#stagevizhydrarenderer)
 - [Important behavioral notes](#important-behavioral-notes)
 
 ## API conventions
@@ -27,7 +28,7 @@ This is the public Python surface implemented in `sources/python/`. Start with t
 - `stageviz.command`: snake_case functions.
 - Other `stageviz` module functions use camelCase names.
 - `Application`, `Session`, `SelectionList`, `ViewState`, `ViewCamera`, `UI`, `Render`, `ViewportCapture`: camelCase methods.
-- `RenderEngine`: snake_case methods.
+- `RenderEngine`, `HydraRenderer`: snake_case methods.
 
 ### Calling conventions and types
 
@@ -1589,6 +1590,19 @@ Accepted case-insensitive names/aliases:
 - `displayp3`, `display-p3`
 - `adobergb`, `adobe-rgb`
 - `bt2020`, `rec2020`
+
+## stageviz.HydraRenderer
+
+Metadata-only Hydra renderer discovery. This type has no public constructor and
+does not yet provide rendering sessions, delegates, workers or image buffers.
+
+`available_renderers() -> list[dict]`
+: Static method returning registered renderer metadata in Hydra registry priority
+  order. Each dictionary contains id, display_name and library_path strings,
+  an integer priority and a bool loaded. The loaded flag reports existing plugin
+  library state. Enumeration does not load libraries or test renderer support,
+  compatibility, devices or licensing. No stage or selection edits occur and no
+  new module constants are introduced. See [Hydra rendering](../../docs/hydra-renderer.md).
 
 ## stageviz.RenderEngine
 
