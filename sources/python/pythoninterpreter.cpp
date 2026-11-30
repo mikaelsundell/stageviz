@@ -506,8 +506,12 @@ PythonInterpreter::runStartupScripts()
     if (!p->d.initialized)
         return;
     const auto gil = PyGILState_Ensure();
+    // Disposable sessions use a private settings directory. Keep their
+    // startup scripts separate from the platform's user profile as well.
+    const QString testSettings = qEnvironmentVariable("STAGEVIZ_TEST_SETTINGS_DIR");
+    const QDir userStartupDir = testSettings.isEmpty() ? QDir::home() : QDir(testSettings);
     QStringList paths { QDir(QCoreApplication::applicationDirPath()).filePath("stageviz.py"),
-                        QDir::home().filePath("stageviz.py") };
+                        userStartupDir.filePath("stageviz.py") };
     paths.removeDuplicates();
     for (const QString& path : paths) {
         QFile file(path);

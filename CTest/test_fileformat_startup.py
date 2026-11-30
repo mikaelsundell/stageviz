@@ -20,18 +20,16 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='stageviz-startup-test-') as directory:
         root = Path(directory)
-        appdir, home = root / 'app', root / 'home'
+        appdir, user_dir = root / 'app', root / 'home'
         appdir.mkdir()
-        home.mkdir()
+        user_dir.mkdir()
         app = appdir / Path(args.app).name
         shutil.copy2(args.app, app)
         environment = qt_runtime_environment(os.environ, args.configuration, Path(args.app))
         environment['PATH'] = str(Path(args.app).resolve().parent) + os.pathsep + environment.get('PATH', '')
-        environment['HOME'] = str(home)
-        environment['USERPROFILE'] = str(home)
-        environment['STAGEVIZ_TEST_SETTINGS_DIR'] = str(root / 'settings')
+        environment['STAGEVIZ_TEST_SETTINGS_DIR'] = str(user_dir)
         app_script = appdir / 'stageviz.py'
-        user_script = home / 'stageviz.py'
+        user_script = user_dir / 'stageviz.py'
         app_script.write_text('''import builtins, stageviz
 from pathlib import Path
 builtins._startup_order = ['app']

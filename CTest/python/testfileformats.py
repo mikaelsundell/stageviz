@@ -143,7 +143,7 @@ class FileFormatsTest(_base['ViewportTest']):
         self.snapshot('format_imported')
         saved = self.directory / 'saved.usda'
         assert session.saveToFile(str(saved))
-        assert session.filename() == str(saved)
+        assert Path(session.filename()).samefile(saved), (session.filename(), str(saved))
         assert self.source.read_text() == '{"radius": 2.0}'
         layer = Sdf.Layer.CreateAnonymous()
         provider = Usd.Stage.Open(layer)

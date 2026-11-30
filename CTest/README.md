@@ -1196,7 +1196,7 @@ Python file-format coverage: `testfileformats.py` exercises registration validat
 capability filters, anonymous USD import, cancellation/failure preservation, merge
 undo/redo without reconversion, atomic saver failure, Qt settings callbacks and
 Open/Merge/Export dialogs. `stageviz.fileformat_startup` launches isolated executable
-copies and home directories to verify application-before-user startup, registration
+copies with a private user startup directory to verify application-before-user startup, registration
 before the initial external file, error recovery and `--no-startup`.
 
 `testobjfileformat.py` covers the sample OBJ adapter's polygon/UV/normal round
