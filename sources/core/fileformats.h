@@ -122,4 +122,14 @@ read(const QString& filename, bool interactive = false, const QString& operation
  */
 bool
 write(const pxr::UsdStageRefPtr& stage, const QString& filename, bool interactive = false);
+
+/**
+ * @brief Creates an isolated export snapshot only after settings are accepted.
+ *
+ * @param prepareSnapshot Returns an isolated, composed stage that the saver may edit.
+ * The returned stage is passed directly to the saver without another snapshot.
+ * Returns false on cancellation without invoking prepareSnapshot.
+ */
+bool
+write(const std::function<pxr::UsdStageRefPtr()>& prepareSnapshot, const QString& filename, bool interactive = false);
 }  // namespace stageviz::fileformats

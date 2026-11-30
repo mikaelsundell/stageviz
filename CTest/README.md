@@ -1195,7 +1195,10 @@ Spin-box keyboard focus belongs only to explicit double-click text editing. Nume
 Python file-format coverage: `testfileformats.py` exercises registration validation,
 capability filters, anonymous USD import, cancellation/failure preservation, merge
 undo/redo without reconversion, atomic saver failure, Qt settings callbacks and
-Open/Merge/Export dialogs. `stageviz.fileformat_startup` launches isolated executable
+Open/Merge/Export dialogs. Plugin exports verify that settings run before any
+snapshot, accepted All/Selected/Visible exports create exactly one snapshot,
+and cancellation preserves the stage and destination without creating a snapshot.
+`stageviz.fileformat_startup` launches isolated executable
 copies with a private user startup directory to verify application-before-user startup, registration
 before the initial external file, error recovery and `--no-startup`.
 
@@ -1208,7 +1211,9 @@ merge undo/redo, and accepted/canceled settings in the Qt Designer options dialo
 checks extension/filter validation, provider-owned settings and cancellation,
 Session import and merge undo/redo, failed conversion preservation, atomic export,
 anonymous stage lifetime after unregistering the provider, input/output snapshot
-isolation and the absence of intermediate USD files.
+isolation and the absence of intermediate USD files. Deferred export coverage
+checks settings-before-snapshot ordering, cancellation without snapshot creation,
+direct delivery of the prepared snapshot and invalid snapshot rejection.
 
 In-memory file-format regressions reject filename/None loader results and saver
 sources, retain merge snapshots independently of caller edits, and verify that

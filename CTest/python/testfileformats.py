@@ -30,6 +30,8 @@ class FileFormatsTest(_base['ViewportTest']):
         self.load_calls = 0
         self.options_token = object()
         self.native_fixture = False
+        self.export_layer_ids = None
+        self.export_options_checked = 0
 
     def native_formats(self):
         extension = os.environ.get('STAGEVIZ_TEST_NATIVE_USD_FORMAT')
@@ -84,6 +86,9 @@ class FileFormatsTest(_base['ViewportTest']):
 
         def options(path, operation, parent):
             self.option_calls.append(operation)
+            if operation == 'export' and self.export_layer_ids is not None:
+                assert not self.new_export_layers(), 'settings must precede export snapshot creation'
+                self.export_options_checked += 1
             core, _, _, widgets = tb.qt()
             dialog = widgets.QInputDialog(parent)
             dialog.setInputMode(widgets.QInputDialog.InputMode.DoubleInput)
@@ -100,7 +105,16 @@ class FileFormatsTest(_base['ViewportTest']):
             core.QTimer.singleShot(50, capture)
             return {'scale': dialog.doubleValue(), 'token': self.options_token} if dialog.exec() == widgets.QDialog.DialogCode.Accepted else None
 
-        formats.registerFileFormat('Simple Shape', ['svshape'], loader=loader, saver=self.plugin['save'], options=options)
+        def saver(stage, destination, options):
+            if self.export_layer_ids is not None:
+                assert self.new_export_layers() == {stage.GetRootLayer().identifier}, 'export creates exactly one snapshot'
+            self.plugin['save'](stage, destination, options)
+
+        formats.registerFileFormat('Simple Shape', ['svshape'], loader=loader, saver=saver, options=options)
+
+    def new_export_layers(self):
+        return {layer.identifier for layer in Sdf.Layer.GetLoadedLayers()
+                if layer.identifier not in self.export_layer_ids and layer.GetPrimAtPath('/Sphere')}
 
     def imports(self):
         session = stageviz.session()
@@ -312,7 +326,15 @@ class FileFormatsTest(_base['ViewportTest']):
             core.QTimer.singleShot(150, accept_file)
             action = tb.viewer().findChild(gui.QAction, action_name)
             assert action is not None and action.isEnabled()
-            action.trigger()
+            if writing:
+                self.export_layer_ids = {layer.identifier for layer in Sdf.Layer.GetLoadedLayers()}
+            options_checked = self.export_options_checked
+            try:
+                action.trigger()
+            finally:
+                self.export_layer_ids = None
+            if writing:
+                assert self.export_options_checked == options_checked + 1, 'export settings checked without a snapshot'
             assert not errors, errors
             assert tb.wait_for_commands()
 
@@ -336,6 +358,16 @@ class FileFormatsTest(_base['ViewportTest']):
         assert tb.wait_for_commands()
         choose('fileExportVisible', self.directory / 'visible.svshape', True)
         assert json.loads((self.directory / 'visible.svshape').read_text()) == {'radius': 2.0}
+        before = stageviz.session().stage().GetRootLayer().ExportToString()
+        self.cancel = True
+        try:
+            for action_name in ('fileExportAll', 'fileExportSelected', 'fileExportVisible'):
+                target = self.directory / (action_name + '-cancel.svshape')
+                choose(action_name, target, True)
+                assert not target.exists()
+                assert stageviz.session().stage().GetRootLayer().ExportToString() == before
+        finally:
+            self.cancel = False
         self.snapshot('format_ui_exported')
 
     def cleanup(self):

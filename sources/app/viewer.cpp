@@ -1009,10 +1009,8 @@ ViewerPrivate::exportFile(const QString& filename, const QList<SdfPath>* paths)
         return paths ? session()->flattenPathsToFile(*paths, filename) : session()->flattenToFile(filename);
     }
     try {
-        const UsdStageRefPtr snapshot = paths ? session()->snapshotPaths(*paths) : session()->snapshot();
-        if (!snapshot)
-            throw std::runtime_error("Could not prepare in-memory USD snapshot for export");
-        return fileformats::write(snapshot, filename, true);
+        return fileformats::write([paths]() { return paths ? session()->snapshotPaths(*paths) : session()->snapshot(); },
+                                  filename, true);
     } catch (const std::exception& error) {
         qWarning().noquote() << "[File formats]" << error.what();
         session()->notifyStatus(Session::Notify::Status::Error, "File export failed", QString::fromUtf8(error.what()));
@@ -1973,9 +1971,8 @@ ViewerPrivate::populateSelectionTypes(QMenu* menu, bool invert)
         QAction* action = menu->addAction(label);
         action->setData(true);
         action->setObjectName(prefix + name);
-        connect(action, &QAction::triggered, this, [this, invert, type]() {
-            selectInDomain({ SelectionDomain::Kind::PrimType, type }, invert);
-        });
+        connect(action, &QAction::triggered, this,
+                [this, invert, type]() { selectInDomain({ SelectionDomain::Kind::PrimType, type }, invert); });
     };
     for (const QString& type : types)
         addType(type, QStringLiteral("Type_") + type, TfToken(type.toStdString()));

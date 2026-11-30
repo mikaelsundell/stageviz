@@ -88,7 +88,9 @@ also remain USD operations.
 
 Export All, Export Selected and Export Visible list writable plugins. Export
 passes an isolated in-memory USD stage to the saver, leaving document identity and dirty
-state intact. Include the external extension in the destination filename.
+state intact. Settings are accepted before creating the export snapshot; cancellation
+skips snapshot creation. Each accepted UI export creates one snapshot, including
+the masked snapshot used for Selected and Visible. Include the external extension in the destination filename.
 `stageviz.plugins.readFile` and `writeFile` expose the same conversion boundary to
 scripts; their default noninteractive behavior is suitable for batch loops.
 `Session.load` / `loadFromFile` also import registered external files, with

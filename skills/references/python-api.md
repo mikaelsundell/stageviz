@@ -1660,7 +1660,8 @@ Export a live `pxr.Usd.Stage` to an external format. Filenames/None are rejected
 stage arguments. The core takes an isolated anonymous in-memory snapshot and calls
 `saver(stage, destination_filename, options)`. A saver may edit that snapshot
 without affecting the supplied stage or active document. Returns False on options
-cancellation; conversion errors raise. Only the external output is staged in a
+cancellation; conversion errors raise. Settings run before snapshot creation,
+so cancellation skips that work. Only the external output is staged in a
 sibling temporary directory and atomically published; there is no intermediate
 USD file. Multi-file outputs are rejected. Document identity, dirty state and
 undo history are unchanged.

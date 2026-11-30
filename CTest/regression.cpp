@@ -2217,6 +2217,7 @@ fileFormatRegistryApi()
     bool cancel = false;
     bool fail = false;
     UsdStageRefPtr providerStage;
+    UsdStageRefPtr saverStage;
     formats::Format format;
     format.name = "Native fixture";
     format.extensions = { ".NATIVEFORMAT", "nativeformat" };
@@ -2239,6 +2240,7 @@ fileFormatRegistryApi()
     };
     format.saver = [&](const UsdStageRefPtr& input, const QString& output, const std::any&) {
         ++saves;
+        saverStage = input;
         require(input && input->GetRootLayer()->IsAnonymous(), "native saver receives in-memory USD");
         input->DefinePrim(SdfPath("/SaverEdit"));
         writeFile(output, "converted geometry");
@@ -2306,6 +2308,35 @@ fileFormatRegistryApi()
     require(dialogs == 2 && saves == 2, "single-file operations invoke native settings");
     require(output.open(QIODevice::ReadOnly) && output.readAll() == "converted geometry", "native output published");
     output.close();
+    int snapshots = 0;
+    UsdStageRefPtr prepared;
+    const auto prepareSnapshot = [&]() {
+        require(dialogs == 4, "export settings accepted before snapshot creation");
+        ++snapshots;
+        prepared = formats::snapshot(converted);
+        return prepared;
+    };
+    cancel = true;
+    require(!formats::write(prepareSnapshot, destination, true), "deferred export cancellation");
+    require(snapshots == 0 && saves == 2, "cancelled export skips snapshot and saver");
+    require(output.open(QIODevice::ReadOnly) && output.readAll() == "converted geometry",
+            "cancelled export retains destination");
+    output.close();
+    cancel = false;
+    require(formats::write(prepareSnapshot, destination, true), "deferred export succeeds");
+    require(snapshots == 1 && saves == 3 && saverStage == prepared,
+            "saver receives the prepared snapshot without copying it again");
+    require(!converted->GetPrimAtPath(SdfPath("/SaverEdit")), "deferred saver edits remain isolated");
+    cancel = true;
+    require(!formats::write(UsdStageRefPtr(), destination, true), "direct export cancels before snapshot validation");
+    cancel = false;
+    bool invalidSnapshotRejected = false;
+    try {
+        formats::write([]() { return UsdStageRefPtr(); }, destination);
+    } catch (const std::runtime_error&) {
+        invalidSnapshotRejected = true;
+    }
+    require(invalidSnapshotRejected && saves == 3, "invalid prepared snapshot never reaches saver");
     require(session.newStage(), "new stage for native format merge");
     stageviz::Command merge = stageviz::mergeStage(source);
     const int calls = loads;

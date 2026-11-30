@@ -256,14 +256,22 @@ read(const QString& filename, bool interactive, const QString& operation)
 bool
 write(const pxr::UsdStageRefPtr& source, const QString& filename, bool interactive)
 {
+    return write([&source]() { return snapshot(source); }, filename, interactive);
+}
+
+bool
+write(const std::function<pxr::UsdStageRefPtr()>& prepareSnapshot, const QString& filename, bool interactive)
+{
     requireIdle();
     const QString destination = absolutePath(filename);
     const Format format = find(destination, true);
     QScopedValueRollback<bool> busy(registry().busy, true);
-    const auto isolated = snapshot(source);
     const auto options = settings(format, destination, "export", interactive);
     if (!options)
         return false;
+    const auto isolated = prepareSnapshot();
+    if (!isolated)
+        throw std::runtime_error("Could not prepare in-memory USD snapshot for export");
 
     QTemporaryDir directory(QFileInfo(destination).absolutePath() + "/.stageviz-XXXXXX");
     if (!directory.isValid())
