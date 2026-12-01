@@ -741,6 +741,31 @@ convertToMeshApi()
     auto invalid = stageviz::convertToMesh({ paths.first(), SdfPath("/Shapes") });
     executeCommand(invalid, current);
     require(text(root) == before, "unsupported mixed batch authors nothing");
+    const int expectedFaces[] = { 100, 380, 1520, 6080 };
+    const auto defaultLevel = current.viewState()->complexityLevel();
+    for (int level = 0; level < 4; ++level) {
+        current.viewState()->setComplexityLevel(static_cast<stageviz::ViewState::ComplexityLevel>(level));
+        auto viewportCommand = stageviz::convertToMesh({ sphere.GetPath() });
+        executeCommand(viewportCommand, current);
+        const UsdGeomMesh mesh(stage->GetPrimAtPath(sphere.GetPath()));
+        VtIntArray counts;
+        VtVec3fArray points, normals;
+        require(mesh.GetFaceVertexCountsAttr().Get(&counts) && counts.size() == expectedFaces[level],
+                "default conversion bakes the Hydra sphere cage at the viewport subdivision level");
+        require(mesh.GetPointsAttr().Get(&points, UsdTimeCode(1)) && mesh.GetNormalsAttr().Get(&normals, UsdTimeCode(1))
+                    && normals.size() == points.size(),
+                "viewport bake retains sampled points and smooth vertex normals");
+        for (const auto& normal : normals)
+            require(std::abs(normal.GetLength() - 1.0f) < 1e-5f, "baked smooth normals are normalized");
+        const auto baked = text(root);
+        undoCommand(viewportCommand, current);
+        require(text(root) == before, "viewport bake undo restores exact authored opinions");
+        current.viewState()->setComplexityLevel(stageviz::ViewState::Low);
+        executeCommand(viewportCommand, current);
+        require(text(root) == baked, "viewport bake redo retains captured subdivision level");
+        undoCommand(viewportCommand, current);
+    }
+    current.viewState()->setComplexityLevel(defaultLevel);
     root->SetPermissionToEdit(false);
     require(!stageviz::canConvertToMesh(stage, paths), "locked layer disables conversion");
     executeCommand(invalid, current);

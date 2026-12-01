@@ -572,11 +572,14 @@ embedded API, immediate live repaint and the visible indicator footprint while
 preserving the current USD stage and restoring the UI size.
 
 Viewport gesture scripts frame the rendered active-object handle rather than
-assuming it lies at the combined selection bounds center. Interactive Move and Scale check
-a shared world delta; interactive Rotate checks a common rotation about each target's own
+assuming it lies at the combined selection bounds center. Interactive Move checks
+a shared world delta; interactive Rotate and Scale check a common linear transform about each target's own
 pivot and verifies that mesh descendants inherit their owner's delta once.
 The shared-source fixture tracks internal-reference and instance roots for
-these per-object rotation assertions.
+these per-object rotation and scaling assertions.
+`viewport_transform_individual_scale_api` covers axis and uniform drags, snapping,
+relative numeric scaling and repeated absolute numeric previews, custom pivots,
+selected parent/child deduplication, and undo/redo.
 
 ## Render scene index removal
 
@@ -1184,7 +1187,7 @@ fixture explicitly checks hidden handles in Select mode.
 - `property_preview_cancellation_api`: selection and target changes cancel numeric scrubs without leaving authored defaults.
 - `viewport_evaluation_time_api`: framing and sweep selection follow animated transforms and visibility.
 
-Mesh conversion: `stageviz.convert_to_mesh_api` checks six implicit shapes, topology, axis orientation, sampled dimensions, preserved transforms/materials/children, atomic rejection and exact original-layer undo/redo. `testconverttomesh.py` checks the Python binding and context-menu placement, availability, immediate conversion at all four viewport complexity levels, stable redo resolution and Qt snapshots.
+Mesh conversion: `stageviz.convert_to_mesh_api` checks six implicit shapes, topology, axis orientation, sampled dimensions, preserved transforms/materials/children, atomic rejection and exact original-layer undo/redo. `testconverttomesh.py` checks the Python binding and context-menu placement, availability, immediate conversion at all four viewport complexity levels, stable redo resolution and Qt snapshots. Default conversion uses Hydra's implicit control cages and OpenSubdiv refinement at the viewport level, with smooth normals and polygon-only output. Native checks cover default sphere topology at all four levels and exact undo/redo; embedded checks compare sphere silhouettes and shading before/after conversion at a fixed camera at High and VeryHigh complexity. Explicit segment counts continue to generate analytic geometry.
 
 Live transform clipping: `stageviz.camera_preview_clipping_api` and `stageviz.gui.viewport_transform_clipping_api` cover temporary far-plane expansion, unchanged camera navigation, deferred bounds notifications, release cleanup and undo/redo. `testdragclipping.py` verifies real axis dragging beyond stale bounds, rendered visibility and restored USD state.
 

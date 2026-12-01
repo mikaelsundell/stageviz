@@ -35,9 +35,10 @@ canConvertToMesh(const UsdStageRefPtr& stage, const QList<SdfPath>& paths);
  *
  * @param paths Explicit prim paths to convert.
  * @param segments Radial resolution, from 4 to 256; axial resolution is half.
- *                 Zero uses the current viewport complexity (16, 32, 64 or 128
- *                 radial segments for Low through VeryHigh), captured on first
- *                 execution and retained for redo.
+ *                 Zero bakes Hydra's implicit-primitive control mesh at the
+ *                 current viewport subdivision level (0 through 3 for Low
+ *                 through VeryHigh), including the subdivision surface
+ *                 positions. The level is captured on first execution for redo.
  * @return Undoable mesh conversion command.
  */
 Command

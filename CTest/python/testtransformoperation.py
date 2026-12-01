@@ -47,7 +47,7 @@ class TransformOperationTest(_namespace["SubsetTest"]):
         actual = self.worlds()
         return all(Gf.IsClose(actual[path], matrix, 1e-6) for path, matrix in expected.items())
 
-    def finish_action(self, before, original, label, expected_delta=None, individual_rotation=False):
+    def finish_action(self, before, original, label, expected_delta=None, individual_pivots=False):
         assert tb.wait_for_commands(), 'transform command completion'
         after = self.worlds()
         delta = before[self.owners[0]].GetInverse() * after[self.owners[0]]
@@ -55,9 +55,9 @@ class TransformOperationTest(_namespace["SubsetTest"]):
         if expected_delta is not None:
             assert Gf.IsClose(delta, expected_delta, 1e-6), label + " applies requested world delta"
         for owner in self.owners:
-            if individual_rotation:
+            if individual_pivots:
                 assert Gf.IsClose(after[owner].ExtractTranslation(), before[owner].ExtractTranslation(), 1e-6), (
-                    owner + ' keeps its own rotation pivot')
+                    owner + ' keeps its own transform pivot')
                 owner_delta = before[owner].GetInverse() * after[owner]
                 for row in range(3):
                     for col in range(3):
@@ -120,7 +120,7 @@ class TransformOperationTest(_namespace["SubsetTest"]):
         QtTest.QTest.mouseRelease(widget, QtCore.Qt.MouseButton.LeftButton, pos=end)
         assert tb.wait_for_commands(), 'gizmo command completion'
         tb.process_events(180)
-        self.finish_action(before, original, "gizmo_" + mode.lower(), individual_rotation=mode == "Rotate")
+        self.finish_action(before, original, "gizmo_" + mode.lower(), individual_pivots=mode in ("Rotate", "Scale"))
 
     def conflicts(self):
         original = self.layer_text()

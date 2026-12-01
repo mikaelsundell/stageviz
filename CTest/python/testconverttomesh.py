@@ -55,7 +55,7 @@ class ConvertMeshTest(_base['ContextMenuTest']):
         rows = self.menu([self.paths[1]])
         names = [row['name'] for row in rows]
         index = names.index('convertToMesh')
-        assert rows[index]['text'] == 'Convert to Mesh' and rows[index]['enabled']
+        assert rows[index]['text'] == 'Convert to mesh' and rows[index]['enabled']
         assert rows[index - 1]['separator'] and rows[index + 1]['separator']
         assert names[index + 2] == 'primVisibilityMenu'
         assert not self.find(self.menu(['/World']), 'convertToMesh')['enabled']
@@ -98,6 +98,50 @@ class ConvertMeshTest(_base['ContextMenuTest']):
         finally:
             state.setComplexityLevel(original_level)
         self.snapshot('mesh_ui_restored')
+
+    def appearance(self):
+        state = stageviz.session().viewState()
+        state.setGridEnabled(False)
+        state.setRenderMode(stageviz.RenderShaded)
+        self.command(stageviz.command.hide_paths, [path for path in self.paths if path != self.paths[1]])
+        self.command(stageviz.command.select_paths, [])
+        state.camera().frame(stageviz.session().boundingBox([self.paths[1]]))
+        state.camera().distance(1.4)
+        for level in (stageviz.ComplexityHigh, stageviz.ComplexityVeryHigh):
+            state.setComplexityLevel(level)
+            tb.process_events(250)
+            before = self.viewport().grab().toImage()
+            assert before.save(str(self.directory / ('sphere_before_' + str(level) + '.png')))
+            state.setRenderMode(stageviz.RenderWireframe)
+            tb.process_events(150)
+            assert self.viewport().grab().save(str(self.directory / ('sphere_wire_before_' + str(level) + '.png')))
+            state.setRenderMode(stageviz.RenderShaded)
+            self.command(stageviz.command.convert_to_mesh, [self.paths[1]])
+            tb.process_events(250)
+            after = self.viewport().grab().toImage()
+            assert after.save(str(self.directory / ('sphere_after_' + str(level) + '.png')))
+            # Compare the same camera and light, excluding stats and corner axes.
+            overlap = union = difference = samples = 0
+            for y in range(before.height() // 5, before.height() * 4 // 5, 4):
+                for x in range(before.width() // 5, before.width() * 4 // 5, 4):
+                    a, b = before.pixelColor(x, y), after.pixelColor(x, y)
+                    foreground_a, foreground_b = a.red() > 85, b.red() > 85
+                    overlap += foreground_a and foreground_b
+                    union += foreground_a or foreground_b
+                    if foreground_a and foreground_b:
+                        difference += abs(a.red() - b.red())
+                        samples += 1
+            assert union > 100 and overlap / union > .98, ('sphere silhouette changed', level, overlap, union)
+            assert samples and difference / samples < 8, ('sphere shading changed', level, difference, samples)
+            self.snapshot('mesh_appearance_' + str(level))
+            state.setRenderMode(stageviz.RenderWireframe)
+            tb.process_events(150)
+            assert self.viewport().grab().save(str(self.directory / ('sphere_wire_after_' + str(level) + '.png')))
+            state.setRenderMode(stageviz.RenderShaded)
+            self.command(stageviz.command.undo)
+            assert stageviz.session().stage().GetPrimAtPath(self.paths[1]).IsA(UsdGeom.Sphere)
+            print('PASS sphere appearance', level, 'silhouette overlap', overlap / union,
+                  'mean shading difference', difference / samples)
 
     def bake(self):
         self.command(stageviz.command.convert_to_mesh, [self.paths[1]])

@@ -105,12 +105,13 @@ find_package_handle_standard_args(OpenUSD
 )
 
 if (OpenUSD_FOUND AND OpenUSD_ALL_FOUND)
+  find_package(OpenSubdiv CONFIG REQUIRED)
   set(OpenUSD_INCLUDE_DIRS ${OpenUSD_INCLUDE_DIR})
 
   add_library(OpenUSD::OpenUSD INTERFACE IMPORTED GLOBAL)
   set_target_properties(OpenUSD::OpenUSD PROPERTIES
     INTERFACE_INCLUDE_DIRECTORIES "${OpenUSD_INCLUDE_DIRS}"
-    INTERFACE_LINK_LIBRARIES "${OpenUSD_LIBRARIES}"
+    INTERFACE_LINK_LIBRARIES "${OpenUSD_LIBRARIES};OpenSubdiv::osdCPU"
   )
 
   message(STATUS "OpenUSD: Found Python package dir: ${OpenUSD_PYTHON_DIR}")

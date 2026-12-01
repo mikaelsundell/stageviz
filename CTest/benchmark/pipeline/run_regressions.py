@@ -39,7 +39,8 @@ def phases(root, name, performance=False, performance_baseline=None):
     if name == 'testconverttomesh':
         return [('setup', load + "; test=ns['ConvertMeshTest'](disposable=True); test.setup()"),
                 ('api', 'test.api()'), ('availability', 'test.availability()'),
-                ('ui', 'test.ui()'), ('bake', 'test.bake()'), ('cleanup', 'test.cleanup()')]
+                ('ui', 'test.ui()'), ('appearance', 'test.appearance()'),
+                ('bake', 'test.bake()'), ('cleanup', 'test.cleanup()')]
     if name == 'testdragclipping':
         return [('setup', load + "; test=ns['DragClippingTest'](disposable=True); test.setup()"),
                 ('drag', 'test.drag()'), ('cleanup', 'test.cleanup()')]
