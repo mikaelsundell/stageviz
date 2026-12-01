@@ -42,9 +42,9 @@ public:
     static GfMatrix4d frameWithoutScale(const UsdPrim& prim, UsdTimeCode time);
     static GfVec3d eulerWithoutScale(const GfMatrix4d& matrix);
     static GfVec3d eulerNearestTo(const GfMatrix4d& matrix, const GfVec3d& reference);
-    static bool applyIndividualRotation(const UsdStageRefPtr& stage, TransformOperation& operation,
-                                        const QList<PreparedTransform>& prepared, const GfMatrix4d& rotation,
-                                        QStringList* errors);
+    static bool applyIndividualTransform(const UsdStageRefPtr& stage, TransformOperation& operation,
+                                         const QList<PreparedTransform>& prepared, const GfMatrix4d& linearTransform,
+                                         QStringList* errors);
     bool selectionPivot(GfVec3d& pivot);
     GfMatrix4d absoluteNumericDelta(const GfVec3d& values) const;
     GfMatrix4d numericDelta(const GfVec3d& values, const GfMatrix4d& orientation, const GfVec3d& pivot) const;
@@ -96,6 +96,7 @@ public:
         QList<PreparedTransform> prepared;
         GfRange3d clippingSourceRange;
         GfRange3d rotationClippingRange;
+        double individualClippingRadius = 0.0;
         bool defersPrimsUpdate = false;
         Session::PrimsUpdate previousPrimsUpdate = Session::PrimsUpdate::Immediate;
     };
@@ -110,15 +111,16 @@ ViewportTransformPrivate::beginClippingPreview(const TransformOperation& operati
     if (d.frame.pivotEditing || !d.host->viewCamera())
         return;
     d.clippingSourceRange = d.host->viewCamera()->clippingSceneRange();
-    if (d.frame.mode != Mode::Rotate || d.clippingSourceRange.IsEmpty())
+    if ((d.frame.mode != Mode::Rotate && d.frame.mode != Mode::Scale) || d.clippingSourceRange.IsEmpty())
         return;
-    // Rotation uses each object's own pivot. Bound all possible displacements
-    // once at gesture start, including custom pivots outside the geometry.
-    // Move and scale do not scan targets here or during preview clipping.
+    // Rotation and scale use each object's own pivot. Cache a displacement
+    // bound once, including custom pivots outside the geometry, so preview
+    // clipping does not scan targets on every mouse move.
     GfRange3d envelope = d.clippingSourceRange;
     for (qsizetype i = 0; i < operation.targetCount; ++i)
         envelope.UnionWith((prepared.at(i).localPivot * operation.edit.before.at(i)).ExtractTranslation());
-    const GfVec3d margin(2.0 * envelope.GetSize().GetLength());
+    d.individualClippingRadius = envelope.GetSize().GetLength();
+    const GfVec3d margin(2.0 * d.individualClippingRadius);
     d.rotationClippingRange = GfRange3d(d.clippingSourceRange.GetMin() - margin,
                                         d.clippingSourceRange.GetMax() + margin);
 }
@@ -131,8 +133,19 @@ ViewportTransformPrivate::updateClippingPreview(const GfMatrix4d& delta)
         return;
     // Transform the cached document box, not its prims. The original document
     // remains included by ViewCamera, so unselected geometry is also covered.
-    const GfRange3d range = d.frame.mode == Mode::Rotate ? d.rotationClippingRange
-                                                         : GfBBox3d(d.clippingSourceRange, delta).ComputeAlignedRange();
+    GfRange3d range = d.frame.mode == Mode::Rotate ? d.rotationClippingRange
+                                                   : GfBBox3d(d.clippingSourceRange, delta).ComputeAlignedRange();
+    if (d.frame.mode == Mode::Scale) {
+        double displacementSquared = 0.0;
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 3; ++col) {
+                const double difference = delta[row][col] - (row == col ? 1.0 : 0.0);
+                displacementSquared += difference * difference;
+            }
+        }
+        const GfVec3d margin(d.individualClippingRadius * std::sqrt(displacementSquared));
+        range = GfRange3d(d.clippingSourceRange.GetMin() - margin, d.clippingSourceRange.GetMax() + margin);
+    }
     d.host->viewCamera()->setClippingPreviewRange(range);
 }
 
@@ -143,17 +156,18 @@ ViewportTransformPrivate::clearClippingPreview()
         d.host->viewCamera()->setClippingPreviewRange(GfRange3d());
     d.clippingSourceRange.SetEmpty();
     d.rotationClippingRange.SetEmpty();
+    d.individualClippingRadius = 0.0;
 }
 
 bool
-ViewportTransformPrivate::applyIndividualRotation(const UsdStageRefPtr& stage, TransformOperation& operation,
-                                                  const QList<PreparedTransform>& prepared, const GfMatrix4d& rotation,
-                                                  QStringList* errors)
+ViewportTransformPrivate::applyIndividualTransform(const UsdStageRefPtr& stage, TransformOperation& operation,
+                                                   const QList<PreparedTransform>& prepared,
+                                                   const GfMatrix4d& linearTransform, QStringList* errors)
 {
     if (!stage || operation.targetCount <= 0 || operation.targetCount > operation.paths.size()
         || operation.edit.before.size() != operation.paths.size() || prepared.size() != operation.paths.size()) {
         if (errors)
-            errors->append(QStringLiteral("Invalid individual rotation operation"));
+            errors->append(QStringLiteral("Invalid individual transform operation"));
         return false;
     }
 
@@ -167,7 +181,7 @@ ViewportTransformPrivate::applyIndividualRotation(const UsdStageRefPtr& stage, T
         GfMatrix4d fromOrigin(1.0);
         toOrigin.SetTranslate(-pivot);
         fromOrigin.SetTranslate(pivot);
-        const GfMatrix4d delta = toOrigin * rotation * fromOrigin;
+        const GfMatrix4d delta = toOrigin * linearTransform * fromOrigin;
         after[i] = operation.edit.before.at(i) * delta;
     }
 
@@ -933,10 +947,12 @@ ViewportTransformPrivate::updateDrag(const QPointF& pos)
         if (d.frame.pivotEditing) {
             applied = applyPivotOperation(d.host->stage(), d.pivotOperation, dragDelta, &errors);
         }
-        else if (d.frame.mode == Mode::Rotate) {
-            GfMatrix4d rotation(1.0);
-            rotation.SetRotate(rotationWithoutScale(dragDelta));
-            applied = applyIndividualRotation(d.host->stage(), d.operation, d.prepared, rotation, &errors);
+        else if (d.frame.mode == Mode::Rotate || d.frame.mode == Mode::Scale) {
+            GfMatrix4d linearTransform = dragDelta;
+            linearTransform.SetTranslateOnly(GfVec3d(0.0));
+            if (d.frame.mode == Mode::Rotate)
+                linearTransform.SetRotate(rotationWithoutScale(dragDelta));
+            applied = applyIndividualTransform(d.host->stage(), d.operation, d.prepared, linearTransform, &errors);
         }
         else {
             applied = applyTransformOperation(d.host->stage(), d.operation, d.prepared, dragDelta, &errors);
@@ -1210,10 +1226,13 @@ ViewportTransform::applyNumeric(const GfVec3d& values, QString& error)
         prepared = prepareTransforms(p->d.host->stage(), operation.paths, operation.edit.before, &errors);
         if (errors.isEmpty()) {
             bool applied = false;
-            if (p->d.frame.mode == Mode::Rotate) {
-                GfMatrix4d rotation(1.0);
-                rotation.SetRotate(ViewportTransformPrivate::rotationWithoutScale(delta));
-                applied = p->applyIndividualRotation(p->d.host->stage(), operation, prepared, rotation, &errors);
+            if (p->d.frame.mode == Mode::Rotate || p->d.frame.mode == Mode::Scale) {
+                GfMatrix4d linearTransform = delta;
+                linearTransform.SetTranslateOnly(GfVec3d(0.0));
+                if (p->d.frame.mode == Mode::Rotate)
+                    linearTransform.SetRotate(ViewportTransformPrivate::rotationWithoutScale(delta));
+                applied = p->applyIndividualTransform(p->d.host->stage(), operation, prepared, linearTransform,
+                                                      &errors);
             }
             else {
                 applied = applyTransformOperation(p->d.host->stage(), operation, prepared, delta, &errors);
@@ -1381,9 +1400,9 @@ ViewportTransform::updateNumericEdit(const GfVec3d& values, QString& error)
         if (!p->d.host->stage()) {
             errors.append(QStringLiteral("The stage closed during a numeric transform"));
         }
-        else if (p->d.frame.mode == Mode::Rotate
-                     ? !p->applyIndividualRotation(p->d.host->stage(), p->d.numericOperation, p->d.numericPrepared,
-                                                   GfMatrix4d(delta).SetTranslateOnly(GfVec3d(0.0)), &errors)
+        else if ((p->d.frame.mode == Mode::Rotate || p->d.frame.mode == Mode::Scale)
+                     ? !p->applyIndividualTransform(p->d.host->stage(), p->d.numericOperation, p->d.numericPrepared,
+                                                    GfMatrix4d(delta).SetTranslateOnly(GfVec3d(0.0)), &errors)
                      : !applyTransformOperation(p->d.host->stage(), p->d.numericOperation, p->d.numericPrepared, delta,
                                                 &errors)) {
             restoreTransformOperation(p->d.host->stage(), p->d.numericOperation, &errors);

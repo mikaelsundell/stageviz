@@ -239,12 +239,12 @@ class ViewportTest:
         assert not Gf.IsClose(delta, Gf.Matrix4d(1), 1e-6), mode + " gesture changes the stage"
         for path in self.roots + self.proxies:
             owner = next(root for root in self.roots if path == root or path.startswith(root + '/'))
-            owner_delta = before[owner].GetInverse() * after[owner] if mode == 'Rotate' else delta
+            owner_delta = before[owner].GetInverse() * after[owner] if mode in ('Rotate', 'Scale') else delta
             assert Gf.IsClose(after[path], before[path] * owner_delta, 1e-5), path + " receives its owner delta once"
-        if mode == 'Rotate':
+        if mode in ('Rotate', 'Scale'):
             for root in self.roots:
                 assert Gf.IsClose(after[root].ExtractTranslation(), before[root].ExtractTranslation(), 1e-5), (
-                    root + ' rotates about its own origin')
+                    root + ' transforms about its own origin')
                 owner_delta = before[root].GetInverse() * after[root]
                 for row in range(3):
                     for col in range(3):
@@ -256,9 +256,12 @@ class ViewportTest:
             self.center = (end.x(), end.y())
         elif mode == "Scale":
             factor = math.exp((dx - dy) * 0.01)
-            expected = (Gf.Matrix4d(1).SetTranslate(-pivot) * Gf.Matrix4d(1).SetScale(factor)
-                        * Gf.Matrix4d(1).SetTranslate(pivot))
-            assert Gf.IsClose(delta, expected, 1e-5), "uniform scaling uses one world delta about the shared pivot"
+            for root in self.roots:
+                own_pivot = before[root].ExtractTranslation()
+                expected = (Gf.Matrix4d(1).SetTranslate(-own_pivot) * Gf.Matrix4d(1).SetScale(factor)
+                            * Gf.Matrix4d(1).SetTranslate(own_pivot))
+                owner_delta = before[root].GetInverse() * after[root]
+                assert Gf.IsClose(owner_delta, expected, 1e-5), root + " scales about its own pivot"
         else:
             assert Gf.IsClose(delta.Transform(before[self.roots[0]].ExtractTranslation()),
                               before[self.roots[0]].ExtractTranslation(), 1e-5), 'rotation preserves the owner pivot'

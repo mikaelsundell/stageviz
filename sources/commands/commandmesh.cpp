@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <opensubdiv/far/primvarRefiner.h>
 #include <pxr/base/gf/rotation.h>
 #include <pxr/imaging/geomUtil/capsuleMeshGenerator.h>
 #include <pxr/imaging/geomUtil/coneMeshGenerator.h>
@@ -16,11 +17,17 @@
 #include <pxr/imaging/geomUtil/cylinderMeshGenerator.h>
 #include <pxr/imaging/geomUtil/planeMeshGenerator.h>
 #include <pxr/imaging/geomUtil/sphereMeshGenerator.h>
+#include <pxr/imaging/hd/meshTopology.h>
+#include <pxr/imaging/hd/smoothNormals.h>
+#include <pxr/imaging/hd/vertexAdjacency.h>
 #include <pxr/imaging/pxOsd/meshTopology.h>
+#include <pxr/imaging/pxOsd/refinerFactory.h>
 #include <pxr/usd/sdf/changeBlock.h>
 #include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/usd/editContext.h>
 #include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usdImaging/usdImaging/capsuleAdapter.h>
+#include <pxr/usdImaging/usdImaging/sphereAdapter.h>
 #include <set>
 #include <vector>
 
@@ -55,7 +62,59 @@ namespace {
         std::vector<Sample> samples;
     };
 
-    bool generate(const UsdPrim& prim, int segments, MeshData& data)
+    struct SubdivisionPoint {
+        GfVec3f value;
+        void Clear() { value = GfVec3f(0); }
+        void AddWithWeight(const SubdivisionPoint& source, float weight) { value += source.value * weight; }
+    };
+
+    bool refineViewportMesh(PxOsdMeshTopology& topology, Sample& sample, int level)
+    {
+        // Hydra refines the implicit primitive's control cage, rather than
+        // adding analytic latitude rings. Bake the same subdivision surface.
+        if (level > 0) {
+            const auto refiner = PxOsdRefinerFactory::Create(topology);
+            if (!refiner)
+                return false;
+            OpenSubdiv::Far::TopologyRefiner::UniformOptions options(level);
+            options.fullTopologyInLastLevel = true;
+            refiner->RefineUniform(options);
+            OpenSubdiv::Far::PrimvarRefiner primvars(*refiner);
+            std::vector<SubdivisionPoint> points(sample.points.size());
+            for (size_t i = 0; i < points.size(); ++i)
+                points[i].value = sample.points[i];
+            for (int depth = 1; depth <= level; ++depth) {
+                std::vector<SubdivisionPoint> next(refiner->GetLevel(depth).GetNumVertices());
+                auto* destination = next.data();
+                primvars.Interpolate(depth, points.data(), destination);
+                points = std::move(next);
+            }
+            std::vector<SubdivisionPoint> limit(points.size());
+            auto* destination = limit.data();
+            primvars.Limit(points.data(), destination);
+            sample.points.resize(limit.size());
+            for (size_t i = 0; i < limit.size(); ++i)
+                sample.points[i] = limit[i].value;
+            const auto& refined = refiner->GetLevel(level);
+            VtIntArray counts, indices;
+            counts.reserve(refined.GetNumFaces());
+            for (int face = 0; face < refined.GetNumFaces(); ++face) {
+                const auto vertices = refined.GetFaceVertices(face);
+                counts.push_back(vertices.size());
+                for (int i = 0; i < vertices.size(); ++i)
+                    indices.push_back(vertices[i]);
+            }
+            topology = PxOsdMeshTopology(topology.GetScheme(), topology.GetOrientation(), counts, indices);
+        }
+        HdMeshTopology mesh(topology);
+        Hd_VertexAdjacency adjacency;
+        adjacency.BuildAdjacencyTable(&mesh);
+        sample.normals = Hd_SmoothNormals::ComputeSmoothNormals(&adjacency, sample.points.size(),
+                                                                sample.points.cdata());
+        return true;
+    }
+
+    bool generate(const UsdPrim& prim, int segments, int refinement, MeshData& data)
     {
         const auto type = prim.GetTypeName().GetString();
         TfTokenVector dimensions;
@@ -79,7 +138,11 @@ namespace {
         std::vector<UsdTimeCode> codes { UsdTimeCode::Default() };
         for (double time : times)
             codes.emplace_back(time);
-        const size_t radial = segments, axial = segments / 2;
+        const bool viewport = refinement >= 0;
+        const size_t radial = viewport ? UsdImagingSphereAdapter::numRadial : segments;
+        const size_t axial = viewport ? (type == "Capsule" ? UsdImagingCapsuleAdapter::numCapAxial
+                                                           : UsdImagingSphereAdapter::numAxial)
+                                      : segments / 2;
         data.path = prim.GetPath();
         for (const auto& time : codes) {
             const auto number = [&](const char* name, double& result) {
@@ -164,6 +227,11 @@ namespace {
                 G::GeneratePoints(sample.points.begin(), width, length, &frame);
                 G::GenerateNormals(sample.normals.begin(), &frame);
             }
+            if (viewport && type != "Cube" && type != "Plane") {
+                if (!refineViewportMesh(data.topology, sample, refinement))
+                    return false;
+                data.interpolation = UsdGeomTokens->vertex;
+            }
             const auto finite = [](const GfVec3f& value) {
                 return std::isfinite(value[0]) && std::isfinite(value[1]) && std::isfinite(value[2]);
             };
@@ -233,6 +301,7 @@ convertToMesh(const QList<SdfPath>& paths, int segments)
         UsdEditTarget target;
         QList<Item> items;
         int segments = 0;
+        int refinement = -1;
     };
     const auto state = std::make_shared<State>();
     const auto execute = [state, paths, segments](Session* session, bool undo) {
@@ -243,11 +312,12 @@ convertToMesh(const QList<SdfPath>& paths, int segments)
             if (segments == 0) {
                 const auto viewState = session->viewState();
                 const auto level = viewState ? viewState->complexityLevel() : ViewState::Low;
+                state->segments = UsdImagingSphereAdapter::numRadial;
                 switch (level) {
-                case ViewState::Low: state->segments = 16; break;
-                case ViewState::Medium: state->segments = 32; break;
-                case ViewState::High: state->segments = 64; break;
-                case ViewState::VeryHigh: state->segments = 128; break;
+                case ViewState::Low: state->refinement = 0; break;
+                case ViewState::Medium: state->refinement = 1; break;
+                case ViewState::High: state->refinement = 2; break;
+                case ViewState::VeryHigh: state->refinement = 3; break;
                 }
             }
         }
@@ -283,7 +353,7 @@ convertToMesh(const QList<SdfPath>& paths, int segments)
                         std::vector<MeshData> meshes;
                         for (const auto& path : path::uniquePaths(paths)) {
                             MeshData mesh;
-                            if (!generate(stage->GetPrimAtPath(path), segments, mesh)) {
+                            if (!generate(stage->GetPrimAtPath(path), segments, state->refinement, mesh)) {
                                 error = "invalid shape dimensions at " + command::pathText(path);
                                 break;
                             }

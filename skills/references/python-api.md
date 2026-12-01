@@ -777,10 +777,14 @@ the composed layer stack, so retain their identifier before muting.
 `convert_to_mesh(paths, segments=0) -> None`
 : Convert Cube, Sphere, Cone, Cylinder, Capsule and Plane prims to polygon
   meshes at the same paths. Accepts positional or keyword arguments. `segments`
-  defaults to 0, which uses the current viewport complexity: Low/Medium/High/VeryHigh
-  select 16/32/64/128 radial segments. An explicit integer from 4 to 256
-  overrides that choice; axial resolution is half the radial value. Resolution
-  is captured on first execution so redo retains the same geometry.
+  defaults to 0, which bakes Hydra's implicit-primitive control mesh at the
+  current viewport subdivision level: Low/Medium/High/VeryHigh select levels
+  0/1/2/3. Subdivided round shapes use subdivision-surface positions and smooth
+  normals, preserving the rendered shape rather than generating a denser analytic
+  surface. Cube and Plane retain their polygon cages. An explicit integer from
+  4 to 256 instead generates analytic geometry at that radial resolution, with
+  half as many axial divisions. Resolution is captured on first execution so
+  redo retains the same geometry.
   Preserves transforms, material bindings, children and selection. Bakes authored
   shape-dimension samples into points/normals/extent samples; interpolation
   between baked samples follows mesh interpolation. The entire batch is rejected

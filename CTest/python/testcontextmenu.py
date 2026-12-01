@@ -168,7 +168,7 @@ class ContextMenuTest(_base['ViewportTest']):
     def structure(self):
         rows = self.menu([self.child])
         labels = [r['text'] for r in rows if not r['separator']]
-        assert labels == ['Frame', 'Isolate', 'Convert to Mesh', 'Visibility', 'Transform', 'Relationships',
+        assert labels == ['Frame', 'Isolate', 'Convert to mesh', 'Visibility', 'Transform', 'Relationships',
                           'Opinions', 'Composition', 'Copy', 'Group', 'Duplicate', 'Delete'], labels
         assert self.find(rows,'overrideInCurrentLayer') is None
         visibility = self.find(rows, 'primVisibilityMenu')['children']

@@ -46,6 +46,7 @@
 #include "spinbox.h"
 #include "treewidget.h"
 #include "ui.h"
+#include "usdutils.h"
 #include "viewcamera.h"
 #include "viewcontext.h"
 #include "viewer.h"
@@ -4690,6 +4691,114 @@ viewportTransformIndividualRotationApi()
 }
 
 void
+viewportTransformIndividualScaleApi()
+{
+    auto* current = stageviz::session();
+    for (int gesture = 0; gesture < 5; ++gesture) {
+        require(current->newStage(), "new stage for individual scale regression");
+        const auto stage = current->stage();
+        const SdfPath leftPath("/Left"), rightPath("/Right"), childPath("/Left/Child");
+        const auto left = UsdGeomXform::Define(stage, leftPath);
+        left.AddTranslateOp().Set(GfVec3d(-4, 0, 0));
+        left.AddTranslateOp(UsdGeomXformOp::PrecisionDouble, TfToken("pivot")).Set(GfVec3d(1, 0, 0));
+        left.AddScaleOp().Set(GfVec3f(1));
+        left.AddTranslateOp(UsdGeomXformOp::PrecisionDouble, TfToken("pivot"), true);
+        UsdGeomCube::Define(stage, rightPath).AddTranslateOp().Set(GfVec3d(2, 0, 0));
+        UsdGeomCube::Define(stage, childPath).AddTranslateOp().Set(GfVec3d(0, 2, 0));
+        ViewportTestHost host;
+        host.viewCamera()->setCameraView(stageviz::ViewCamera::FrontView);
+        host.viewCamera()->setFocusPoint(GfVec3d(0));
+        host.viewCamera()->setCameraDistance(100);
+        stageviz::ViewportSelection selection(host);
+        host.selection = &selection;
+        host.selected = { leftPath, childPath, rightPath };
+        stageviz::ViewportTransform transform(host);
+        transform.setReferenceFrame(stageviz::ViewportTransform::ReferenceFrame::World);
+        transform.setMode(stageviz::ViewportTransform::Mode::Scale, true);
+        const QList<SdfPath> paths { leftPath, rightPath, childPath };
+        QList<GfMatrix4d> before;
+        QList<GfVec3d> pivots;
+        QString error;
+        for (const auto& path : paths) {
+            before.append(UsdGeomXformCache().GetLocalToWorldTransform(stage->GetPrimAtPath(path)));
+            GfVec3d pivot;
+            require(stageviz::stage::worldPivot(stage, path, pivot, error), "read original scale pivot");
+            pivots.append(pivot);
+        }
+        GfVec3d factors(2, 3, 4);
+        if (gesture == 0) {
+            require(transform.applyNumeric(factors, error), "relative scale applies individually");
+        }
+        else if (gesture == 1) {
+            require(transform.beginNumericEdit(error), "start individual numeric scale");
+            require(transform.updateNumericEdit(GfVec3d(1.5), error), "first scale preview");
+            require(transform.updateNumericEdit(factors, error), "scale preview uses original transforms");
+            transform.finishNumericEdit();
+        }
+        else {
+            // The lead object's pivot projects to (340, 240). Axis handles
+            // start beyond the center hit area; the center is uniform scale.
+            const bool axis = gesture == 3;
+            QPointF start(340, 240);
+            QPointF motion(40, 0);
+            if (axis) {
+                stageviz::ViewportGizmo probe(host);
+                stageviz::ViewportGizmo::Frame frame;
+                frame.enabled = frame.pivotValid = frame.orientationValid = true;
+                frame.mode = stageviz::ViewportGizmo::Mode::Scale;
+                frame.pivot = pivots[1];
+                bool found = false;
+                for (int x = 349; x < 640; ++x) {
+                    if (probe.hitTest(frame, QPointF(x, 240)) == 7) {
+                        start = QPointF(x, 240);
+                        found = true;
+                        break;
+                    }
+                }
+                require(found, "find the projected X scale handle");
+                motion = probe.axisDirection(frame, 1) * 40.0;
+            }
+            require(transform.beginDrag(start), "start multi-object scale gesture");
+            if (gesture == 4)
+                transform.setSnap(true);
+            transform.updateDrag(start + motion * 0.5);
+            transform.updateDrag(start + motion);
+            transform.endDrag();
+            const double factor = gesture == 4 ? 1.0 : std::exp(0.4);
+            factors = axis ? GfVec3d(factor, 1, 1) : GfVec3d(factor);
+        }
+        QList<GfMatrix4d> after;
+        for (qsizetype i = 0; i < paths.size(); ++i) {
+            const qsizetype owner = i == 2 ? 0 : i;
+            const GfMatrix4d delta = GfMatrix4d(1).SetTranslate(-pivots[owner]) * GfMatrix4d(1).SetScale(factors)
+                                     * GfMatrix4d(1).SetTranslate(pivots[owner]);
+            after.append(UsdGeomXformCache().GetLocalToWorldTransform(stage->GetPrimAtPath(paths[i])));
+            if (!GfIsClose(after[i], before[i] * delta, 1e-6))
+                std::cerr << "gesture " << gesture << " path " << paths[i] << " actual " << after[i] << " expected "
+                          << before[i] * delta << std::endl;
+            require(GfIsClose(after[i], before[i] * delta, 1e-6),
+                    "each target scales about its own pivot and children inherit once");
+        }
+        if (gesture != 4) {
+            current->commandStack()->undo();
+            QThreadPool::globalInstance()->waitForDone();
+            QCoreApplication::processEvents();
+            for (qsizetype i = 0; i < paths.size(); ++i)
+                require(GfIsClose(UsdGeomXformCache().GetLocalToWorldTransform(stage->GetPrimAtPath(paths[i])),
+                                  before[i], 1e-6),
+                        "undo restores individual scaling");
+            current->commandStack()->redo();
+            QThreadPool::globalInstance()->waitForDone();
+            QCoreApplication::processEvents();
+            for (qsizetype i = 0; i < paths.size(); ++i)
+                require(GfIsClose(UsdGeomXformCache().GetLocalToWorldTransform(stage->GetPrimAtPath(paths[i])),
+                                  after[i], 1e-6),
+                        "redo restores individual scaling");
+        }
+    }
+}
+
+void
 viewportTransformHierarchySyncApi()
 {
     auto* current = stageviz::session();
@@ -5486,6 +5595,7 @@ main(int argc, char** argv)
         { "viewport_transform_clipping_api", viewportTransformClippingApi },
         { "viewport_transform_hierarchy_sync_api", viewportTransformHierarchySyncApi },
         { "viewport_transform_individual_rotation_api", viewportTransformIndividualRotationApi },
+        { "viewport_transform_individual_scale_api", viewportTransformIndividualScaleApi },
         { "viewport_gizmo_default_frame_api", viewportGizmoDefaultFrameApi },
         { "viewport_gizmo_clipping_api", viewportGizmoClippingApi },
         { "viewport_transform_selection_refresh_api", viewportTransformSelectionRefreshApi },

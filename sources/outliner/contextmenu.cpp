@@ -449,7 +449,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     isolateAction->setEnabled(!paths.isEmpty());
     menu.addSeparator();
 
-    QAction* convertMesh = menu.addAction("Convert to Mesh");
+    QAction* convertMesh = menu.addAction("Convert to mesh");
     convertMesh->setObjectName("convertToMesh");
     convertMesh->setEnabled(canConvert);
     menu.addSeparator();
