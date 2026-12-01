@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <pxr/base/gf/math.h>
+#include <pxr/base/gf/ray.h>
 #include <pxr/base/gf/rotation.h>
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/metrics.h>
@@ -702,7 +703,85 @@ ViewportTransformPrivate::updateDrag(const QPointF& pos)
         return snappedDelta;
     };
 
-    if (d.frame.activeAxis == 11) {
+    if (d.frame.activeAxis >= 13 && d.frame.activeAxis <= 18) {
+        const bool moving = d.frame.activeAxis <= 15;
+        const int normal = d.frame.activeAxis - (moving ? 12 : 15);
+        const int first = normal % 3;
+        const int second = (normal + 1) % 3;
+        const GfVec3d a = d.startOrientation.TransformDir(ViewportGizmo::axisVector(first + 1)).GetNormalized();
+        const GfVec3d b = d.startOrientation.TransformDir(ViewportGizmo::axisVector(second + 1)).GetNormalized();
+        if (moving) {
+            const GfVec3d planeNormal = GfCross(a, b).GetNormalized();
+            const QRectF gate = d.host->cameraGateRect();
+            if (gate.width() <= 0.0 || gate.height() <= 0.0)
+                return;
+            const auto frustum = d.host->viewCamera()->camera().GetFrustum();
+            auto intersect = [&](const QPointF& point, GfVec3d& world) {
+                const GfVec2d ndc(2.0 * (point.x() - gate.left()) / gate.width() - 1.0,
+                                  1.0 - 2.0 * (point.y() - gate.top()) / gate.height());
+                const GfRay ray = frustum.ComputeRay(ndc);
+                const double denominator = GfDot(ray.GetDirection(), planeNormal);
+                if (std::abs(denominator) < 1e-6)
+                    return false;
+                const double distance = GfDot(d.startPivot - ray.GetStartPoint(), planeNormal) / denominator;
+                if (!std::isfinite(distance) || distance < 0.0)
+                    return false;
+                world = ray.GetPoint(distance);
+                return true;
+            };
+            GfVec3d start, current;
+            if (!intersect(d.startPosition, start) || !intersect(pos, current))
+                return;
+            GfVec3d values = d.startOrientation.GetInverse().TransformDir(current - start);
+            values[normal - 1] = 0.0;
+            if (d.snap) {
+                const GfVec3d origin = d.startOrientation.GetInverse().TransformDir(d.startPivot);
+                for (int component : { first, second })
+                    values[component] = snapValue(origin[component] + values[component], ui()->transformMoveSnap())
+                                        - origin[component];
+            }
+            const GfVec3d translation = d.startOrientation.TransformDir(values);
+            dragDelta.SetTranslate(translation);
+            inputValues = values;
+            d.frame.pivot = d.startPivot + translation;
+        }
+        else {
+            // Paired scaling follows the plane diagonal; the excluded axis stays at one.
+            const auto frame = dragFrame();
+            QPointF center, diagonal;
+            const double probe = std::max(1e-6, worldPerPixel(d.startPivot) * 100.0);
+            if (!d.gizmo->projectWorldToScreen(frame, d.startPivot, center)
+                || !d.gizmo->projectWorldToScreen(frame, d.startPivot + (a + b) * probe, diagonal))
+                return;
+            const QPointF direction = diagonal - center;
+            const double length = std::hypot(direction.x(), direction.y());
+            if (length < 1e-6)
+                return;
+            const double pixels = QPointF::dotProduct(pos - d.startPosition, direction / length);
+            const double factor = std::clamp(std::exp(pixels * 0.01), 0.01, 100.0);
+            GfVec3d factors(1.0);
+            const GfVec3d startScale = matrixScale(d.operation.edit.before.first());
+            for (int component : { first, second }) {
+                double value = factor;
+                if (d.snap) {
+                    const double base = startScale[component];
+                    value = base > 1e-8
+                                ? std::max(ui()->transformScaleSnap(),
+                                           snapValue(base * factor, ui()->transformScaleSnap()))
+                                      / base
+                                : std::max(ui()->transformScaleSnap(), snapValue(factor, ui()->transformScaleSnap()));
+                }
+                factors[component] = std::clamp(value, 0.01, 100.0);
+            }
+            const GfMatrix4d orientedScale = d.startOrientation.GetInverse() * GfMatrix4d(1.0).SetScale(factors)
+                                             * d.startOrientation;
+            dragDelta = GfMatrix4d(1.0).SetTranslate(-d.startPivot) * orientedScale
+                        * GfMatrix4d(1.0).SetTranslate(d.startPivot);
+            inputValues = factors;
+            d.frame.pivot = d.startPivot;
+        }
+    }
+    else if (d.frame.activeAxis == 11) {
         // Free move is solved directly in screen space on a camera-facing plane
         // through the starting pivot. Using the projected camera right/up basis
         // keeps the gizmo center exactly under the mouse instead of relying on
@@ -994,7 +1073,8 @@ ViewportTransformPrivate::updateDrag(const QPointF& pos)
         // mouse delta can differ slightly from stage::worldPivot() for prims
         // with existing pivot/xform-op structure, which otherwise makes the
         // gizmo jump when the drag is released and the pivot is recomputed.
-        const bool translating = d.frame.activeAxis == 11 || (d.frame.activeAxis >= 1 && d.frame.activeAxis <= 3);
+        const bool translating = d.frame.activeAxis == 11 || (d.frame.activeAxis >= 1 && d.frame.activeAxis <= 3)
+                                 || (d.frame.activeAxis >= 13 && d.frame.activeAxis <= 15);
         if (!d.frame.pivotEditing && translating && d.operation.targetCount == 1) {
             GfVec3d authoredPivot(0.0);
             if (selectionPivot(authoredPivot))

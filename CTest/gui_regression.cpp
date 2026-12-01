@@ -4691,6 +4691,135 @@ viewportTransformIndividualRotationApi()
 }
 
 void
+viewportTransformPlanesApi()
+{
+    class ProjectedHost : public ViewportTestHost {
+    public:
+        bool projectWorldToScreen(const GfVec3d& world, QPointF& screen) override
+        {
+            return stageviz::gizmoprojection::project(viewCamera()->camera(), cameraGateRect(), world, screen);
+        }
+    };
+    auto* current = stageviz::session();
+    const auto drain = [] {
+        QThreadPool::globalInstance()->waitForDone();
+        QCoreApplication::processEvents();
+    };
+    for (bool scaling : { false, true }) {
+        for (int normal = 1; normal <= 3; ++normal) {
+            for (bool snap : { false, true }) {
+                for (bool perspective : { false, true }) {
+                    require(current->newStage(), "new plane gesture stage");
+                    const SdfPath path("/Shape");
+                    const auto cube = UsdGeomCube::Define(current->stage(), path);
+                    GfMatrix4d orientation(1.0);
+                    orientation.SetRotate(GfRotation(stageviz::ViewportGizmo::axisVector(normal), GfVec3d::ZAxis()));
+                    cube.MakeMatrixXform().Set(orientation);
+                    drain();
+                    ProjectedHost host;
+                    host.viewCamera()->setCameraUp(stageviz::ViewCamera::CameraUp::Y);
+                    host.viewCamera()->setCameraView(stageviz::ViewCamera::FrontView);
+                    host.viewCamera()->setFocusPoint(GfVec3d(0));
+                    host.viewCamera()->setCameraDistance(20);
+                    if (perspective) {
+                        host.viewCamera()->setProjectionMode(stageviz::ViewCamera::FieldOfView);
+                        host.viewCamera()->setAxisPitch(15);
+                        host.viewCamera()->setAxisRoll(20);
+                    }
+                    stageviz::ViewportSelection selection(host);
+                    host.selection = &selection;
+                    host.selected = { path };
+                    stageviz::ViewportTransform transform(host);
+                    transform.setReferenceFrame(stageviz::ViewportTransform::ReferenceFrame::Object);
+                    const auto mode = scaling ? stageviz::ViewportGizmo::Mode::Scale
+                                              : stageviz::ViewportGizmo::Mode::Move;
+                    transform.setMode(mode, true);
+                    stageviz::ViewportGizmo gizmo(host);
+                    stageviz::ViewportGizmo::Frame frame;
+                    frame.enabled = frame.pivotValid = frame.orientationValid = true;
+                    frame.mode = mode;
+                    frame.orientation = orientation;
+                    gizmo.update(frame);
+                    const int first = normal % 3;
+                    const int second = (normal + 1) % 3;
+                    const auto diagonal = orientation.TransformDir(stageviz::ViewportGizmo::axisVector(first + 1)
+                                                                   + stageviz::ViewportGizmo::axisVector(second + 1));
+                    const double radius = gizmo.worldPerPixel(GfVec3d(0))
+                                          * stageviz::ui()->gizmoSize(stageviz::UI::UIScale::Medium);
+                    QPointF start, end;
+                    require(host.projectWorldToScreen(diagonal * (radius * .4), start), "project plane center");
+                    const int handle = normal + (scaling ? 15 : 12);
+                    GfVec3d grab = diagonal * (radius * .4);
+                    // A projected axis can cross a plane interior. Pick an
+                    // unobstructed face point while preserving axis priority.
+                    for (double u : { .34, .40, .46 }) {
+                        for (double v : { .34, .40, .46 }) {
+                            if (gizmo.hitTest(frame, start) == handle)
+                                break;
+                            grab = orientation.TransformDir(stageviz::ViewportGizmo::axisVector(first + 1) * u
+                                                            + stageviz::ViewportGizmo::axisVector(second + 1) * v)
+                                   * radius;
+                            require(host.projectWorldToScreen(grab, start), "project plane interior");
+                        }
+                    }
+                    require(gizmo.hitTest(frame, start) == handle, "plane interior selects its paired-axis handle");
+                    const GfVec3d displacement = diagonal * 1.3;
+                    require(host.projectWorldToScreen(grab + displacement, end), "project plane drag");
+                    if (scaling) {
+                        QPointF center;
+                        require(host.projectWorldToScreen(GfVec3d(0), center), "project scale pivot");
+                        const QPointF direction = start - center;
+                        end = start + direction * (60.0 / std::hypot(direction.x(), direction.y()));
+                    }
+                    const auto before = UsdGeomXformCache().GetLocalToWorldTransform(cube.GetPrim());
+                    require(transform.beginDrag(start), "start plane gesture");
+                    transform.setSnap(snap);
+                    transform.updateDrag(start);
+                    if (!snap)
+                        require(GfIsClose(UsdGeomXformCache().GetLocalToWorldTransform(cube.GetPrim()), before, 1e-6),
+                                "plane gesture does not jump on mouse down");
+                    transform.updateDrag(end);
+                    transform.endDrag();
+                    drain();
+                    const auto after = UsdGeomXformCache().GetLocalToWorldTransform(cube.GetPrim());
+                    require(!GfIsClose(after, before, 1e-6), "plane gesture changes transform");
+                    if (scaling) {
+                        const auto localDelta = after * before.GetInverse();
+                        require(std::abs(localDelta[normal - 1][normal - 1] - 1.0) < 1e-6,
+                                "plane scale preserves excluded component");
+                        for (int component : { first, second }) {
+                            require(localDelta[component][component] > 1.0,
+                                    "plane scale grows both selected components");
+                            if (snap)
+                                require(std::abs(localDelta[component][component]
+                                                 - std::round(localDelta[component][component]))
+                                            < 1e-6,
+                                        "plane scale snaps selected components");
+                        }
+                    }
+                    else {
+                        const auto local = orientation.GetInverse().TransformDir(after.ExtractTranslation());
+                        require(std::abs(local[normal - 1]) < 1e-6, "plane move preserves excluded component");
+                        require(GfIsClose(after.ExtractTranslation(), snap ? diagonal : displacement, 1e-6),
+                                "plane move follows the cursor with constrained snapping");
+                    }
+                    current->commandStack()->undo();
+                    drain();
+                    require(GfIsClose(UsdGeomXformCache().GetLocalToWorldTransform(cube.GetPrim()), before, 1e-6),
+                            "one undo restores plane gesture");
+                    current->commandStack()->redo();
+                    drain();
+                    require(GfIsClose(UsdGeomXformCache().GetLocalToWorldTransform(cube.GetPrim()), after, 1e-6),
+                            "redo restores plane gesture");
+                    frame.pivotEditing = true;
+                    require(gizmo.hitTest(frame, start) != handle, "pivot editing retains existing controls");
+                }
+            }
+        }
+    }
+}
+
+void
 viewportTransformIndividualScaleApi()
 {
     auto* current = stageviz::session();
@@ -5596,6 +5725,7 @@ main(int argc, char** argv)
         { "viewport_transform_hierarchy_sync_api", viewportTransformHierarchySyncApi },
         { "viewport_transform_individual_rotation_api", viewportTransformIndividualRotationApi },
         { "viewport_transform_individual_scale_api", viewportTransformIndividualScaleApi },
+        { "viewport_transform_planes_api", viewportTransformPlanesApi },
         { "viewport_gizmo_default_frame_api", viewportGizmoDefaultFrameApi },
         { "viewport_gizmo_clipping_api", viewportGizmoClippingApi },
         { "viewport_transform_selection_refresh_api", viewportTransformSelectionRefreshApi },

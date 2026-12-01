@@ -229,6 +229,7 @@ foreach(case IN ITEMS
     viewport_transform_clipping_api
     viewport_transform_hierarchy_sync_api
     viewport_transform_individual_rotation_api
+    viewport_transform_planes_api
     viewport_transform_individual_scale_api
     viewport_gizmo_default_frame_api
     viewport_gizmo_clipping_api

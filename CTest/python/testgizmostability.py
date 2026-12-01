@@ -13,7 +13,7 @@ import math
 import runpy
 
 import stageviz
-from pxr import UsdGeom
+from pxr import Gf, UsdGeom
 
 _base = runpy.run_path(str(Path(__file__).with_name('testviewport.py')),
                       init_globals={'_VIEWPORT_AUTORUN': False})
@@ -59,7 +59,62 @@ class GizmoStabilityTest(_base['ViewportTest']):
                 mesh = UsdGeom.Mesh(aux.GetPrimAtPath(path))
                 assert mesh.GetSubdivisionSchemeAttr().Get() == 'none'
                 self.topology[path] = (mesh.GetPointsAttr().Get(), mesh.GetFaceVertexIndicesAttr().Get())
+        for mode in ('Move', 'Scale'):
+            for plane in ('XY', 'XZ', 'YZ'):
+                mesh = UsdGeom.Mesh(aux.GetPrimAtPath('/Display/Transform/' + mode + '/' + plane))
+                assert mesh and len(mesh.GetPointsAttr().Get()) == 4
+                assert list(mesh.GetFaceVertexIndicesAttr().Get()) == [0, 1, 2, 3]
+                assert mesh.GetDoubleSidedAttr().Get()
         self.check('gizmo_orbit_setup')
+
+    def planes(self):
+        core, gui, qt_test, widgets = tb.qt()
+        session = stageviz.session()
+        camera = session.viewState().camera()
+        path = '/World/Sphere'
+        def matrix():
+            return UsdGeom.XformCache().GetLocalToWorldTransform(session.stage().GetPrimAtPath(path))
+        for mode in ('Move', 'Scale'):
+            self.activate_mode(mode)
+            camera.setCameraUp(stageviz.CameraUpY)
+            camera.setCameraView(stageviz.CameraViewFront)
+            camera.setAxisYaw(0)
+            self.frame_handle()
+            widget = self.viewport()
+            size = stageviz.ui().gizmoSize(stageviz.UI.UIScale.Medium)
+            start = core.QPoint(widget.width() // 2 + round(size * .4),
+                                widget.height() // 2 - round(size * .4))
+            end = start + core.QPoint(30, -30)
+            before = matrix()
+            stageviz.command.clear()
+            self.snapshot('gizmo_plane_' + mode + '_before')
+            qt_test.QTest.mousePress(widget, core.Qt.MouseButton.LeftButton, pos=start)
+            try:
+                event = gui.QMouseEvent(core.QEvent.Type.MouseMove, core.QPointF(end),
+                                       core.QPointF(widget.mapToGlobal(end)), core.Qt.MouseButton.NoButton,
+                                       core.Qt.MouseButton.LeftButton, core.Qt.KeyboardModifier.NoModifier)
+                widgets.QApplication.sendEvent(widget, event)
+            finally:
+                qt_test.QTest.mouseRelease(widget, core.Qt.MouseButton.LeftButton, pos=end)
+            assert tb.wait_for_commands()
+            after = matrix()
+            delta = before.GetInverse() * after
+            assert not Gf.IsClose(before, after, 1e-6)
+            if mode == 'Move':
+                translation = delta.ExtractTranslation()
+                assert translation[0] > 0 and translation[1] > 0 and abs(translation[2]) < 1e-6
+            else:
+                assert delta[0][0] > 1 and delta[1][1] > 1 and abs(delta[2][2] - 1) < 1e-6
+            self.snapshot('gizmo_plane_' + mode + '_after')
+            stageviz.command.undo()
+            assert tb.wait_for_commands() and Gf.IsClose(matrix(), before, 1e-6)
+            assert not stageviz.command.can_undo(), 'plane drag is one undo step'
+            stageviz.command.redo()
+            assert tb.wait_for_commands() and Gf.IsClose(matrix(), after, 1e-6)
+            stageviz.command.undo()
+            assert tb.wait_for_commands() and Gf.IsClose(matrix(), before, 1e-6)
+        camera.setCameraView(stageviz.CameraViewPerspective)
+        self.activate_mode('Rotate')
 
     def check(self, label):
         widget = self.viewport()
