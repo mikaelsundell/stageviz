@@ -1257,3 +1257,11 @@ in an object reference frame with orthographic and oblique perspective cameras.
 The embedded gizmo stability suite also checks live XY plane gestures and
 captures before/after viewer screenshots and Qt snapshots. Existing axis, center
 and pivot controls retain their separate coverage.
+
+`viewport_transform_lead_frame_api` checks that multi-object Move/Scale gestures
+keep the active target frame through mouse-down, preview, and release, including
+reflected parents, selection order, all reference frames, preserved unselected
+instances, and undo/redo.
+`testgizmoleadframe.py` repeats a real viewport sweep with differently oriented
+synthetic objects and checks auxiliary gizmo axes, authored transforms, Qt
+snapshots, screenshots, and single-step undo/redo.

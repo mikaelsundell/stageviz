@@ -225,6 +225,7 @@ foreach(case IN ITEMS
     outliner_purpose_filter_api
     rich_tooltips_api
     viewport_lights_api
+    viewport_transform_lead_frame_api
     viewport_transform_pivot_api
     viewport_transform_clipping_api
     viewport_transform_hierarchy_sync_api

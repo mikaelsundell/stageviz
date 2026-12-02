@@ -1058,13 +1058,12 @@ ViewportTransformPrivate::updateDrag(const QPointF& pos)
             d.frame.orientation = frameWithoutScale(d.startOrientation * previewRotation);
             d.frame.orientationValid = true;
         }
-        else if (d.operation.targetCount == 1) {
-            d.frame.orientation = referenceOrientation({ d.operation.paths.first() });
-            d.frame.orientationValid = true;
-        }
         else {
-            d.frame.orientation = d.operation.paths.isEmpty() ? GfMatrix4d(1.0)
-                                                              : referenceOrientation({ d.operation.paths.first() });
+            // Match selectionPivot(): the last selected transform target owns
+            // the displayed frame. Trailing operation paths only preserve
+            // unselected instances and must not become the active object.
+            const SdfPath& lead = d.operation.paths.at(d.operation.targetCount - 1);
+            d.frame.orientation = referenceOrientation({ lead });
             d.frame.orientationValid = true;
         }
 

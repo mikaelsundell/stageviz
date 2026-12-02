@@ -4654,6 +4654,106 @@ viewportTransformPivotApi()
 }
 
 void
+viewportTransformLeadFrameApi()
+{
+    auto* current = stageviz::session();
+    const auto drain = [] {
+        QThreadPool::globalInstance()->waitForDone();
+        QCoreApplication::processEvents();
+    };
+    for (const auto mode : { stageviz::ViewportTransform::Mode::Move, stageviz::ViewportTransform::Mode::Scale }) {
+        for (const auto reference :
+             { stageviz::ViewportTransform::ReferenceFrame::Object, stageviz::ViewportTransform::ReferenceFrame::Parent,
+               stageviz::ViewportTransform::ReferenceFrame::World,
+               stageviz::ViewportTransform::ReferenceFrame::Camera }) {
+            for (bool reverse : { false, true }) {
+                require(current->newStage(), "new lead frame stage");
+                const SdfPath first("/First/Shape"), last("/Last/Shape");
+                const auto parentA = UsdGeomXform::Define(current->stage(), first.GetParentPath());
+                parentA.AddRotateXYZOp().Set(GfVec3f(13, 27, -9));
+                const auto parentB = UsdGeomXform::Define(current->stage(), last.GetParentPath());
+                GfMatrix4d reflected(1.0);
+                reflected.SetScale(GfVec3d(-1, 1, 1));
+                reflected *= GfMatrix4d(1.0).SetRotate(GfRotation(GfVec3d::ZAxis(), 90));
+                parentB.MakeMatrixXform().Set(reflected);
+                UsdGeomCube::Define(current->stage(), first);
+                UsdGeomCube::Define(current->stage(), last);
+                UsdGeomCube::Define(current->stage(), first.AppendChild(TfToken("Detail")));
+                const SdfPath preservedPath("/UnselectedInstance");
+                const auto preserved = UsdGeomXform::Define(current->stage(), preservedPath);
+                preserved.GetPrim().GetReferences().AddInternalReference(first);
+                preserved.GetPrim().SetInstanceable(true);
+                preserved.AddTranslateOp().Set(GfVec3d(10, 0, 0));
+                drain();
+                const auto preservedBefore = UsdGeomXformCache().GetLocalToWorldTransform(preserved.GetPrim());
+                ViewportTestHost host;
+                stageviz::ViewportSelection selection(host);
+                host.selection = &selection;
+                host.selected = reverse ? QList<SdfPath> { last, first } : QList<SdfPath> { first, last };
+                stageviz::TransformOperation captured;
+                QString error;
+                require(stageviz::beginTransformOperation(current->stage(), host.selected, captured, error)
+                            && captured.targetCount == 2 && captured.paths.size() == 3
+                            && captured.paths.last() == preservedPath,
+                        "operation appends an unselected instance after the selected targets");
+                stageviz::ViewportTransform transform(host);
+                transform.setReferenceFrame(reference);
+                transform.setMode(mode, true);
+                const auto axes = [&] {
+                    transform.updateGeometry();
+                    const auto matrix = UsdGeomXformCache().GetLocalToWorldTransform(
+                        host.auxiliary->GetPrimAtPath(stageviz::paths::auxiliary::transform));
+                    GfMatrix4d result(1.0);
+                    for (int row = 0; row < 3; ++row) {
+                        const auto axis = matrix.GetRow3(row).GetNormalized();
+                        for (int column = 0; column < 3; ++column)
+                            result[row][column] = axis[column];
+                    }
+                    return result;
+                };
+                const auto beforeAxes = axes();
+                const auto beforeFirst = UsdGeomXformCache().GetLocalToWorldTransform(
+                    current->stage()->GetPrimAtPath(first));
+                const auto beforeLast = UsdGeomXformCache().GetLocalToWorldTransform(
+                    current->stage()->GetPrimAtPath(last));
+                require(transform.beginDrag(QPointF(320, 240)), "start multi-object center drag");
+                transform.updateDrag(QPointF(320, 240));
+                require(GfIsClose(axes(), beforeAxes, 1e-6), "mouse down retains the active object's gizmo axes");
+                transform.updateDrag(QPointF(338, 232));
+                require(GfIsClose(axes(), beforeAxes, 1e-6),
+                        "move and uniform scale retain the active reference frame");
+                transform.endDrag();
+                drain();
+                require(GfIsClose(axes(), beforeAxes, 1e-6), "release keeps the same lead frame");
+                require(GfIsClose(UsdGeomXformCache().GetLocalToWorldTransform(preserved.GetPrim()), preservedBefore,
+                                  1e-6),
+                        "unselected instance stays fixed during the lead-frame gesture");
+                const auto afterFirst = UsdGeomXformCache().GetLocalToWorldTransform(
+                    current->stage()->GetPrimAtPath(first));
+                const auto afterLast = UsdGeomXformCache().GetLocalToWorldTransform(
+                    current->stage()->GetPrimAtPath(last));
+                current->commandStack()->undo();
+                drain();
+                require(GfIsClose(UsdGeomXformCache().GetLocalToWorldTransform(current->stage()->GetPrimAtPath(first)),
+                                  beforeFirst, 1e-6)
+                            && GfIsClose(UsdGeomXformCache().GetLocalToWorldTransform(
+                                             current->stage()->GetPrimAtPath(last)),
+                                         beforeLast, 1e-6),
+                        "undo restores both selected transforms");
+                current->commandStack()->redo();
+                drain();
+                require(GfIsClose(UsdGeomXformCache().GetLocalToWorldTransform(current->stage()->GetPrimAtPath(first)),
+                                  afterFirst, 1e-6)
+                            && GfIsClose(UsdGeomXformCache().GetLocalToWorldTransform(
+                                             current->stage()->GetPrimAtPath(last)),
+                                         afterLast, 1e-6),
+                        "redo restores both selected transforms");
+            }
+        }
+    }
+}
+
+void
 viewportTransformIndividualRotationApi()
 {
     auto* current = stageviz::session();
@@ -5721,6 +5821,7 @@ main(int argc, char** argv)
         { "viewport_lights_api", viewportLightsApi },
         { "viewport_evaluation_time_api", viewportEvaluationTimeApi },
         { "viewport_transform_pivot_api", viewportTransformPivotApi },
+        { "viewport_transform_lead_frame_api", viewportTransformLeadFrameApi },
         { "viewport_transform_clipping_api", viewportTransformClippingApi },
         { "viewport_transform_hierarchy_sync_api", viewportTransformHierarchySyncApi },
         { "viewport_transform_individual_rotation_api", viewportTransformIndividualRotationApi },
