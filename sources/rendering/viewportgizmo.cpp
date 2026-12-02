@@ -18,6 +18,7 @@
 #include "viewportwidget.h"
 #include <QPainter>
 #include <QPainterPath>
+#include <QPolygonF>
 #include <algorithm>
 #include <cmath>
 #include <pxr/base/gf/math.h>
@@ -32,6 +33,13 @@
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace stageviz {
+
+namespace {
+    constexpr double planeInner = 0.30;
+    constexpr double planeOuter = 0.50;
+    const char* planeName(int normal) { return normal == 1 ? "YZ" : (normal == 2 ? "XZ" : "XY"); }
+}  // namespace
+
 
 class ViewportGizmoPrivate {
 public:
@@ -300,6 +308,8 @@ ViewportGizmoPrivate::hitTest(const QPointF& pos)
     // 10    = free rotation
     // 11    = free translation in the camera plane
     // 12    = uniform scale
+    // 13..15 = move YZ/XZ/XY
+    // 16..18 = scale YZ/XZ/XY
     constexpr double centerHitRadius = 8.0;
     if (std::hypot(pos.x() - center.x(), pos.y() - center.y()) <= centerHitRadius) {
         if (d.frame.mode == Mode::Move)
@@ -371,7 +381,31 @@ ViewportGizmoPrivate::hitTest(const QPointF& pos)
             }
         }
     }
-    return bestHandle;
+    // Existing axis and center controls retain priority over plane faces.
+    if (bestHandle || d.frame.pivotEditing || d.frame.mode == Mode::Rotate)
+        return bestHandle;
+    for (int normal = 1; normal <= 3; ++normal) {
+        const GfVec3d a = axisVector(normal % 3 + 1);
+        const GfVec3d b = axisVector((normal + 1) % 3 + 1);
+        QPolygonF polygon;
+        for (const auto& corner : { QPointF(planeInner, planeInner), QPointF(planeOuter, planeInner),
+                                    QPointF(planeOuter, planeOuter), QPointF(planeInner, planeOuter) }) {
+            QPointF point;
+            if (!projectPoint(d.frame.pivot + radius * (a * corner.x() + b * corner.y()), point))
+                break;
+            polygon << point;
+        }
+        if (polygon.size() != 4)
+            continue;
+        const QPointF edgeA = polygon[1] - polygon[0];
+        const QPointF edgeB = polygon[3] - polygon[0];
+        // Edge-on faces are neither useful drag targets nor stable constraints.
+        if (std::abs(edgeA.x() * edgeB.y() - edgeA.y() * edgeB.x()) < 4.0)
+            continue;
+        if (polygon.containsPoint(pos, Qt::OddEvenFill))
+            return normal + (d.frame.mode == Mode::Move ? 12 : 15);
+    }
+    return 0;
 }
 
 void
@@ -521,6 +555,26 @@ ViewportGizmoPrivate::ensureMeshes()
             UsdShadeMaterialBindingAPI::Apply(mesh.GetPrim())
                 .Bind(UsdShadeMaterial(d.host->auxiliaryStage()->GetPrimAtPath(materialPath)));
         }
+        if (mode != Mode::Rotate) {
+            for (int normal = 1; normal <= 3; ++normal) {
+                const GfVec3d a = ViewportGizmo::axisVector(normal % 3 + 1);
+                const GfVec3d b = ViewportGizmo::axisVector((normal + 1) % 3 + 1);
+                const std::string name = std::string(modeName) + planeName(normal);
+                UsdGeomMesh mesh = UsdGeomMesh::Define(d.host->auxiliaryStage(),
+                                                       modePath.AppendChild(TfToken(planeName(normal))));
+                mesh.CreatePointsAttr(VtValue(VtVec3fArray {
+                    GfVec3f(a * planeInner + b * planeInner), GfVec3f(a * planeOuter + b * planeInner),
+                    GfVec3f(a * planeOuter + b * planeOuter), GfVec3f(a * planeInner + b * planeOuter) }));
+                mesh.CreateFaceVertexCountsAttr(VtValue(VtIntArray { 4 }));
+                mesh.CreateFaceVertexIndicesAttr(VtValue(VtIntArray { 0, 1, 2, 3 }));
+                mesh.CreateSubdivisionSchemeAttr(VtValue(UsdGeomTokens->none));
+                mesh.CreateDoubleSidedAttr(VtValue(true));
+                const SdfPath materialPath = paths::auxiliary::materials.AppendChild(TfToken(name));
+                ViewportAuxiliary::authorGridMaterial(d.host->auxiliaryStage(), materialPath, colors[normal]);
+                UsdShadeMaterialBindingAPI::Apply(mesh.GetPrim())
+                    .Bind(UsdShadeMaterial(d.host->auxiliaryStage()->GetPrimAtPath(materialPath)));
+            }
+        }
     }
     d.meshesBuilt = true;
     UsdGeomImageable(d.host->auxiliaryStage()->GetPrimAtPath(root)).MakeInvisible();
@@ -594,6 +648,18 @@ ViewportGizmoPrivate::updateGeometry()
             const std::string name = std::string(modeName) + (axis == 1 ? "X" : (axis == 2 ? "Y" : "Z"));
             ViewportAuxiliary::authorGridMaterial(d.host->auxiliaryStage(),
                                                   paths::auxiliary::materials.AppendChild(TfToken(name)), color);
+        }
+        if (d.frame.mode == Mode::Move || d.frame.mode == Mode::Scale) {
+            const char* modeName = d.frame.mode == Mode::Move ? "Move" : "Scale";
+            for (int normal = 1; normal <= 3; ++normal) {
+                const int handle = normal + (d.frame.mode == Mode::Move ? 12 : 15);
+                const GfVec3f color = d.frame.hoverAxis == handle || d.frame.activeAxis == handle ? highlight
+                                                                                                  : colors[normal];
+                ViewportAuxiliary::authorGridMaterial(d.host->auxiliaryStage(),
+                                                      paths::auxiliary::materials.AppendChild(
+                                                          TfToken(std::string(modeName) + planeName(normal))),
+                                                      color);
+            }
         }
     }
     d.geometryValid = true;
