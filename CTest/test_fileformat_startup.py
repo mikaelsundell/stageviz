@@ -69,10 +69,12 @@ finally:
             completed = subprocess.run([str(app), *arguments, '--execute', code], env=environment,
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
             assert completed.returncode == 0, completed.stdout.decode(errors='replace')
-            assert result.exists() and result.read_text() == 'passed', (result.read_text() if result.exists() else completed.stdout)
+            assert result.exists() and result.read_text() == 'passed', (
+                (result.read_text() if result.exists() else 'Missing result file')
+                + '\nProcess output:\n' + completed.stdout.decode(errors='replace'))
             return completed.stdout.decode(errors='replace')
 
-        launch("import builtins\nassert builtins._startup_order == ['app', 'user']\nassert stageviz.session().stage().GetPrimAtPath('/StartupSphere')",
+        launch("import builtins\nassert builtins._startup_order == ['app', 'user'], builtins._startup_order\nassert stageviz.session().stage().GetPrimAtPath('/StartupSphere')",
                ['--open', str(source)])
         console_log = root / 'startup-console.log'
         app_script.write_text("import stageviz\nstageviz.setConsoleOutputFile(%r, append=False)\n"
