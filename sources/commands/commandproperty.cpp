@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <pxr/base/gf/vec3d.h>
 #include <pxr/usd/sdf/changeBlock.h>
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/layer.h>
@@ -760,7 +761,7 @@ renameAttributes(const QList<SdfPath>& attributePaths, const TfToken& newName)
 }
 
 Command
-setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value)
+setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
 {
     struct AttributeValueState {
         struct Item {
@@ -768,6 +769,7 @@ setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value)
             SdfPath specPath;
             bool hadRootDefault = false;
             VtValue previousRootDefault;
+            VtValue nextValue;
             bool preservePivotTransform = false;
             GfMatrix4d previousLocalTransform { 1.0 };
             TransformPropertyState transformState;
@@ -782,8 +784,8 @@ setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value)
     auto state = std::make_shared<AttributeValueState>();
 
     return Command(
-        [attributePaths, value, state](Session* session) {
-            if (!session || attributePaths.isEmpty() || value.IsEmpty())
+        [attributeValues, state](Session* session) {
+            if (!session || attributeValues.empty())
                 return;
 
             if (!state->target.GetLayer()) {
@@ -794,10 +796,12 @@ setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value)
                 state->target = stage->GetEditTarget();
                 state->stage = stage;
             }
-            const QList<SdfPath> paths = path::uniquePaths(attributePaths);
+            QList<SdfPath> paths;
+            for (const auto& entry : attributeValues)
+                paths.append(entry.first);
             command::beginDeferred(session, "Set attribute values", static_cast<int>(paths.size()));
 
-            command::runWorker([session, paths, value, state]() {
+            command::runWorker([session, paths, attributeValues, state]() {
                 QList<SdfPath> affected;
                 path::PathCollector affectedCollector(affected);
                 QStringList errors;
@@ -841,6 +845,13 @@ setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value)
 
                                     AttributeValueState::Item item;
                                     item.attributePath = attributePath;
+                                    const VtValue& value = attributeValues.at(attributePath);
+                                    item.nextValue = value;
+                                    if (value.IsEmpty()) {
+                                        errors.append(
+                                            QString("empty attribute value: %1").arg(pathText(attributePath)));
+                                        continue;
+                                    }
                                     item.specPath = state->target.MapToSpecPath(attributePath);
                                     if (item.specPath.IsEmpty()) {
                                         errors.append("attribute cannot be mapped into the edit target");
@@ -898,6 +909,7 @@ setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value)
                             UsdEditContext context(stage, state->target);
 
                             for (const AttributeValueState::Item& item : state->items) {
+                                const VtValue& value = item.nextValue;
                                 if (item.preservePivotTransform) {
                                     const UsdPrim prim = stage->GetPrimAtPath(item.attributePath.GetPrimPath());
                                     QString error;
@@ -938,7 +950,7 @@ setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value)
                                     continue;
                                 }
 
-                                if (!attr.Set(value)) {
+                                if (!attr.Set(item.nextValue)) {
                                     errors.append(QString("USD rejected value: %1").arg(pathText(item.attributePath)));
                                     continue;
                                 }
@@ -1022,6 +1034,16 @@ setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value)
                 });
             });
         });
+}
+
+Command
+setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value)
+{
+    std::map<SdfPath, VtValue> values;
+    if (!value.IsEmpty())
+        for (const auto& path : attributePaths)
+            values[path] = value;
+    return setAttributeValues(values);
 }
 
 Command

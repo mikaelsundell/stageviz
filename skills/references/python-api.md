@@ -160,7 +160,7 @@ returning an enum integer can be compared directly with its matching constant.
 | Viewport sidedness | `SidednessPrimitive`, `SidednessDoubleSided`, `SidednessSingleSided` |
 | Viewport AO | `AmbientOcclusionLow`, `AmbientOcclusionMedium`, `AmbientOcclusionHigh`, `AmbientOcclusionUltra`, `AmbientOcclusionComposite`, `AmbientOcclusionCombined`, `AmbientOcclusionContact`, `AmbientOcclusionBroad` |
 | Legacy UI color alias | `ColorBase`, `ColorBaseAlt`, `ColorAccent`, `ColorAccentAlt`, `ColorText`, `ColorHighlight`, `ColorHighlightAlt`, `ColorBorder`, `ColorBorderAlt`, `ColorHandle`, `ColorProgress`, `ColorButton`, `ColorButtonAlt`, `ColorItem`, `ColorItemAlt`, `ColorRender`, `ColorRenderAlt`, `ColorSelection`, `ColorSelectionAlt`, `ColorWarning`, `ColorReadonly`, `ColorError` |
-| Legacy UI icon alias | `IconArrow`, `IconBranchClosed`, `IconBranchOpen`, `IconChecked`, `IconClear`, `IconCode`, `IconCollapse`, `IconDropdown`, `IconDisplay`, `IconExpand`, `IconExport`, `IconExportImage`, `IconFollow`, `IconFrameAll`, `IconGeometry`, `IconHidden`, `IconLeft`, `IconLock`, `IconMaterial`, `IconOpen`, `IconPartiallyChecked`, `IconPayload`, `IconPrim`, `IconRedo`, `IconRight`, `IconRun`, `IconShaded`, `IconUndo`, `IconUnlock`, `IconVisible`, `IconWireframe` |
+| Legacy UI icon alias | `IconArrow`, `IconBranchClosed`, `IconBranchOpen`, `IconChecked`, `IconClear`, `IconCode`, `IconCollapse`, `IconDropdown`, `IconDisplay`, `IconExpand`, `IconExport`, `IconExportImage`, `IconFollow`, `IconFrameAll`, `IconGeometry`, `IconHidden`, `IconLeft`, `IconLight`, `IconLock`, `IconMaterial`, `IconOpen`, `IconPartiallyChecked`, `IconPayload`, `IconPrim`, `IconRedo`, `IconRight`, `IconRun`, `IconShaded`, `IconUndo`, `IconUnlock`, `IconVisible`, `IconWireframe` |
 | Legacy UI scale alias | `UIScaleSmall`, `UIScaleMedium`, `UIScaleLarge` |
 | Legacy UI state alias | `UIStateNormal`, `UIStateDisabled` |
 
@@ -933,8 +933,14 @@ values in the active edit target; time-sampled authoring is not exposed here.
 `set_attribute_value(attribute_path, value) -> None`
 : Author one existing attribute default value using the supported conversions below.
 
-`set_attribute_values(attribute_paths, value) -> None`
+`set_attribute_values(attribute_paths, value=...) -> None`
 : Author the same supported default value on several existing attributes.
+  Also accepts one positional mapping argument, `set_attribute_values({path: value, ...})`,
+  for different complete values in one undo step. Mapping keys must identify
+  existing attributes; supported Python values are converted to each attribute's
+  USD type or rejected with TypeError. Invalid/missing attribute keys raise
+  ValueError. Component selection and modification belong to the caller; the
+  command receives complete values and preserves connections.
   Attribute value commands restore opinions at their mapped edit-target paths,
   including variants. Pivot edits preserve the composed transform and restore the
   complete mapped transform property specs on undo. The command stack clears history
@@ -1484,7 +1490,7 @@ stageviz.UI.AxisX
 
 #### IconRole members
 
-`Arrow`, `BranchClosed`, `BranchOpen`, `Checked`, `Clear`, `Code`, `Collapse`, `DefaultPrim`, `Display`, `Down`, `DropDown`, `Expand`, `Export`, `ExportImage`, `Follow`, `FrameAll`, `Geometry`, `Hidden`, `Instance`, `Layer`, `EditLayer`, `Left`, `List`, `Lock`, `Material`, `Move`, `Nested`, `New`, `Open`, `Over`, `Override`, `PartiallyChecked`, `Payload`, `Pick`, `Pivot`, `Prim`, `Proxy`, `Redo`, `Right`, `Rotate`, `Run`, `Scale`, `Select`, `Shaded`, `Transform`, `Undo`, `Unlock`, `Up`, `Visible`, `Wireframe`.
+`Arrow`, `BranchClosed`, `BranchOpen`, `Checked`, `Clear`, `Code`, `Collapse`, `DefaultPrim`, `Display`, `Down`, `DropDown`, `Expand`, `Export`, `ExportImage`, `Follow`, `FrameAll`, `Geometry`, `Hidden`, `Instance`, `Layer`, `EditLayer`, `Left`, `Light`, `List`, `Lock`, `Material`, `Move`, `Nested`, `New`, `Open`, `Over`, `Override`, `PartiallyChecked`, `Payload`, `Pick`, `Pivot`, `Prim`, `Proxy`, `Redo`, `Right`, `Rotate`, `Run`, `Scale`, `Select`, `Shaded`, `Transform`, `Undo`, `Unlock`, `Up`, `Visible`, `Wireframe`.
 
 #### UIScale members
 

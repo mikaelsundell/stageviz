@@ -385,6 +385,7 @@ UIPrivate::updateTheme()
     d.icons[roleName(UI::IconRole::Layer)] = ":/icons/resources/Layer.png";
     d.icons[roleName(UI::IconRole::EditLayer)] = ":/icons/resources/EditLayer.png";
     d.icons[roleName(UI::IconRole::Left)] = ":/icons/resources/Left.png";
+    d.icons[roleName(UI::IconRole::Light)] = ":/icons/resources/Light.png";
     d.icons[roleName(UI::IconRole::List)] = ":/icons/resources/List.png";
     d.icons[roleName(UI::IconRole::Lock)] = ":/icons/resources/Lock.png";
     d.icons[roleName(UI::IconRole::Material)] = ":/icons/resources/Material.png";

@@ -483,6 +483,11 @@ Stageviz includes and uses software developed by third parties. The copyrights a
 
 Stageviz uses software including OpenUSD, Qt, MaterialX, OpenImageIO, oneTBB and their respective dependencies. Use of these components is subject to the licenses and terms of their respective projects. Their inclusion does not imply endorsement of Stageviz by their authors or organizations.
 
+Stageviz also uses [Bootstrap Icons](https://icons.getbootstrap.com/), copyright
+2019–2024 The Bootstrap Authors, under the MIT License. The full notice is
+included in [third-party acknowledgments](resources/Copyright.txt), also available
+through the application's copyright dialog.
+
 ---
 
 ## One more thing

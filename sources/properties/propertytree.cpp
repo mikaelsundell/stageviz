@@ -299,6 +299,7 @@ public:
             : TreeWidget::ItemDelegate(parent)
         {}
         ~PropertyDelegate() override = default;
+
         QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem& option,
                               const QModelIndex& index) const override
         {
@@ -348,6 +349,8 @@ public:
                                index.data(PropertyItem::EditorMaximumRole).toDouble());
                 spin->setDecimals(index.data(PropertyItem::EditorDecimalsRole).toInt());
                 spin->setSingleStep(0.1);
+                connect(spin, &QDoubleSpinBox::editingFinished, spin,
+                        [this, spin]() { Q_EMIT const_cast<PropertyDelegate*>(this)->commitData(spin); });
                 connect(spin, &SpinBox::scrubFinished, spin,
                         [this, spin](double) { Q_EMIT const_cast<PropertyDelegate*>(this)->commitData(spin); });
                 return spin;
@@ -1353,6 +1356,9 @@ PropertyTreePrivate::componentValue(PropertyItem* item, double value, VtValue& r
     if (componentKind == MatrixComponent)
         return replaceMatrixComponent(currentValues.first(), component, componentColumn, text, result, error);
 
+    if (item->kind() == PropertyItem::Attribute)
+        return parseScalar(currentValues.first(), text, result, error);
+
     error = QStringLiteral("Property is not a numeric component");
     return false;
 }
@@ -1511,6 +1517,9 @@ PropertyTreePrivate::addVectorComponents(PropertyItem* parent, const SdfPath& pr
         return;
 
     static const char* componentNames[] = { "X", "Y", "Z", "W" };
+    static const char* colorNames[] = { "R", "G", "B", "A" };
+    const auto attribute = d.stage ? d.stage->GetAttributeAtPath(propertyPath) : UsdAttribute();
+    const bool color = attribute && attribute.GetTypeName().GetRole() == SdfValueRoleNames->Color;
 
     for (int component = 0; component < size; ++component) {
         QString text;
@@ -1521,7 +1530,8 @@ PropertyTreePrivate::addVectorComponents(PropertyItem* parent, const SdfPath& pr
         child->setKind(arrayIndex >= 0 ? PropertyItem::ArrayElement : PropertyItem::Attribute);
         child->setPropertyPath(propertyPath);
         child->setArrayIndex(arrayIndex);
-        child->setText(PropertyItem::Name, QString::fromLatin1(componentNames[component]));
+        child->setText(PropertyItem::Name,
+                       QString::fromLatin1(color ? colorNames[component] : componentNames[component]));
         child->setText(PropertyItem::Value, text);
         child->setValueEditable(true);
         child->setEditor(integral ? PropertyItem::IntegerEditor : PropertyItem::FloatingEditor);
@@ -3502,6 +3512,14 @@ PropertyTreePrivate::addAttribute(PropertyItem* parent, const UsdAttribute& attr
     configureEditor(item, attr, value);
     setReadOnlyValueStyle(item, !editable);
 
+    if (editable && (value.IsHolding<float>() || value.IsHolding<double>()))
+        installComponentEditor(item,
+                               value.IsHolding<float>() ? double(value.UncheckedGet<float>())
+                                                        : value.UncheckedGet<double>(),
+                               false);
+    else if (editable && value.IsHolding<int>())
+        installComponentEditor(item, double(value.UncheckedGet<int>()), true);
+
     int vectorSize = 0;
     bool integralVector = false;
     if (vectorInfo(value, vectorSize, integralVector))
@@ -4035,8 +4053,8 @@ PropertyTree::PropertyTree(QWidget* parent)
 
     setItemDelegate(new PropertyTreePrivate::PropertyDelegate(this));
 
-    setColumnSelectable(PropertyItem::Name, true);
-    setColumnSelectable(PropertyItem::Value, true);
+    setColumnSelectable(PropertyItem::Name, true, true);
+    setColumnSelectable(PropertyItem::Value, true, true);
 
     setSelectionBehavior(QAbstractItemView::SelectRows);
     setSelectionMode(QAbstractItemView::SingleSelection);
@@ -4150,6 +4168,7 @@ PropertyTree::contextMenuEvent(QContextMenuEvent* event)
     QAction* copyNameAction = nullptr;
     QAction* copyValueAction = nullptr;
     QAction* clearValueAction = nullptr;
+    QAction* resetChannelAction = nullptr;
     QAction* clearOpinionAction = nullptr;
     QAction* clearDependencyAction = nullptr;
     QAction* removeAttributeAction = nullptr;
@@ -4187,9 +4206,19 @@ PropertyTree::contextMenuEvent(QContextMenuEvent* event)
     if (!item->text(PropertyItem::Value).isEmpty())
         copyValueAction = menu.addAction("Copy Value");
 
-    const bool clearValue = p->hasClearableValue(item);
-    const bool clearDependency = p->hasClearableDependency(item);
-    const bool clearOpinion = p->isOverrideItem(item) && !clearDependency;
+    const bool component = item->data(PropertyItem::Value, ComponentKindRole).toInt() != NoComponent;
+    const int channel = item->data(PropertyItem::Value, ComponentIndexRole).toInt();
+    bool colorChannel = false;
+    if (component && p->d.stage && item->data(PropertyItem::Value, ComponentKindRole).toInt() == VectorComponent) {
+        READ_LOCKER(locker, p->d.context ? p->d.context->stageLock() : session()->stageLock(), "stageLock");
+        const auto attr = p->d.stage->GetAttributeAtPath(item->propertyPath());
+        colorChannel = attr && attr.GetTypeName().GetRole() == SdfValueRoleNames->Color;
+    }
+    if (colorChannel && item->valueEditable())
+        resetChannelAction = menu.addAction(QStringLiteral("Reset %1").arg(item->text(PropertyItem::Name)));
+    const bool clearValue = !component && p->hasClearableValue(item);
+    const bool clearDependency = !component && p->hasClearableDependency(item);
+    const bool clearOpinion = !component && p->isOverrideItem(item) && !clearDependency;
 
     if (clearValue || clearOpinion || clearDependency) {
         menu.addSeparator();
@@ -4205,7 +4234,7 @@ PropertyTree::contextMenuEvent(QContextMenuEvent* event)
             clearOpinionAction = clearMenu->addAction("Opinion");
     }
 
-    if (item->kind() == PropertyItem::Attribute && !item->propertyPaths().isEmpty()) {
+    if (!component && item->kind() == PropertyItem::Attribute && !item->propertyPaths().isEmpty()) {
         menu.addSeparator();
         removeAttributeAction = menu.addAction("Remove Attribute");
     }
@@ -4258,6 +4287,26 @@ PropertyTree::contextMenuEvent(QContextMenuEvent* event)
 
     if (chosen == copyValueAction) {
         QApplication::clipboard()->setText(item->text(PropertyItem::Value));
+        return;
+    }
+
+    if (chosen == resetChannelAction) {
+        std::map<SdfPath, VtValue> values;
+        {
+            READ_LOCKER(locker, p->d.context ? p->d.context->stageLock() : session()->stageLock(), "stageLock");
+            for (const auto& path : item->propertyPaths()) {
+                const auto attribute = p->d.stage ? p->d.stage->GetAttributeAtPath(path) : UsdAttribute();
+                VtValue value;
+                if (!attribute || !attribute.Get(&value))
+                    continue;
+                const auto defaults = edit::attributeDefaultValue(p->d.stage, attribute);
+                auto modified = edit::withValueComponent(value, channel, edit::valueComponent(defaults, channel));
+                if (!modified.IsEmpty())
+                    values[path] = std::move(modified);
+            }
+        }
+        if (!values.empty())
+            runCommand(setAttributeValues(values));
         return;
     }
 

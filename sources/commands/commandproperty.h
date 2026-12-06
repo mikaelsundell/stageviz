@@ -7,6 +7,7 @@
 #include "command.h"
 #include <QList>
 #include <QString>
+#include <map>
 #include <pxr/base/vt/value.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/sdf/types.h>
@@ -116,6 +117,19 @@ setAttributeValue(const SdfPath& attributePath, const VtValue& value);
  */
 Command
 setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value);
+
+/**
+ * @brief Sets a separate complete value for each attribute in one undo step.
+ *
+ * Supports the same USD value types and edit-target behavior as the common-value
+ * overload. Callers prepare complete values; component selection and editing
+ * remain outside the command. Connections are preserved.
+ *
+ * @param attributeValues Attribute paths and their complete replacement values.
+ * @return Undoable attribute value command.
+ */
+Command
+setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues);
 
 /**
  * @brief Creates one undoable command that clears edit-layer default values.

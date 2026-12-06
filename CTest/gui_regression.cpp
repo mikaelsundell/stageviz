@@ -1089,6 +1089,279 @@ propertyMaterialLightDropdownApi()
 }
 
 void
+colorChannelMenuApi()
+{
+    auto* current = stageviz::session();
+    require(current->newStage(), "new color menu stage");
+    const auto stage = current->stage();
+    auto shader = UsdShadeShader::Define(stage, SdfPath("/Material/Surface"));
+    shader.CreateIdAttr(VtValue(TfToken("UsdPreviewSurface")));
+    const auto input = shader.CreateInput(TfToken("diffuseColor"), SdfValueTypeNames->Color3f);
+    const GfVec3f initial(.2f, .4f, .6f);
+    input.Set(initial);
+    stageviz::MaterialEntry entry;
+    entry.materialPath = SdfPath("/Material");
+    entry.shaderPath = shader.GetPath();
+    entry.shaderId = "UsdPreviewSurface";
+    const auto drain = []() {
+        for (int i = 0; i < 6; ++i) {
+            QThreadPool::globalInstance()->waitForDone();
+            QCoreApplication::sendPostedEvents(nullptr, 0);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+        }
+    };
+    for (bool material : { false, true }) {
+        stageviz::PropertyTree properties;
+        stageviz::MaterialTree materials;
+        QTreeWidget* tree = material ? static_cast<QTreeWidget*>(&materials) : &properties;
+        if (material) {
+            materials.setMaterials({ entry });
+            QObject::connect(&materials, &stageviz::MaterialTree::clearInputsRequested, &materials,
+                             [current](const QList<SdfPath>& paths) {
+                                 current->commandStack()->execute(
+                                     new stageviz::Command(stageviz::clearAttributeValues(paths)));
+                             });
+        }
+        else {
+            properties.updateStage(stage);
+            properties.updateSelection({ shader.GetPath() });
+        }
+        tree->resize(640, 800);
+        tree->expandAll();
+        tree->show();
+        QApplication::setActiveWindow(tree);
+        drain();
+        auto parentRow = [&]() {
+            QTreeWidgetItemIterator it(tree);
+            while (*it) {
+                auto* item = *it++;
+                if (item->childCount() == 3 && item->child(0)->text(0) == "R"
+                    && (material ? item->data(0, Qt::UserRole).toString()
+                                       == QString::fromStdString(input.GetAttr().GetPath().GetString())
+                                 : dynamic_cast<stageviz::PropertyItem*>(item)
+                                       && static_cast<stageviz::PropertyItem*>(item)->propertyPath()
+                                              == input.GetAttr().GetPath()))
+                    return item;
+            }
+            return static_cast<QTreeWidgetItem*>(nullptr);
+        };
+        auto menuAction = [&](QTreeWidgetItem* row, const QString& desired, bool channel) {
+            require(row, "color context row exists");
+            tree->scrollToItem(row);
+            bool found = false;
+            bool safe = false;
+            QTimer watchdog;
+            watchdog.setSingleShot(true);
+            QObject::connect(&watchdog, &QTimer::timeout, &watchdog, [&]() {
+                for (auto* widget : QApplication::topLevelWidgets())
+                    if (auto* menu = qobject_cast<QMenu*>(widget))
+                        menu->close();
+            });
+            QTimer::singleShot(0, tree, [&]() {
+                QMenu* menu = nullptr;
+                for (auto* widget : QApplication::topLevelWidgets())
+                    if (auto* candidate = qobject_cast<QMenu*>(widget); candidate && candidate->isVisible()) {
+                        menu = candidate;
+                        break;
+                    }
+                if (!menu)
+                    return;
+                QAction* action = nullptr;
+                safe = true;
+                for (auto* candidate : menu->actions()) {
+                    if (candidate->text() == desired)
+                        action = candidate;
+                    if (channel
+                        && (candidate->text() == "Clear Value" || candidate->text() == "Default Value"
+                            || candidate->text() == "Clear" || candidate->text() == "Remove Attribute"))
+                        safe = false;
+                }
+                found = action && action->isEnabled();
+                if (!found)
+                    std::cerr << "Color menu action missing/disabled: " << desired.toStdString() << '\n';
+                if (found && (desired.startsWith("Reset ") || desired == "Clear Value")) {
+                    menu->setActiveAction(action);
+                    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                    QApplication::sendEvent(menu, &enter);
+                }
+                else
+                    menu->close();
+            });
+            watchdog.start(5000);
+            const QPoint position(60, tree->visualItemRect(row).center().y());
+            if (material)
+                QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection,
+                                          Q_ARG(QPoint, position));
+            else {
+                QContextMenuEvent event(QContextMenuEvent::Mouse, position, tree->viewport()->mapToGlobal(position));
+                QApplication::sendEvent(tree->viewport(), &event);
+            }
+            watchdog.stop();
+            require(found && safe, "channel menus expose only component resets; parent exposes whole-value clear");
+        };
+        for (int channel = 0; channel < 3; ++channel) {
+            current->commandStack()->clear();
+            auto* parent = parentRow();
+            require(parent, "color parent has RGB children");
+            menuAction(parent->child(channel), QString("Reset %1").arg(parent->child(channel)->text(0)), true);
+            drain();
+            GfVec3f expected = initial;
+            expected[channel] = .18f;
+            GfVec3f value;
+            require(input.Get(&value) && value == expected, "Reset R/G/B preserves the other channels");
+            current->commandStack()->undo();
+            drain();
+            require(input.Get(&value) && value == initial, "channel menu reset is undoable");
+            require(!current->commandStack()->canUndo(), "channel menu reset is one undo step");
+            current->commandStack()->redo();
+            drain();
+            require(input.Get(&value) && value == expected, "channel menu reset is redoable");
+            current->commandStack()->undo();
+            drain();
+        }
+        menuAction(parentRow(), material ? "Clear Value" : "Clear", false);
+        if (material) {
+            drain();
+            require(!input.GetAttr().HasAuthoredValueOpinion(), "parent Clear Value removes the entire RGB value");
+            require(bool(input.GetAttr()), "parent Clear Value retains the input slot");
+            current->commandStack()->undo();
+            drain();
+            GfVec3f restored;
+            require(input.Get(&restored) && restored == initial, "undo parent clear restores all RGB channels");
+        }
+    }
+}
+
+void
+outlinerLightIconApi()
+{
+    auto* current = stageviz::session();
+    require(current->newStage(), "new light icon stage");
+    const auto stage = current->stage();
+    const auto expected = QIcon(stageviz::ui()->icon(stageviz::UI::IconRole::Light)).pixmap(16, 16).toImage();
+    require(!expected.isNull(), "Light icon is embedded in the application resources");
+    QTreeWidget tree;
+    for (const char* type :
+         { "CylinderLight", "DiskLight", "DistantLight", "DomeLight", "DomeLight_1", "GeometryLight", "PortalLight",
+           "RectLight", "SphereLight", "PluginLight", "LightFilter", "PluginLightFilter" }) {
+        const SdfPath path(std::string("/") + type);
+        const auto prim = stage->DefinePrim(path, TfToken(type));
+        require(bool(prim), "define light icon fixture");
+        stageviz::PrimItem item(&tree, stage, path);
+        const auto icon = qvariant_cast<QIcon>(item.data(stageviz::PrimItem::Name, Qt::DecorationRole));
+        const std::string message = std::string(type) + " uses the Light icon";
+        require(icon.pixmap(16, 16).toImage() == expected, message.c_str());
+    }
+    for (const char* type : { "Mesh", "Volume" }) {
+        const auto prim = stage->DefinePrim(SdfPath(std::string("/") + type), TfToken(type));
+        prim.AddAppliedSchema(TfToken(std::string("Mesh") == type ? "MeshLightAPI" : "VolumeLightAPI"));
+        stageviz::PrimItem item(&tree, stage, prim.GetPath());
+        const auto icon = qvariant_cast<QIcon>(item.data(stageviz::PrimItem::Name, Qt::DecorationRole));
+        require(icon.pixmap(16, 16).toImage() == expected, "API-schema lights use the Light icon");
+    }
+}
+
+void
+propertyNumericEntryApi()
+{
+    auto* current = stageviz::session();
+    require(current->newStage(), "new property numeric entry stage");
+    const auto stage = current->stage();
+    const auto prim = stage->DefinePrim(SdfPath("/Asset"));
+    const auto drain = []() {
+        for (int i = 0; i < 6; ++i) {
+            QThreadPool::globalInstance()->waitForDone();
+            QCoreApplication::sendPostedEvents(nullptr, 0);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+        }
+    };
+    struct Fixture {
+        SdfValueTypeName type;
+        VtValue before;
+        VtValue after;
+    };
+    const std::vector<Fixture> fixtures { { SdfValueTypeNames->Float, VtValue(1.f), VtValue(7.f) },
+                                          { SdfValueTypeNames->Double, VtValue(1.), VtValue(7.) },
+                                          { SdfValueTypeNames->Int, VtValue(1), VtValue(7) },
+                                          { SdfValueTypeNames->Double3, VtValue(GfVec3d(1, 2, 3)),
+                                            VtValue(GfVec3d(7, 2, 3)) } };
+    for (const auto& fixture : fixtures) {
+        const auto attr = prim.CreateAttribute(fixture.type.GetAsToken(), fixture.type);
+        for (const auto key : { Qt::Key_Return, Qt::Key_Enter, Qt::Key_Tab }) {
+            attr.Set(fixture.before);
+            stageviz::PropertyTree tree;
+            tree.updateStage(stage);
+            tree.updateSelection({ prim.GetPath() });
+            tree.resize(640, 600);
+            tree.expandAll();
+            tree.show();
+            tree.activateWindow();
+            QApplication::setActiveWindow(&tree);
+            drain();
+            stageviz::PropertyItem* row = nullptr;
+            QTreeWidgetItemIterator it(&tree);
+            while (*it) {
+                auto* item = dynamic_cast<stageviz::PropertyItem*>(*it);
+                if (item && item->propertyPath() == attr.GetPath()
+                    && (fixture.type != SdfValueTypeNames->Double3 || tree.itemWidget(item, 1))) {
+                    row = item;
+                    break;
+                }
+                ++it;
+            }
+            require(row, "numeric property row exists");
+            auto* unrelated = tree.topLevelItem(0);
+            require(unrelated != row, "numeric entry starts with another row selected");
+            const QPoint position(tree.columnWidth(0) - 6, tree.visualItemRect(unrelated).center().y());
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(position),
+                              QPointF(tree.viewport()->mapToGlobal(position)), Qt::LeftButton, Qt::LeftButton,
+                              Qt::NoModifier);
+            QApplication::sendEvent(tree.viewport(), &press);
+            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(position),
+                                QPointF(tree.viewport()->mapToGlobal(position)), Qt::LeftButton, Qt::NoButton,
+                                Qt::NoModifier);
+            QApplication::sendEvent(tree.viewport(), &release);
+            require(tree.selectedItems() == QList<QTreeWidgetItem*> { unrelated },
+                    "row background selects a property row");
+            tree.scrollToItem(row);
+            auto* spin = qobject_cast<QAbstractSpinBox*>(tree.itemWidget(row, 1));
+            require(spin, "numeric property exposes a persistent editor before the first double-click");
+            auto* line = spin->findChild<QLineEdit*>();
+            require(line, "numeric property has a line editor");
+            QMouseEvent doubleClick(QEvent::MouseButtonDblClick, QPointF(10, 10), QPointF(10, 10), Qt::LeftButton,
+                                    Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(line, &doubleClick);
+            require(tree.selectedItems() == QList<QTreeWidgetItem*> { unrelated },
+                    "numeric controls preserve the explicitly selected property row");
+            line->selectAll();
+            require(!line->isReadOnly(), "double-click enables numeric property typing");
+            current->commandStack()->clear();
+            QKeyEvent digit(QEvent::KeyPress, Qt::Key_7, Qt::KeypadModifier, "7");
+            QApplication::sendEvent(line, &digit);
+            if (key == Qt::Key_Tab)
+                tree.setFocus();
+            else {
+                QKeyEvent enter(QEvent::KeyPress, key, key == Qt::Key_Enter ? Qt::KeypadModifier : Qt::NoModifier);
+                QApplication::sendEvent(line, &enter);
+            }
+            drain();
+            VtValue value;
+            if (!attr.Get(&value) || value != fixture.after)
+                std::cerr << "Property numeric entry type=" << fixture.type.GetAsToken().GetString()
+                          << " key=" << int(key) << " actual=" << value << '\n';
+            require(attr.Get(&value) && value == fixture.after, "numeric entry commits to USD");
+            current->commandStack()->undo();
+            drain();
+            require(attr.Get(&value) && value == fixture.before, "undo restores typed numeric property");
+            require(!current->commandStack()->canUndo(), "numeric entry creates exactly one undo step");
+            current->commandStack()->redo();
+            drain();
+            require(attr.Get(&value) && value == fixture.after, "redo restores typed numeric property");
+        }
+    }
+}
+
+void
 propertyPreviewCancellationApi()
 {
     auto* current = stageviz::session();
@@ -1369,6 +1642,17 @@ materialNumericEditorApi()
         tree.expandAll();
         tree.show();
         drain();
+        auto* selected = tree.topLevelItem(0);
+        const QPoint rowPosition(tree.columnWidth(0) - 6, tree.visualItemRect(selected).center().y());
+        QMouseEvent rowPress(QEvent::MouseButtonPress, QPointF(rowPosition),
+                             QPointF(tree.viewport()->mapToGlobal(rowPosition)), Qt::LeftButton, Qt::LeftButton,
+                             Qt::NoModifier);
+        QApplication::sendEvent(tree.viewport(), &rowPress);
+        QMouseEvent rowRelease(QEvent::MouseButtonRelease, QPointF(rowPosition),
+                               QPointF(tree.viewport()->mapToGlobal(rowPosition)), Qt::LeftButton, Qt::NoButton,
+                               Qt::NoModifier);
+        QApplication::sendEvent(tree.viewport(), &rowRelease);
+        require(tree.selectedItems() == QList<QTreeWidgetItem*> { selected }, "row background selects a material row");
         auto* item = tree.topLevelItem(0)->child(0);
         if (item->childCount())
             item = item->child(0);
@@ -1379,6 +1663,8 @@ materialNumericEditorApi()
         QMouseEvent doubleClick(QEvent::MouseButtonDblClick, QPointF(10, 10), QPointF(10, 10), Qt::LeftButton,
                                 Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(line, &doubleClick);
+        require(tree.selectedItems() == QList<QTreeWidgetItem*> { selected },
+                "material controls preserve the explicitly selected row");
         QKeyEvent shortcut(QEvent::ShortcutOverride, Qt::Key_5, Qt::NoModifier, "5");
         shortcut.ignore();
         QApplication::sendEvent(line, &shortcut);
@@ -5838,6 +6124,9 @@ main(int argc, char** argv)
         { "indextree_selection_modes_api", indexTreeSelectionModesApi },
         { "ui_api", uiApi },
         { "numeric_editor_api", numericEditorApi },
+        { "property_numeric_entry_api", propertyNumericEntryApi },
+        { "outliner_light_icon_api", outlinerLightIconApi },
+        { "color_channel_menu_api", colorChannelMenuApi },
         { "property_preview_cancellation_api", propertyPreviewCancellationApi },
         { "renderengine_api", renderEngineApi },
         { "render_primitive_selection_api", renderPrimitiveSelectionApi },

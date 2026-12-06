@@ -117,10 +117,13 @@ class NumericEditorTest(_base["ViewportTest"]):
         row = tree.findItems("inputs:specular", QtCore.Qt.MatchFlag.MatchExactly | QtCore.Qt.MatchFlag.MatchRecursive, 0)[0]
         tree.scrollToItem(row)
         tree.setCurrentItem(row, 1)
-        tree.editItem(row, 1)
+        if tree.itemWidget(row, 1) is None:
+            tree.editItem(row, 1)
         tb.process_events(50)
-        spin = next(w for w in tree.findChildren(QtWidgets.QDoubleSpinBox) if w.isVisible()
-                    and w.metaObject().className() == "stageviz::SpinBox")
+        spin = tree.itemWidget(row, 1)
+        if spin is None:
+            spin = next(w for w in tree.findChildren(QtWidgets.QDoubleSpinBox) if w.isVisible()
+                        and tree.itemAt(tree.viewport().mapFromGlobal(w.mapToGlobal(w.rect().center()))) is row)
         line = spin.findChild(QtWidgets.QLineEdit)
         tree.window().raise_()
         tree.window().activateWindow()
@@ -129,6 +132,68 @@ class NumericEditorTest(_base["ViewportTest"]):
         assert spin.focusPolicy() == QtCore.Qt.FocusPolicy.NoFocus
         assert line.focusPolicy() == QtCore.Qt.FocusPolicy.NoFocus
         return tree, spin, line
+
+    def exercise_keypad(self):
+        QtCore, _, QtTest, QtWidgets = tb.qt()
+        session = stageviz.session()
+        stageviz.command.add_attributes(['/World/Light'], 'user:count', 'int', True)
+        assert tb.wait_for_commands()
+        stageviz.command.set_attribute_value('/World/Light.user:count', 1)
+        assert tb.wait_for_commands()
+        for name, value in (('inputs:exposure', 2.5), ('user:count', 7)):
+            path = '/World/Light.' + name
+            attribute = lambda: session.stage().GetAttributeAtPath(path)
+            baseline = attribute().Get()
+            for commit in ('return', 'keypad-enter', 'focus-out'):
+                tree = self.tree()
+                assert tb.wait_until(lambda: bool(self.tree().findItems(
+                    name, QtCore.Qt.MatchFlag.MatchExactly | QtCore.Qt.MatchFlag.MatchRecursive, 0)))
+                tree = self.tree()
+                row = tree.findItems(name, QtCore.Qt.MatchFlag.MatchExactly | QtCore.Qt.MatchFlag.MatchRecursive, 0)[0]
+                tree.expandAll()
+                unrelated = tree.topLevelItem(0)
+                selected_name = unrelated.text(0)
+                tree.scrollToItem(unrelated)
+                row_position = QtCore.QPoint(tree.columnWidth(0) - 6, tree.visualItemRect(unrelated).center().y())
+                QtTest.QTest.mouseClick(tree.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=row_position)
+                assert tree.selectedItems() == [unrelated], 'clicking row background selects the row'
+                tree.scrollToItem(row)
+                assert tree.itemWidget(row, 1) is not None, 'scalar value exposes its numeric control immediately'
+                tb.process_events(50)
+                spin = next(widget for widget in tree.findChildren(QtWidgets.QAbstractSpinBox)
+                            if widget.isVisible() and tree.itemAt(tree.viewport().mapFromGlobal(
+                                widget.mapToGlobal(widget.rect().center()))) is row)
+                line = spin.findChild(QtWidgets.QLineEdit)
+                QtTest.QTest.mouseDClick(line, QtCore.Qt.MouseButton.LeftButton, pos=line.rect().center())
+                assert tree.selectedItems() == [unrelated], 'numeric entry preserves explicit row selection'
+                line.selectAll()
+                assert not line.isReadOnly()
+                stageviz.command.clear()
+                text = str(value).replace('.', spin.locale().decimalPoint())
+                for character in text:
+                    key = (getattr(QtCore.Qt.Key, 'Key_' + character) if character.isdigit()
+                           else QtCore.Qt.Key.Key_Comma if character == ',' else QtCore.Qt.Key.Key_Period)
+                    QtTest.QTest.keyClick(line, key, QtCore.Qt.KeyboardModifier.KeypadModifier)
+                assert abs(spin.value() - value) < 1e-6
+                self.snapshot('property_' + name.replace(':', '_') + '_' + commit + '_typed')
+                if commit == 'focus-out':
+                    tree.setFocus()
+                else:
+                    key = QtCore.Qt.Key.Key_Enter if commit == 'keypad-enter' else QtCore.Qt.Key.Key_Return
+                    modifiers = (QtCore.Qt.KeyboardModifier.KeypadModifier if commit == 'keypad-enter'
+                                 else QtCore.Qt.KeyboardModifier.NoModifier)
+                    QtTest.QTest.keyClick(line, key, modifiers)
+                assert tb.wait_until(lambda: abs(attribute().Get() - value) < 1e-6), (name, commit)
+                assert tb.wait_for_commands()
+                assert [item.text(0) for item in self.tree().selectedItems()] == [selected_name], (
+                    'numeric commit preserves the clicked row selection')
+                self.snapshot('property_' + name.replace(':', '_') + '_' + commit + '_committed')
+                stageviz.command.undo()
+                assert tb.wait_for_commands() and abs(attribute().Get() - baseline) < 1e-6
+                stageviz.command.redo()
+                assert tb.wait_for_commands() and abs(attribute().Get() - value) < 1e-6
+                stageviz.command.undo()
+                assert tb.wait_for_commands() and abs(attribute().Get() - baseline) < 1e-6
 
     def exercise(self):
         QtCore, QtGui, QtTest, QtWidgets = tb.qt()
@@ -328,6 +393,7 @@ def run(disposable=False):
     try:
         test.setup()
         test.exercise()
+        test.exercise_keypad()
         test.exercise_gizmo_panel()
         test.exercise_shortcuts()
     finally:

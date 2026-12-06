@@ -8,6 +8,7 @@
 #include "viewstate.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <opensubdiv/far/primvarRefiner.h>
 #include <pxr/base/gf/rotation.h>
@@ -106,11 +107,13 @@ namespace {
             }
             topology = PxOsdMeshTopology(topology.GetScheme(), topology.GetOrientation(), counts, indices);
         }
+        if (sample.points.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+            return false;
+        const int pointCount = static_cast<int>(sample.points.size());
         HdMeshTopology mesh(topology);
         Hd_VertexAdjacency adjacency;
         adjacency.BuildAdjacencyTable(&mesh);
-        sample.normals = Hd_SmoothNormals::ComputeSmoothNormals(&adjacency, sample.points.size(),
-                                                                sample.points.cdata());
+        sample.normals = Hd_SmoothNormals::ComputeSmoothNormals(&adjacency, pointCount, sample.points.cdata());
         return true;
     }
 

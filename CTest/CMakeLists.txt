@@ -246,6 +246,9 @@ foreach(case IN ITEMS
     property_preview_cancellation_api
     viewport_evaluation_time_api
     numeric_editor_api
+    property_numeric_entry_api
+    outliner_light_icon_api
+    color_channel_menu_api
     renderengine_api
     render_primitive_selection_api
     render_coincident_selection_api

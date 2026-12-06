@@ -28,6 +28,8 @@
 #include <pxr/usd/usdGeom/scope.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdGeom/xform.h>
+#include <pxr/usd/usdLux/lightAPI.h>
+#include <pxr/usd/usdLux/lightFilter.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -51,6 +53,7 @@ public:
         bool isAuthoredInEditTarget = true;
         bool isRoot = false;
         bool isGprim = false;
+        bool isLight = false;
         bool isGroup = false;
         bool isInstance = false;
         bool isInstanceProxy = false;
@@ -88,6 +91,7 @@ PrimItemPrivate::updateCache()
     d.isAuthoredInEditTarget = true;
     d.isRoot = false;
     d.isGprim = false;
+    d.isLight = false;
     d.isGroup = false;
     d.isInstance = false;
     d.isInstanceProxy = false;
@@ -114,6 +118,7 @@ PrimItemPrivate::updateCache()
         const SdfLayerHandle editLayer = d.stage->GetEditTarget().GetLayer();
         d.isAuthoredInEditTarget = editLayer && stage::isAuthoredInLayer(d.stage, editLayer, d.path);
         d.isGprim = prim.IsA<UsdGeomGprim>();
+        d.isLight = prim.HasAPI<UsdLuxLightAPI>() || prim.IsA<UsdLuxLightFilter>();
         d.isGroup = d.isRoot || d.typeName.isEmpty() || prim.IsA<UsdGeomXform>() || prim.IsA<UsdGeomScope>();
         d.isInstance = prim.IsInstance();
         d.isInstanceProxy = prim.IsInstanceProxy();
@@ -267,6 +272,8 @@ PrimItem::data(int column, int role) const
 
         if (p->d.typeName == "Material" || p->d.typeName == "Shader")
             iconRole = UI::IconRole::Material;
+        else if (p->d.isLight)
+            iconRole = UI::IconRole::Light;
         else if (p->d.isGprim)
             iconRole = UI::IconRole::Geometry;
 

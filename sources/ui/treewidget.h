@@ -119,8 +119,9 @@ public:
      *
      * @param column Zero-based column index.
      * @param selectable True to allow selection from this column.
+     * @param background True to also select from empty space within the column.
      */
-    void setColumnSelectable(int column, bool selectable);
+    void setColumnSelectable(int column, bool selectable, bool background = false);
 
     /**
      * @brief Returns whether a column participates in row selection.
@@ -138,6 +139,23 @@ public:
     QStyleOptionViewItem itemViewOption(const QModelIndex& index) const;
 
 protected:
+    /**
+     * @brief Preserves the current row when focus moves into a numeric control.
+     *
+     * @param event Incoming event.
+     * @return True if the event was handled.
+     */
+    bool event(QEvent* event) override;
+
+    /**
+     * @brief Keeps embedded numeric editor focus independent of row selection.
+     *
+     * @param watched Object receiving the event.
+     * @param event Incoming event.
+     * @return True if the event was consumed.
+     */
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
     /**
      * @brief Handles viewport-level events.
      *

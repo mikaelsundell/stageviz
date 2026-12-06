@@ -176,6 +176,7 @@ addUIEnums()
                                            { "Left", static_cast<long>(UI::IconRole::Left) },
                                            { "List", static_cast<long>(UI::IconRole::List) },
                                            { "Lock", static_cast<long>(UI::IconRole::Lock) },
+                                           { "Light", static_cast<long>(UI::IconRole::Light) },
                                            { "Material", static_cast<long>(UI::IconRole::Material) },
                                            { "Move", static_cast<long>(UI::IconRole::Move) },
                                            { "Nested", static_cast<long>(UI::IconRole::Nested) },
