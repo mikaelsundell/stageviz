@@ -73,6 +73,18 @@ void
 clear();
 
 /**
+ * @brief Tests for a URI scheme while excluding single-letter Windows drive prefixes.
+ */
+bool
+isRemoteIdentifier(const QString& identifier);
+
+/**
+ * @brief Preserves URI identifiers and makes filesystem paths absolute.
+ */
+QString
+absoluteIdentifier(const QString& identifier);
+
+/**
  * @brief Tests whether a filename uses an extension registered with OpenUSD.
  */
 bool

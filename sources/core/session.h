@@ -472,6 +472,30 @@ public:
     GfBBox3d boundingBox(const QList<SdfPath>& paths);
 
     /**
+     * @brief Returns the application's HTTP cache directory, limits, and current usage.
+     *
+     * The resolver is shared by sessions in this process. Directory is the active
+     * absolute path; temporary indicates whether it is removed on exit.
+     */
+    QVariantMap httpCacheSettings() const;
+
+    /**
+     * @brief Configures the shared HTTP cache without modifying USD or undo history.
+     *
+     * @param settings Optional directory, maxBytes, and maxAgeSeconds fields.
+     * An empty directory restores temporary storage. A zero size limit is unlimited.
+     * @return Whether the directory and settings were accepted and eviction succeeded.
+     */
+    bool setHttpCacheSettings(const QVariantMap& settings);
+
+    /**
+     * @brief Clears unused HTTP downloads, retaining files still leased by USD.
+     *
+     * @return Whether all attempted cache-file removals succeeded.
+     */
+    bool clearHttpCache();
+
+    /**
      * @brief Returns the current stage filename.
      */
     QString filename() const;

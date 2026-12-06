@@ -24,6 +24,7 @@ set(OpenUSD_COMPONENTS
   SDF
   SDR
   TF
+  JS
   TS
   USD
   USDGEOM

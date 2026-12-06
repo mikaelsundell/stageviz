@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Run the existing Python suites in isolated apps with external MCP evidence."""
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,9 @@ def phases(root, name, performance=False, performance_baseline=None):
     scripts = root / 'CTest/python'
     path = scripts / (name + '.py')
     load = "import runpy; ns=runpy.run_path(%r, init_globals={'_VIEWPORT_AUTORUN':False,'_SUBSETS_AUTORUN':False,'_VIEWPORT_DISPOSABLE':True})" % str(path)
+    if name == 'testhttpresolver':
+        return [('open', load + "; http_state=ns['open_stage'](disposable=True)"),
+                ('workflow', "assert ns['workflow'](http_state) is True")]
     if name in ('testapi', 'testui'):
         extra = "; ns['run'].__globals__['_PERF_ENABLED']=%r" % performance if name == 'testapi' else ''
         if name == 'testapi' and performance_baseline:
@@ -259,8 +263,15 @@ def run(args):
     for name in names:
         started=time.monotonic()
         row=dict(suite=name,passed=False,completed=[])
+        fixture_context = ExitStack()
+        fixture = None
         try:
             environment = {}
+            if name == 'testhttpresolver':
+                sys.path.insert(0, str(root / 'CTest'))
+                from http_fixture import HttpFixture
+                fixture = fixture_context.enter_context(HttpFixture())
+                environment['STAGEVIZ_TEST_HTTP_ROOT'] = fixture.url
             if name == 'testfileformats':
                 plugin_dir = output / 'usd-native-fixture'
                 plugin_dir.mkdir()
@@ -299,6 +310,12 @@ def run(args):
                         timeout = 120
                     result=app.python(code, timeout=timeout)
                     after=app.oracle()
+                    if name == 'testhttpresolver' and label == 'open':
+                        info = json.loads(after['stageviz_get_stage_info']['result']['content'][0]['text'])
+                        assert info['filename'] == fixture.url + '/assets/world.usda?local=1', info
+                        after['prims'] = app.tool('stageviz_list_prims', {'path': '/', 'maxDepth': 4, 'limit': 30})
+                        paths = {p['path'] for p in json.loads(after['prims']['result']['content'][0]['text'])['prims']}
+                        assert {'/Base', '/World/Shape', '/World/Payload/Box'}.issubset(paths), paths
                     if name == 'testcommandgil' and label == 'roundtrip':
                         selected = json.loads(after['stageviz_get_selection']['result']['content'][0]['text'])
                         assert selected == ['/World/NoticePrim7'], selected
@@ -517,6 +534,10 @@ def run(args):
             failure.parent.mkdir(parents=True, exist_ok=True)
             failure.write_text(str(error), encoding='utf-8')
             print('FAIL',name,str(error)[:300], 'Full details:', str(failure),flush=True)
+        finally:
+            if fixture is not None:
+                fixture.save_requests(output / 'http-requests.json')
+            fixture_context.close()
         row['seconds']=time.monotonic()-started
         summary.append(row)
         (output/'summary.json').write_text(json.dumps(summary,indent=2))

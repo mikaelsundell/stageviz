@@ -3,6 +3,7 @@
 // https://github.com/mikaelsundell/stageviz
 
 #include "usdutils.h"
+#include "fileformats.h"
 #include "qtutils.h"
 #include <QDir>
 #include <QFileInfo>
@@ -527,8 +528,11 @@ namespace stage {
 
     std::string compositionAssetPath(const SdfLayerHandle& destinationLayer, const QString& filename)
     {
+        if (fileformats::isRemoteIdentifier(filename))
+            return qt::QStringToString(filename);
         const QString absoluteFilename = QFileInfo(filename).absoluteFilePath();
-        if (!destinationLayer || destinationLayer->IsAnonymous())
+        if (!destinationLayer || destinationLayer->IsAnonymous()
+            || fileformats::isRemoteIdentifier(QString::fromStdString(destinationLayer->GetIdentifier())))
             return qt::QStringToString(QDir::fromNativeSeparators(absoluteFilename));
 
         const QString destinationFilename = QString::fromStdString(destinationLayer->GetRealPath());

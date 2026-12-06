@@ -6,6 +6,7 @@
 #include "bboxutils.h"
 #include "commandstack.h"
 #include "fileformats.h"
+#include "httpresolver.h"
 #include "perfscope.h"
 #include "qtutils.h"
 #include "selectionlist.h"
@@ -520,7 +521,7 @@ SessionPrivate::loadFromFile(const QString& filename, Session::LoadPolicy policy
 {
     StateTrackingBlocker stateBlocker(d.stateTrackingBlocked);
     PerfScope perfScope("session.load_file");
-    const QString absFilename = QFileInfo(filename).absoluteFilePath();
+    const QString absFilename = fileformats::absoluteIdentifier(filename);
     const bool imported = !fileformats::isNative(filename);
     UsdStageRefPtr openedStage;
     try {
@@ -562,8 +563,8 @@ SessionPrivate::loadFromFile(const QString& filename, Session::LoadPolicy policy
             d.filename = imported ? QString() : absFilename;
             d.stateDocumentEstablished.store(true);
             loaded = true;
-            preserveState = d.preserveState && !imported;
-            stateFilename = QFileInfo(d.filename + ".session").absoluteFilePath();
+            preserveState = d.preserveState && !imported && !fileformats::isRemoteIdentifier(d.filename);
+            stateFilename = preserveState ? d.filename + ".session" : QString();
         }
         mask = d.mask;
     }
@@ -597,7 +598,7 @@ SessionPrivate::loadFromFile(const QString& filename, Session::LoadPolicy policy
 bool
 SessionPrivate::exportLayer(const SdfLayerHandle& layer, const QString& filename, QString& error)
 {
-    if (!layer || filename.isEmpty()) {
+    if (!layer || filename.isEmpty() || fileformats::isRemoteIdentifier(filename)) {
         error = QStringLiteral("Missing layer or destination filename");
         return false;
     }
@@ -707,7 +708,9 @@ SessionPrivate::saveSublayers(const UsdStageRefPtr& stage, QString& error)
     for (const auto& layer : layers) {
         if (layer == stage->GetRootLayer())
             continue;
-        if (layer->IsDirty() && (layer->IsAnonymous() || !layer->PermissionToSave())) {
+        if (layer->IsDirty()
+            && (layer->IsAnonymous() || !layer->PermissionToSave()
+                || fileformats::isRemoteIdentifier(QString::fromStdString(layer->GetIdentifier())))) {
             error = QStringLiteral("Sublayer needs a writable file before saving: %1")
                         .arg(QString::fromStdString(layer->GetIdentifier()));
             return false;
@@ -743,8 +746,8 @@ SessionPrivate::saveLayer(const QString& identifier)
     if (!target) {
         error = QStringLiteral("Layer is not part of the current stage: %1").arg(identifier);
     }
-    else if (target->IsAnonymous()) {
-        error = QStringLiteral("Cannot save anonymous layer without a file path: %1")
+    else if (target->IsAnonymous() || fileformats::isRemoteIdentifier(identifier)) {
+        error = QStringLiteral("Layer needs a local Save As destination: %1")
                     .arg(QString::fromStdString(target->GetDisplayName()));
     }
     else if (!target->PermissionToSave()
@@ -777,7 +780,7 @@ SessionPrivate::saveLayer(const QString& identifier)
 bool
 SessionPrivate::saveToFile(const QString& filename, bool saveSublayersFirst)
 {
-    if (filename.isEmpty())
+    if (filename.isEmpty() || fileformats::isRemoteIdentifier(filename))
         return false;
 
     QString stageFilename;
@@ -929,7 +932,7 @@ SessionPrivate::saveToFile(const QString& filename, bool saveSublayersFirst)
 bool
 SessionPrivate::saveLayerAs(const QString& identifier, const QString& filename)
 {
-    if (identifier.isEmpty() || filename.isEmpty())
+    if (identifier.isEmpty() || filename.isEmpty() || fileformats::isRemoteIdentifier(filename))
         return false;
 
     SdfLayerHandle target;
@@ -1077,7 +1080,7 @@ SessionPrivate::saveLayerAs(const QString& identifier, const QString& filename)
 bool
 SessionPrivate::copyLayerToFile(const QString& identifier, const QString& filename)
 {
-    if (identifier.isEmpty() || filename.isEmpty())
+    if (identifier.isEmpty() || filename.isEmpty() || fileformats::isRemoteIdentifier(filename))
         return false;
 
     SdfLayerHandle target;
@@ -1123,7 +1126,7 @@ SessionPrivate::copyLayerToFile(const QString& identifier, const QString& filena
 bool
 SessionPrivate::copyToFile(const QString& filename)
 {
-    if (filename.isEmpty())
+    if (filename.isEmpty() || fileformats::isRemoteIdentifier(filename))
         return false;
     QString stageFilename;
     bool preserveState = false;
@@ -1667,7 +1670,7 @@ SessionPrivate::markStateDirty()
 bool
 SessionPrivate::saveState(const QString& filename, bool markSaved, const QString& stageFilenameOverride)
 {
-    if (filename.isEmpty())
+    if (filename.isEmpty() || fileformats::isRemoteIdentifier(filename))
         return false;
     const quint64 revision = d.stateRevision.load();
     UsdStageLoadRules savedRules;
@@ -1687,7 +1690,7 @@ SessionPrivate::saveState(const QString& filename, bool markSaved, const QString
         for (auto it = d.stateColors.cbegin(); it != d.stateColors.cend(); ++it)
             layerColors.insert(it.key(), it.value().name(QColor::HexArgb));
 
-        stageFilename = stageFilenameOverride.isEmpty() ? QFileInfo(d.filename).absoluteFilePath()
+        stageFilename = stageFilenameOverride.isEmpty() ? fileformats::absoluteIdentifier(d.filename)
                                                         : stageFilenameOverride;
         savedRules = d.stage->GetLoadRules();
         for (const auto& rule : d.stage->GetLoadRules().GetRules()) {
@@ -1907,7 +1910,8 @@ SessionPrivate::close()
     bool saveRememberedState = false;
     {
         READ_LOCKER(locker, &d.stageLock, "stageLock");
-        saveRememberedState = d.stage && d.preserveState && d.sessionStateDirty.load() && !d.filename.isEmpty();
+        saveRememberedState = d.stage && d.preserveState && d.sessionStateDirty.load() && !d.filename.isEmpty()
+                              && !fileformats::isRemoteIdentifier(d.filename);
         if (saveRememberedState)
             stateFilename = QFileInfo(d.filename + ".session").absoluteFilePath();
     }
@@ -2391,7 +2395,7 @@ bool
 Session::flattenToFile(const QString& filename)
 {
     READ_LOCKER(locker, stageLock(), "stageLock");
-    if (!p->d.stage)
+    if (!p->d.stage || filename.isEmpty() || fileformats::isRemoteIdentifier(filename))
         return false;
     try {
         return p->d.stage->Export(QStringToString(QFileInfo(filename).absoluteFilePath()));
@@ -2403,6 +2407,8 @@ Session::flattenToFile(const QString& filename)
 bool
 Session::flattenPathsToFile(const QList<SdfPath>& paths, const QString& filename)
 {
+    if (filename.isEmpty() || fileformats::isRemoteIdentifier(filename))
+        return false;
     try {
         const auto stage = p->snapshotPaths(paths);
         return stage && stage->GetRootLayer()->Export(QStringToString(QFileInfo(filename).absoluteFilePath()));
@@ -2555,6 +2561,24 @@ Session::loadPolicy() const
 {
     READ_LOCKER(locker, stageLock(), "stageLock");
     return p->d.loadPolicy;
+}
+
+QVariantMap
+Session::httpCacheSettings() const
+{
+    return http::cacheSettings();
+}
+
+bool
+Session::setHttpCacheSettings(const QVariantMap& settings)
+{
+    return http::setCacheSettings(settings);
+}
+
+bool
+Session::clearHttpCache()
+{
+    return http::clearCache();
 }
 
 QString

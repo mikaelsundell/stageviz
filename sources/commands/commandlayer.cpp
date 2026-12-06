@@ -4,6 +4,7 @@
 
 #include "commandlayer.h"
 #include "commandutils.h"
+#include "fileformats.h"
 #include "perfscope.h"
 #include "qtutils.h"
 #include "tracelocks.h"
@@ -172,7 +173,7 @@ createSublayer(const QString& filename)
     auto state = std::make_shared<State>();
     return Command(
         [filename, state](Session* session) {
-            if (!session || filename.isEmpty())
+            if (!session || filename.isEmpty() || fileformats::isRemoteIdentifier(filename))
                 return;
             session->beginProgressBlock("Create sublayer", 1);
             QString error;
@@ -289,10 +290,11 @@ addSublayer(const QString& filename)
             {
                 WRITE_LOCKER(locker, session->stageLock(), "stageLock");
                 const UsdStageRefPtr stage = session->stageUnsafe();
-                const QString absFilename = QFileInfo(filename).absoluteFilePath();
+                const QString absFilename = fileformats::absoluteIdentifier(filename);
                 if (!stage)
                     error = "stage missing";
-                else if (!QFileInfo::exists(absFilename))
+                else if (fileformats::isRemoteIdentifier(absFilename) ? !SdfLayer::FindOrOpen(absFilename.toStdString())
+                                                                      : !QFileInfo::exists(absFilename))
                     error = "sublayer file missing";
                 else {
                     const SdfLayerHandle editLayer = stage->GetEditTarget().GetLayer();
@@ -302,7 +304,7 @@ addSublayer(const QString& filename)
                     else {
                         const QString destinationFilename = QString::fromStdString(editLayer->GetRealPath());
                         if (!destinationFilename.isEmpty()
-                            && QFileInfo(destinationFilename).absoluteFilePath() == absFilename) {
+                            && fileformats::absoluteIdentifier(destinationFilename) == absFilename) {
                             error = "cannot add the edit layer as its own sublayer";
                         }
                         else {
@@ -674,15 +676,13 @@ setLayerPermissionToEdit(const QString& layerIdentifier, bool editable)
 Command
 removeLayers(const QStringList& identifiers)
 {
-    return layerBatch(
-        identifiers, [](const QString& id) { return removeLayer(id); }, true);
+    return layerBatch(identifiers, [](const QString& id) { return removeLayer(id); }, true);
 }
 
 Command
 setLayersMuted(const QStringList& identifiers, bool muted)
 {
-    return layerBatch(
-        identifiers, [muted](const QString& id) { return setLayerMuted(id, muted); }, muted);
+    return layerBatch(identifiers, [muted](const QString& id) { return setLayerMuted(id, muted); }, muted);
 }
 
 Command

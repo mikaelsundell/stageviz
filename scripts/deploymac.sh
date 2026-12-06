@@ -5,6 +5,9 @@
 
 set -euo pipefail
 
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+entitlements="$script_dir/stageviz.entitlements"
+
 usage() {
 cat << EOF
 deploymac.sh -- Final macOS bundle sanitize/sign pass
@@ -689,14 +692,14 @@ if [[ $sign_code -eq 1 ]]; then
 
     if [[ -n "$identity" ]]; then
         echo "Sign app bundle: $bundle"
-        codesign --force --deep --sign "$identity" --timestamp --options runtime "$bundle"
+        codesign --force --deep --sign "$identity" --timestamp --options runtime --entitlements "$entitlements" "$bundle"
     else
         echo "Ad-hoc sign app bundle: $bundle"
-        codesign --force --deep --sign - "$bundle"
+        codesign --force --deep --sign - --entitlements "$entitlements" "$bundle"
     fi
 else
     echo "No explicit signing requested, apply final ad-hoc deep sign to restore valid bundle signatures"
-    codesign --force --deep --sign - "$bundle"
+    codesign --force --deep --sign - --entitlements "$entitlements" "$bundle"
 fi
 
 if [[ $verify_failures -ne 0 ]]; then

@@ -20,6 +20,7 @@
 #include "commandvisibility.h"
 #include "console.h"
 #include "fileformats.h"
+#include "httpresolver.h"
 #include "materialmenu.h"
 #include "materialutils.h"
 #include "notice.h"
@@ -38,6 +39,7 @@
 #include "viewstate.h"
 #include <QColor>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -48,10 +50,12 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <QThreadPool>
+#include <QTimer>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -63,6 +67,9 @@
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdx/selectionSceneIndexObserver.h>
+#include <pxr/usd/ar/asset.h>
+#include <pxr/usd/ar/resolver.h>
+#include <pxr/usd/ar/timestamp.h>
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/fileFormat.h>
 #include <pxr/usd/sdf/layer.h>
@@ -2160,6 +2167,177 @@ sessionCoreApi()
     session.endProgressBlock();
     require(progressBegin == 1 && progressEnd == 1 && progressUpdates == 1, "session progress signals emitted");
     require(stageChanges >= 1 && maskChanges >= 1 && stageUpChanges >= 2, "session state signals emitted");
+}
+
+void
+httpCacheApi()
+{
+    const QString root = qEnvironmentVariable("STAGEVIZ_TEST_HTTP_ROOT");
+    const QString directory = qEnvironmentVariable("STAGEVIZ_TEST_HTTP_CACHE");
+    require(!root.isEmpty() && !directory.isEmpty(), "external HTTP cache fixture configured");
+    require(stageviz::http::registerResolver(), "HTTP resolver registered before Session");
+    stageviz::Session session;
+    auto& resolver = ArGetResolver();
+    const auto initial = session.httpCacheSettings();
+    require(initial.value("temporary").toBool() && QDir(initial.value("directory").toString()).exists(),
+            "default cache reports actual temporary folder");
+    require(session.setHttpCacheSettings({ { "directory", directory }, { "maxBytes", 0 } }),
+            "persistent folder configured");
+    const auto pathFor = [&](const QString& name) {
+        return QDir(directory).filePath(
+            "stageviz-http-"
+            + QString::fromLatin1(QCryptographicHash::hash((root + name).toUtf8(), QCryptographicHash::Sha256).toHex()));
+    };
+    writeFile(QDir(directory).filePath("unrelated.txt"), "not a cache file");
+    writeFile(QDir(directory).filePath(QString(64, 'a')), "unrelated hash-named file");
+    auto asset = resolver.OpenAsset(resolver.Resolve((root + "/data.bin").toStdString()));
+    require(asset && asset->GetSize() == 256 * 1024, "cached body available");
+    auto buffer = asset->GetBuffer();
+    require(session.setHttpCacheSettings({ { "maxBytes", 1 } }), "cache target can be reduced");
+    require(session.clearHttpCache() && QFileInfo::exists(pathFor("/data.bin")), "leased assets survive clearing");
+    asset.reset();
+    require(session.clearHttpCache() && QFileInfo::exists(pathFor("/data.bin")),
+            "mapped buffers retain the cache lease");
+    require(buffer.get()[1] == 1, "mapped bytes remain intact under eviction");
+    buffer.reset();
+    require(session.clearHttpCache() && session.httpCacheSettings().value("usedBytes").toULongLong() == 0,
+            "unused cache bodies are removed");
+    require(QFileInfo::exists(QDir(directory).filePath("unrelated.txt"))
+                && QFileInfo::exists(QDir(directory).filePath(QString(64, 'a'))),
+            "unrelated files are retained");
+    require(session.setHttpCacheSettings({ { "maxBytes", 2 * 256 * 1024 } }), "two-body LRU target");
+    resolver.Resolve((root + "/lru_a.bin").toStdString());
+    QThread::msleep(5);
+    resolver.Resolve((root + "/lru_b.bin").toStdString());
+    QThread::msleep(5);
+    resolver.Resolve((root + "/lru_a.bin").toStdString());
+    QThread::msleep(5);
+    resolver.Resolve((root + "/lru_c.bin").toStdString());
+    require(QFileInfo::exists(pathFor("/lru_a.bin")) && !QFileInfo::exists(pathFor("/lru_b.bin"))
+                && QFileInfo::exists(pathFor("/lru_c.bin")),
+            "least recently used body evicted");
+    require(session.clearHttpCache(), "clear LRU fixtures");
+    require(session.setHttpCacheSettings({ { "maxBytes", 0 } }), "unlimited cache target");
+    const auto noStore = (root + "/nostore.bin").toStdString();
+    auto ephemeral = resolver.OpenAsset(ArResolvedPath(noStore));
+    require(ephemeral && QFileInfo::exists(pathFor("/nostore.bin")), "no-store supports active readers");
+    require(!QFileInfo::exists(pathFor("/nostore.bin") + ".json"), "no-store validators are not persisted");
+    auto ephemeralBuffer = ephemeral->GetBuffer();
+    ephemeral.reset();
+    require(QFileInfo::exists(pathFor("/nostore.bin")), "no-store mapped buffer retains its lease");
+    ephemeralBuffer.reset();
+    require(!QFileInfo::exists(pathFor("/nostore.bin")), "no-store body removed after final reader");
+    for (int repeat = 0; repeat < 3; ++repeat)
+        require(!resolver.Resolve((root + "/revalidate.bin").toStdString()).empty(),
+                "no-cache policy retained across 304");
+    resolver.Resolve((root + "/corrupt.bin").toStdString());
+    {
+        QFile file(pathFor("/corrupt.bin"));
+        require(file.open(QIODevice::ReadWrite) && file.write("bad", 3) == 3, "corrupt bytes without changing size");
+    }
+    require(session.setHttpCacheSettings({ { "directory", "" } }), "return to temporary storage");
+    require(session.httpCacheSettings().value("temporary").toBool(), "temporary mode restored");
+    require(session.setHttpCacheSettings({ { "directory", directory } }), "reopen disk cache");
+    auto repaired = resolver.OpenAsset(resolver.Resolve((root + "/corrupt.bin").toStdString()));
+    char first = -1;
+    require(repaired && repaired->Read(&first, 1, 0) == 1 && first == 0,
+            "SHA-256 rejects and repairs corrupt cached data");
+    const auto before = session.httpCacheSettings().value("directory");
+    require(!session.setHttpCacheSettings({ { "directory", QDir(directory).filePath("unrelated.txt") } })
+                && session.httpCacheSettings().value("directory") == before,
+            "invalid cache path preserves configuration");
+    require(!session.setHttpCacheSettings({ { "maxBytes", -1 } }), "negative byte budget rejected");
+    require(session.setHttpCacheSettings({ { "directory", QDir(directory).filePath("persistent") } }),
+            "cross-process cache configured");
+    require(!resolver.Resolve((root + "/persist.bin").toStdString()).empty(), "persistent body downloaded");
+}
+
+void
+httpCacheReuseApi()
+{
+    require(stageviz::http::registerResolver(), "HTTP resolver registered");
+    const QString directory = qEnvironmentVariable("STAGEVIZ_TEST_HTTP_CACHE") + "/persistent";
+    stageviz::Session session;
+    require(session.setHttpCacheSettings({ { "directory", directory }, { "maxBytes", 0 } }),
+            "existing persistent cache selected");
+    const auto path = ArGetResolver().Resolve(
+        (qEnvironmentVariable("STAGEVIZ_TEST_HTTP_ROOT") + "/persist.bin").toStdString());
+    const auto asset = ArGetResolver().OpenAsset(path);
+    require(asset && asset->GetSize() == 256 * 1024, "cross-process HTTP cache hit");
+}
+
+void
+httpResolverApi()
+{
+    const std::string root = qEnvironmentVariable("STAGEVIZ_TEST_HTTP_ROOT").toStdString();
+    require(!root.empty(), "external HTTP fixture configured");
+    require(stageviz::http::registerResolver(), "built-in HTTP metadata registered");
+    ArResolver& resolver = ArGetResolver();
+    const std::string world = root + "/assets/world.usda?local=1";
+    require(resolver.GetExtension(world + "#fragment") == "usda", "URL extension excludes query and fragment");
+    require(resolver.CreateIdentifier("../layers/base.usda", ArResolvedPath(world)) == root + "/layers/base.usda",
+            "relative assets anchor to the URL directory");
+    const auto resolved = resolver.Resolve(world);
+    require(resolved.GetPathString() == world, "resolved paths retain HTTP identity");
+    const auto asset = resolver.OpenAsset(resolved);
+    require(asset && asset->GetSize() > 0 && asset->GetBuffer() && asset->GetFileUnsafe().first,
+            "download supports USD buffers and filesystem-backed reads");
+    char header[5];
+    require(asset->Read(header, 5, 0) == 5 && std::string(header, 5) == "#usda", "HTTP byte reads");
+    require(asset->Read(header, 1, asset->GetSize()) == 0, "HTTP asset end of file");
+    require(resolver.GetModificationTimestamp(world, resolved).IsValid(), "conditional HTTP revalidation");
+    const auto redirected = resolver.Resolve(root + "/redirect");
+    require(redirected.GetPathString() == root + "/assets/world.usda?redirected=1",
+            "redirect preserves final URL anchor");
+    require(resolver.CreateIdentifier("models/component.usda", redirected) == root + "/assets/models/component.usda",
+            "redirected layer children use the final directory");
+    std::vector<std::future<bool>> readers;
+    for (int i = 0; i < 8; ++i)
+        readers.push_back(std::async(std::launch::async, [&]() {
+            const auto path = resolver.Resolve(root + "/concurrent.bin");
+            const auto data = resolver.OpenAsset(path);
+            return data && data->GetSize() == 256 * 1024;
+        }));
+    for (auto& reader : readers)
+        require(reader.get(), "concurrent HTTP readers share a complete download");
+    bool timerFired = false;
+    QTimer::singleShot(0, [&]() { timerFired = true; });
+    require(!resolver.Resolve(root + "/slow.bin").empty(), "slow response downloaded");
+    require(!timerFired, "synchronous network fetch does not reenter the caller's Qt event loop");
+    QCoreApplication::processEvents();
+    require(timerFired, "caller event processing still works after download");
+    require(resolver.Resolve(root + "/missing").empty(), "HTTP 404 is unresolved");
+    require(resolver.Resolve(root + "/partial").empty(), "truncated transfer is not published");
+    require(resolver.Resolve(root + "/loop").empty(), "redirect loops are bounded");
+    std::string whyNot;
+    require(!resolver.CanWriteAssetToPath(resolved, &whyNot) && !whyNot.empty(), "HTTP authoring is read-only");
+    require(resolver.ResolveForNewAsset(world).empty(), "HTTP cannot be a new write destination");
+}
+
+void
+uriIdentifierApi()
+{
+    namespace formats = stageviz::fileformats;
+    for (const QString& identifier :
+         { QString("https://example.invalid/world.usda?local=1#scene"), QString("http://example.invalid/world.usda"),
+           QString("omniverse://example.invalid/world.usdc") }) {
+        require(formats::isRemoteIdentifier(identifier), "URI identified");
+        require(formats::absoluteIdentifier(identifier) == identifier, "URI preserved verbatim");
+        require(formats::isNative(identifier) && formats::supports(identifier), "URI format recognized");
+        require(!formats::supports(identifier, true), "URI output is not advertised as writable");
+        require(stageviz::stage::compositionAssetPath({}, identifier) == identifier.toStdString(),
+                "URI composition asset path is preserved");
+    }
+    require(!formats::isRemoteIdentifier("C:/world.usda") && !formats::isRemoteIdentifier("C://world.usda"),
+            "Windows drive prefixes are local paths");
+    require(!formats::isRemoteIdentifier("folder/http://world.usda"), "scheme must begin the identifier");
+    require(formats::absoluteIdentifier("world.usda") == QDir::current().absoluteFilePath("world.usda"),
+            "local paths remain absolute");
+    stageviz::Session session;
+    require(session.newStage(), "URI save rejection fixture");
+    require(!session.saveToFile("https://example.invalid/world.usda"), "URI stage save rejected");
+    require(!session.copyToFile("https://example.invalid/world.usda"), "URI copy rejected");
+    require(!session.flattenToFile("https://example.invalid/world.usda"), "URI flatten rejected");
 }
 
 void
@@ -7518,6 +7696,10 @@ main(int argc, char** argv)
         { "session_file_api", sessionFileApi },
         { "file_format_registry_api", fileFormatRegistryApi },
         { "usd_file_format_discovery_api", usdFileFormatDiscoveryApi },
+        { "uri_identifier_api", uriIdentifierApi },
+        { "http_resolver_api", httpResolverApi },
+        { "http_cache_api", httpCacheApi },
+        { "http_cache_reuse_api", httpCacheReuseApi },
         { "session_layer_colors_api", sessionLayerColorsApi },
         { "session_edit_layer_api", sessionEditLayerApi },
         { "session_layer_commands", sessionLayerCommands },

@@ -18,8 +18,8 @@
 int
 main(int argc, char* argv[])
 {
-    QFuture<void> schemas = QtConcurrent::run([]() { pxr::UsdSchemaRegistry::GetInstance(); });
     stageviz::Application app(argc, argv);
+    QFuture<void> schemas = QtConcurrent::run([]() { pxr::UsdSchemaRegistry::GetInstance(); });
     schemas.waitForFinished();
 
     QCommandLineParser parser;

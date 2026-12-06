@@ -120,6 +120,11 @@ class FileFormatsTest(_base['ViewportTest']):
         session = stageviz.session()
         assert session.newStage()
         before = session.stage().GetRootLayer().ExportToString()
+        remote = 'https://example.invalid/world.usda?local=1'
+        assert not session.save(remote)
+        assert not session.copy(remote)
+        assert not session.flatten(remote)
+        assert session.stage().GetRootLayer().ExportToString() == before
         self.cancel = True
         assert not session.loadFromFile(str(self.source), interactive=True)
         assert session.stage().GetRootLayer().ExportToString() == before

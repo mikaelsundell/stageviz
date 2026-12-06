@@ -40,7 +40,7 @@ All arguments of the following callables may be passed by the displayed names:
 | --- | --- |
 | Module | `setConsoleOutputFile(path, append=True)` |
 | plugins | `registerFileFormat(name, extensions, loader=None, saver=None, options=None)`, `unregisterFileFormat(name)`, `readFile(path, interactive=False, operation="open")`, `writeFile(stage, path, interactive=False)` |
-| Session | `beginProgressBlock(name, count=0)`, `updateProgressNotify(message, completed, paths=None, status=0, details=None)`, `newStage(policy=stageviz.LoadAll)`, `load(filename, policy=stageviz.LoadAll, interactive=False)`, `loadFromFile(filename, policy=stageviz.LoadAll, interactive=False)`, `boundingBox(paths=None)` |
+| Session | `beginProgressBlock(name, count=0)`, `updateProgressNotify(message, completed, paths=None, status=0, details=None)`, `newStage(policy=stageviz.LoadAll)`, `load(filename, policy=stageviz.LoadAll, interactive=False)`, `loadFromFile(filename, policy=stageviz.LoadAll, interactive=False)`, `boundingBox(paths=None)`, `setHttpCacheSettings(directory=None, maxBytes=None, maxAgeSeconds=None)` |
 | command | `convert_to_mesh(paths, segments=0)`, `select_all(recursive=False)`, `show_paths(paths, recursive=False)`, `hide_paths(paths, recursive=False)`, `load_payloads(paths, variant_set="", variant_value="")`, `new_light(parent_path, name, type="point")`, `new_prim(parent_path, name, type_name="")`, `new_reference(parent_path, name, asset_path, prim_path="")`, `new_payload(parent_path, name, asset_path, prim_path="")`, `move_path(paths, parent_path, insert_index=-1, preserve_world_transform=True)`, `add_attributes(prim_paths, name, type_name, custom=False)` |
 | UI | `color(role, state=stageviz.UI.Normal)` |
 | Render | `capturePaths(accumulate=True)` |
@@ -384,6 +384,55 @@ The wrapper defaults to the current native Stageviz session and does not own it.
 `isProgressBlockCancelled() -> bool`
 : Read the progress cancellation flag.
 
+### HTTP cache
+
+`httpCacheSettings() -> dict`
+: Return `directory` (active absolute path), `temporary` (bool), `maxBytes`,
+  `maxAgeSeconds`, `usedBytes` (downloaded bodies), and `files` (body count).
+  The default is a private system temporary directory removed on exit, a 2 GiB
+  disk target, and 60 seconds of freshness. HTTP cache settings belong to the
+  built-in resolver used by the application's session, not individual USD files.
+  Third-party resolver plugins manage their own caches.
+
+`setHttpCacheSettings(directory=None, maxBytes=None, maxAgeSeconds=None) -> bool`
+: Accept positional or keyword arguments; omitted/None fields stay unchanged.
+  A local directory outside the temporary cache enables persistent storage. `directory=""` restores temporary
+  storage. `maxBytes=0` means unlimited; `maxAgeSeconds=0` revalidates every read.
+  Limits are nonnegative integers (maxBytes up to signed 64-bit, age up to signed
+  32-bit). Wrong argument types raise TypeError; negative values raise ValueError.
+  Return False for invalid/unwritable directories or filesystem eviction errors.
+  These settings do not author USD, clear history, or automatically persist in
+  application preferences. Configure them in `stageviz.py` for future launches.
+
+`clearHttpCache() -> bool`
+: Remove unused files from the active cache; retain files still leased by USD
+  assets or memory-mapped buffers. Return False for filesystem removal errors.
+
+Cache keys are SHA-256 hashes of full URLs. Metadata stores a separate SHA-256
+content digest and byte size, checked when reusing disk entries. Existing files
+are validated with ETag/Last-Modified after restart or expiry; a 304 response
+reuses the bytes without downloading the body. An ETag is an opaque validator,
+not assumed to be a content hash. Server cache directives may shorten freshness;
+`no-store` bodies are removed after the final active reader releases them.
+Least-recently-used unused bodies are evicted toward `maxBytes`. This is a soft
+limit while assets are actively read/mapped or an individual file exceeds it.
+Unrelated files in a configured folder are left alone. Root/child identifiers
+remain URLs; local cache paths never replace USD composition anchors.
+
+```python
+from pathlib import Path
+import stageviz
+session = stageviz.session()
+print(session.httpCacheSettings()["directory"])
+assert session.setHttpCacheSettings(
+    directory=str(Path.home() / "StagevizCache"),
+    maxBytes=4 * 1024**3,
+    maxAgeSeconds=60,
+)
+# Restore the default temporary-storage mode; other limits are retained.
+assert session.setHttpCacheSettings(directory="")
+```
+
 ### Stage lifecycle and file operations
 
 `newStage(policy=stageviz.LoadAll) -> bool`
@@ -400,6 +449,13 @@ The wrapper defaults to the current native Stageviz session and does not own it.
 
 `loadFromFile(filename, policy=stageviz.LoadAll, interactive=False) -> bool`
 : Alias of `load`.
+
+Native USD loads preserve URI identifiers such as `https://host/world.usda`
+with built-in HTTP/HTTPS support. Other URI schemes require an OpenUSD resolver
+installed before launch. Relative assets
+inside those stages use the resolver's normal anchoring and resolution rules.
+Automatic `.session` sidecars are skipped for URI documents. Saving requires a
+local destination; `save(uri)`, `copy(uri)` and `flatten(uri)` return False.
 
 Composition edits belong to [stageviz.command](#stagevizcommand), not Session.
 Use `merge_stage`, `merge_flattened_stage`, `add_sublayer`, `add_reference`, and

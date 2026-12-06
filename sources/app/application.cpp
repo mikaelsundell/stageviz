@@ -4,6 +4,7 @@
 
 #include "application.h"
 #include "console.h"
+#include "httpresolver.h"
 #include "mcp/mcpserver.h"
 #include "os.h"
 #include "pythoninterpreter.h"
@@ -16,6 +17,7 @@
 #include <QFileOpenEvent>
 #include <QPointer>
 #include <QSettings>
+#include <QStandardPaths>
 #include <pxr/base/plug/plugin.h>
 #include <pxr/base/plug/registry.h>
 #include <pxr/base/tf/setenv.h>
@@ -57,17 +59,8 @@ ApplicationPrivate::init()
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, path);
     }
-    d.console.reset(new Console());
-#ifdef NDEBUG
-    d.console->start();
-#endif
-    d.session.reset(new Session());
-    d.settings.reset(new Settings());
-    d.ui.reset(new UI());
-    d.pythonInterpreter.reset(new PythonInterpreter());
-    d.mcpServer.reset(new McpServer());
-#if DEPLOY_BUILD || defined(NDEBUG)
     QStringList pluginDirs;
+#if DEPLOY_BUILD
 #    ifdef __APPLE__
     const QString pluginUsdDir = os::getApplicationPath() + "/PlugIns/usd";
     const QString usdDir = os::getApplicationPath() + "/Frameworks/usd";
@@ -81,8 +74,23 @@ ApplicationPrivate::init()
     if (QDir(usdDir).exists())
         pluginDirs << usdDir;
 
+#endif
+    auto appendPluginDirectory = [&pluginDirs](const QString& path) {
+        const QString directory = QDir(path).absolutePath();
+        pluginDirs << directory << directory + "/**/plugInfo.json";
+    };
+    const QString userPlugins = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/plugins/usd";
+    if (QDir(userPlugins).exists())
+        appendPluginDirectory(userPlugins);
+    for (const QString& path :
+         qEnvironmentVariable("STAGEVIZ_PLUGIN_PATH").split(QDir::listSeparator(), Qt::SkipEmptyParts))
+        appendPluginDirectory(path);
     if (!pluginDirs.isEmpty()) {
+#if DEPLOY_BUILD
+        const bool hadSearchPolicy = qEnvironmentVariableIsSet("PXR_DISABLE_STANDARD_PLUG_SEARCH_PATH");
+        const QByteArray searchPolicy = qgetenv("PXR_DISABLE_STANDARD_PLUG_SEARCH_PATH");
         TfSetenv("PXR_DISABLE_STANDARD_PLUG_SEARCH_PATH", "1");
+#endif
         std::vector<std::string> pluginPaths;
         pluginPaths.reserve(pluginDirs.size());
         for (const QString& dir : pluginDirs)
@@ -90,8 +98,29 @@ ApplicationPrivate::init()
 
         PlugRegistry& registry = PlugRegistry::GetInstance();
         registry.RegisterPlugins(pluginPaths);
-    }
+        // Force USD's one-time standard-path discovery while the release
+        // search policy is still scoped to this initialization.
+        registry.GetAllPlugins();
+#if DEPLOY_BUILD
+        // The registry consumes this policy at initialization. Do not change
+        // the environment inherited by subsequently launched tools.
+        if (hadSearchPolicy)
+            qputenv("PXR_DISABLE_STANDARD_PLUG_SEARCH_PATH", searchPolicy);
+        else
+            TfUnsetenv("PXR_DISABLE_STANDARD_PLUG_SEARCH_PATH");
 #endif
+    }
+    if (!http::registerResolver())
+        qWarning() << "Could not register Stageviz HTTP resolver";
+    d.console.reset(new Console());
+#ifdef NDEBUG
+    d.console->start();
+#endif
+    d.session.reset(new Session());
+    d.settings.reset(new Settings());
+    d.ui.reset(new UI());
+    d.pythonInterpreter.reset(new PythonInterpreter());
+    d.mcpServer.reset(new McpServer());
 }
 
 Application::Application(int& argc, char** argv)
@@ -109,7 +138,8 @@ Application::event(QEvent* event)
     if (event && event->type() == QEvent::FileOpen) {
         auto* fileEvent = static_cast<QFileOpenEvent*>(event);
 
-        const QString filename = fileEvent->file();
+        const QString filename = fileEvent->url().isLocalFile() ? fileEvent->file()
+                                                                : fileEvent->url().toString(QUrl::FullyEncoded);
         if (!filename.isEmpty()) {
             Q_EMIT fileOpenRequested(filename);
             return true;

@@ -181,7 +181,7 @@ namespace {
                 }
 
                 if (state->captured) {
-                    const QString absFilename = QFileInfo(filename).absoluteFilePath();
+                    const QString absFilename = fileformats::absoluteIdentifier(filename);
                     UsdStageRefPtr sourceStage = importedStage;
                     try {
                         if (!sourceStage)
@@ -289,7 +289,7 @@ namespace {
                         else if (!targetPrim || !targetPrim.IsValid())
                             error = QString("target prim missing: %1").arg(pathText(targetPath));
                         else {
-                            const QString absFilename = QFileInfo(filename).absoluteFilePath();
+                            const QString absFilename = fileformats::absoluteIdentifier(filename);
                             UsdStageRefPtr sourceStage;
                             try {
                                 sourceStage = UsdStage::Open(qt::QStringToString(absFilename), UsdStage::LoadNone);

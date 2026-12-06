@@ -11,7 +11,7 @@ This document records deliberate boundaries rather than claiming C++ parity.
 | --- | --- | --- |
 | Module | Application/session/UI/selection/viewport factories, MCP controls and console logging | Embedded module, not a standalone pip package. Injected editor objects are not portable module globals. |
 | Application | Main window, session, UI, queued callable and widget display | No `console()`, `pythonInterpreter()`, `settings()` or `instance()` methods, inherited QApplication interface, or native signals. Use `stageviz.application()` for the singleton. |
-| Session | Stage lifecycle, exports, per-layer saves/copies, companion state, edit target, progress, selection, view state, masks and update policy | No independent Python session construction, native signal binding, Python lock object or CommandStack object. File operations return bool. Composition edits use command functions, not removed Session merge methods. |
+| Session | Shared HTTP cache configuration/usage/clear, stage lifecycle, exports, per-layer saves/copies, companion state, edit target, progress, selection, view state, masks and update policy | No independent Python session construction, native signal binding, Python lock object or CommandStack object. File operations return bool. Composition edits use command functions, not removed Session merge methods. |
 | SelectionList | Nine operations/accessors; paths are strings | Direct changes do not create history; signals are not exposed. |
 | ViewState | Background/grid, lighting, materials, overlays, display quality, OCIO view/exposure/gamma and all AO settings | Colors use float RGBA in 0..1. No native signals; state controls the viewport rather than a separately created renderer. |
 | ViewCamera | Current camera navigation, projection, view presets, lens/gate settings and framing | No independent camera creation. Native `cameraView()` getter is not exposed. `camera()` returns an opaque capsule, not `pxr.Gf.Camera`. Bounds use min/max tuples without an oriented-box transform. |
@@ -182,3 +182,8 @@ lock-protected in-memory exports; merge commands also accept USD stage objects.
 `stageviz.plugins` is registered directly by `pyplugins.cpp`; no Python
 wrapper module is embedded in Qt resources. UI file operations call the core C++
 registry. Python executes only for a registered Python provider callback.
+
+The Session HTTP cache API exposes process-shared resolver policy and usage.
+`setHttpCacheSettings` accepts keywords and leaves omitted/None fields unchanged.
+It is runtime configuration, not USD authoring or an undoable operation. No new
+module constants or enums accompany this API.
