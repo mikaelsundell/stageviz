@@ -227,6 +227,9 @@ foreach(case IN ITEMS
     rich_tooltips_api
     viewport_lights_api
     viewport_transform_lead_frame_api
+    viewport_gizmo_affine_frame_api
+    viewport_transform_isolated_parent_api
+    property_matrix_summary_api
     viewport_transform_pivot_api
     viewport_transform_clipping_api
     viewport_transform_hierarchy_sync_api
