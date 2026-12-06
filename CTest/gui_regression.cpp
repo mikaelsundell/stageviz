@@ -1362,6 +1362,40 @@ propertyNumericEntryApi()
 }
 
 void
+propertyMatrixSummaryApi()
+{
+    auto* current = stageviz::session();
+    require(current->newStage(), "new matrix summary fixture");
+    const auto prim = current->stage()->DefinePrim(SdfPath("/Matrix"));
+    const auto attr = prim.CreateAttribute(TfToken("matrix"), SdfValueTypeNames->Matrix4d);
+    GfMatrix4d matrix(1.0);
+    matrix[0][1] = -8.67361738e-19;
+    matrix[0][2] = 1.23456789123;
+    matrix[1][0] = 1.0e-9;
+    matrix[1][2] = -1.0e-8;
+    matrix[2][0] = 123456789.12345678;
+    attr.Set(matrix);
+    stageviz::PropertyTree tree;
+    tree.updateStage(current->stage());
+    tree.updateSelection({ prim.GetPath() });
+    auto* item = tree.findItems("matrix", Qt::MatchExactly | Qt::MatchRecursive, 0).value(0);
+    require(item && item->childCount() == 4, "matrix exposes four row summaries");
+    require(item->child(0)->text(1) == "(1, 0, 1.23456789, 0)", "summary rounds like component editors");
+    require(item->child(1)->text(1) == "(0, 1, -0.00000001, 0)",
+            "summary removes signed zero but retains visible digits");
+    require(!item->child(2)->text(1).contains('e'), "large summary values also use fixed notation");
+    tree.expandAll();
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            auto* spin = qobject_cast<QDoubleSpinBox*>(tree.itemWidget(item->child(row)->child(column), 1));
+            require(spin && spin->decimals() == 8, "matrix editor and summary use eight decimal places");
+        }
+    }
+    GfMatrix4d after;
+    require(attr.Get(&after) && after == matrix, "display rounding preserves full authored precision");
+}
+
+void
 propertyPreviewCancellationApi()
 {
     auto* current = stageviz::session();
@@ -4940,6 +4974,106 @@ viewportTransformPivotApi()
 }
 
 void
+viewportTransformIsolatedParentApi()
+{
+    auto* current = stageviz::session();
+    require(current->newStage(), "new isolated descendant fixture");
+    const auto parent = UsdGeomXform::Define(current->stage(), SdfPath("/World/Parent"));
+    UsdGeomXform::Define(current->stage(), SdfPath("/World/Parent/Nested"));
+    const auto child = UsdGeomCube::Define(current->stage(), SdfPath("/World/Parent/Nested/Cube"));
+    UsdGeomCube::Define(current->stage(), SdfPath("/World/Other"));
+    parent.AddTranslateOp().Set(GfVec3d(3, 2, 1));
+    ViewportTestHost host;
+    stageviz::ViewportSelection selection(host);
+    host.selection = &selection;
+    host.mask = { child.GetPath() };
+    stageviz::ViewportTransform transform(host);
+    for (const auto mode : { stageviz::ViewportTransform::Mode::Move, stageviz::ViewportTransform::Mode::Rotate,
+                             stageviz::ViewportTransform::Mode::Scale }) {
+        transform.setMode(mode, true);
+        for (const auto path : { parent.GetPath(), child.GetPath(), SdfPath("/World/Parent/Nested") }) {
+            host.selected = { path };
+            transform.selectionChanged(false);
+            require(transform.hasActiveHandle(), "isolated descendant and its selected ancestors retain handles");
+            transform.updateGeometry();
+            const auto gizmo = host.auxiliary->GetPrimAtPath(stageviz::paths::auxiliary::transform);
+            require(bool(gizmo), "selected ancestor creates gizmo geometry during isolation");
+            require(GfIsClose(UsdGeomXformCache().GetLocalToWorldTransform(gizmo).ExtractTranslation(),
+                              GfVec3d(3, 2, 1), 1e-6),
+                    "isolated ancestor handle stays on the selected transform pivot");
+        }
+        host.selected = { SdfPath("/World/Other") };
+        transform.selectionChanged(false);
+        require(!transform.hasActiveHandle(), "unrelated isolated-out selection has no handle");
+        host.selected = { parent.GetPath(), SdfPath("/World/Other") };
+        transform.selectionChanged(false);
+        require(transform.hasActiveHandle(), "unrelated selection does not suppress the selected ancestor");
+    }
+    parent.CreateVisibilityAttr().Set(UsdGeomTokens->invisible);
+    transform.selectionChanged(false);
+    require(!transform.hasActiveHandle(), "USD-invisible ancestors remain excluded from handles");
+}
+
+void
+viewportGizmoAffineFrameApi()
+{
+    auto* current = stageviz::session();
+    for (bool reflected : { false, true }) {
+        for (bool onParent : { false, true }) {
+            require(current->newStage(), "new projective matrix fixture");
+            const auto parent = UsdGeomXform::Define(current->stage(), SdfPath("/Parent"));
+            const auto cube = UsdGeomCube::Define(current->stage(), SdfPath("/Parent/Cube"));
+            GfMatrix4d rotation(1.0);
+            rotation.SetRotate(GfRotation(GfVec3d::ZAxis(), 31));
+            GfMatrix4d matrix(1.0);
+            matrix.SetScale(GfVec3d(reflected ? -14.95 : 14.95, 14.95, 14.95));
+            matrix *= rotation;
+            matrix[0][3] = -.87;
+            matrix[1][3] = .25;
+            matrix[2][3] = -.1;
+            matrix[3][3] = .7;
+            const auto target = onParent ? parent.GetPrim() : cube.GetPrim();
+            UsdGeomXformable(target).MakeMatrixXform().Set(matrix);
+            ViewportTestHost host;
+            stageviz::ViewportSelection selection(host);
+            host.selection = &selection;
+            host.selected = { cube.GetPath() };
+            stageviz::ViewportTransform transform(host);
+            for (const auto reference : { stageviz::ViewportTransform::ReferenceFrame::Object,
+                                          stageviz::ViewportTransform::ReferenceFrame::Parent,
+                                          stageviz::ViewportTransform::ReferenceFrame::World }) {
+                transform.setReferenceFrame(reference);
+                for (const auto mode :
+                     { stageviz::ViewportTransform::Mode::Move, stageviz::ViewportTransform::Mode::Rotate,
+                       stageviz::ViewportTransform::Mode::Scale }) {
+                    transform.setMode(mode, true);
+                    transform.selectionChanged(false);
+                    transform.updateGeometry();
+                    const auto gizmo = host.auxiliary->GetPrimAtPath(stageviz::paths::auxiliary::transform);
+                    require(bool(gizmo), "projective document matrix retains gizmo geometry");
+                    const auto frame = UsdGeomXformCache().GetLocalToWorldTransform(gizmo);
+                    for (int row = 0; row < 3; ++row)
+                        require(std::abs(frame[row][3]) < 1e-12, "gizmo frame excludes projective matrix components");
+                    require(std::abs(frame[3][3] - 1) < 1e-12, "gizmo frame keeps affine homogeneous coordinate");
+                    GfMatrix4d expected(1.0);
+                    if (reference == stageviz::ViewportTransform::ReferenceFrame::Object
+                        || (onParent && reference == stageviz::ViewportTransform::ReferenceFrame::Parent)) {
+                        expected.SetScale(GfVec3d(reflected ? -1 : 1, 1, 1));
+                        expected *= rotation;
+                    }
+                    for (int row = 0; row < 3; ++row)
+                        require(GfIsClose(frame.GetRow3(row).GetNormalized(), expected.GetRow3(row), 1e-6),
+                                "gizmo preserves rotated and reflected axes without scale or perspective");
+                    GfMatrix4d authored;
+                    target.GetAttribute(TfToken("xformOp:transform")).Get(&authored);
+                    require(authored == matrix, "gizmo sanitization never rewrites the document matrix");
+                }
+            }
+        }
+    }
+}
+
+void
 viewportTransformLeadFrameApi()
 {
     auto* current = stageviz::session();
@@ -6108,6 +6242,9 @@ main(int argc, char** argv)
         { "viewport_evaluation_time_api", viewportEvaluationTimeApi },
         { "viewport_transform_pivot_api", viewportTransformPivotApi },
         { "viewport_transform_lead_frame_api", viewportTransformLeadFrameApi },
+        { "viewport_gizmo_affine_frame_api", viewportGizmoAffineFrameApi },
+        { "viewport_transform_isolated_parent_api", viewportTransformIsolatedParentApi },
+        { "property_matrix_summary_api", propertyMatrixSummaryApi },
         { "viewport_transform_clipping_api", viewportTransformClippingApi },
         { "viewport_transform_hierarchy_sync_api", viewportTransformHierarchySyncApi },
         { "viewport_transform_individual_rotation_api", viewportTransformIndividualRotationApi },

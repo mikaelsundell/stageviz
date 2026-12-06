@@ -265,9 +265,14 @@ ViewportTransformPrivate::frameWithoutScale(const GfMatrix4d& matrix)
     // cannot represent a left-handed transform, which is common in imported
     // CAD stages; extracting a quaternion from one can discard the object's
     // actual local axes and leave the scale gizmo world-aligned.
-    GfMatrix4d frame = matrix.GetOrthonormalized(false);
-    frame.SetTranslateOnly(GfVec3d(0.0));
-    return frame;
+    // Raw matrix edits can introduce projective terms. Only the linear basis
+    // belongs in a gizmo orientation; copying the full matrix would distort
+    // the handles through perspective division.
+    GfMatrix4d frame(1.0);
+    for (int row = 0; row < 3; ++row)
+        for (int column = 0; column < 3; ++column)
+            frame[row][column] = matrix[row][column];
+    return frame.GetOrthonormalized(false);
 }
 
 GfMatrix4d
@@ -375,12 +380,13 @@ ViewportTransformPrivate::selectedVisiblePaths() const
 
     paths.reserve(d.host->selectedPaths().size());
     path::PathCollector collector(paths);
-    path::PathIndex maskRoots;
+    QList<SdfPath> maskPaths;
     for (const auto& mask : d.host->maskPaths())
-        maskRoots.insert(mask.IsPropertyPath() ? mask.GetPrimPath() : mask);
+        maskPaths.append(mask.IsPropertyPath() ? mask.GetPrimPath() : mask);
+    const path::PathRelations maskRelations(maskPaths);
     for (const SdfPath& selectedPath : d.host->selectedPaths()) {
         const SdfPath path = selectedPath.IsPropertyPath() ? selectedPath.GetPrimPath() : selectedPath;
-        if (!d.host->maskPaths().isEmpty() && !maskRoots.covers(path))
+        if (!maskPaths.isEmpty() && !maskRelations.intersects(path))
             continue;
 
         const UsdPrim prim = d.host->stage()->GetPrimAtPath(path);

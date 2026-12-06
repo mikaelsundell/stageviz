@@ -67,6 +67,12 @@ def phases(root, name, performance=False, performance_baseline=None):
     if name == 'testtoolspanel':
         return [('setup', load + "; test=ns['ToolsPanelTest'](disposable=True); test.setup()"),
                 ('visibility', 'test.exercise()'), ('cleanup', 'test.cleanup()')]
+    if name == 'testmatrixscrub':
+        return [('setup', load + "; test=ns['MatrixScrubTest'](disposable=True); test.setup()"),
+                ('scrub', 'test.exercise()'), ('cleanup', 'test.cleanup()')]
+    if name == 'testisolatedparent':
+        return [('setup', load + "; test=ns['IsolatedParentTest'](disposable=True); test.setup()"),
+                ('handles', 'test.exercise()'), ('cleanup', 'test.cleanup()')]
     if name == 'testnumericeditors':
         return [('setup', load + "; test=ns['NumericEditorTest'](disposable=True); test.setup()"),
                 ('property', 'test.exercise()'), ('property-keypad', 'test.exercise_keypad()'),
@@ -314,6 +320,14 @@ def run(args):
                         timeout = 120
                     result=app.python(code, timeout=timeout)
                     after=app.oracle()
+                    if name in ('testmatrixscrub', 'testisolatedparent') and label != 'cleanup':
+                        paths = ('/World/Sphere',) if name == 'testmatrixscrub' else (
+                            '/World/Parent', '/World/Parent/Nested/Cube', '/World/Other')
+                        after['fixture'] = {}
+                        for path in paths:
+                            response = app.tool('stageviz_get_prim_info', {'path': path})
+                            assert json.loads(response['result']['content'][0]['text'])['defined']
+                            after['fixture'][path] = response
                     if name == 'testhttpresolver' and label == 'open':
                         info = json.loads(after['stageviz_get_stage_info']['result']['content'][0]['text'])
                         assert info['filename'] == fixture.url + '/assets/world.usda?local=1', info

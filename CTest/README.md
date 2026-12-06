@@ -1283,6 +1283,24 @@ and pivot controls retain their separate coverage.
 keep the active target frame through mouse-down, preview, and release, including
 reflected parents, selection order, all reference frames, preserved unselected
 instances, and undo/redo.
+
+`viewport_gizmo_affine_frame_api` verifies rigid Move/Rotate/Scale gizmo frames
+for projective matrices on objects and parents, including reflected axes, while
+preserving the authored matrices. `testmatrixscrub.py` drags first-row matrix
+cells [2] and [3] in the Property Editor, checks all sixteen authored elements,
+affine gizmo geometry during preview, and single-step undo/redo. It captures
+Qt snapshots and viewer screenshots in a disposable process.
+
+`property_matrix_summary_api` checks eight-decimal row summaries, signed zero,
+fixed notation and preservation of authored precision.
+
+`viewport_transform_isolated_parent_api` checks Move/Rotate/Scale handles on
+ancestors of isolated descendants and excludes unrelated or USD-invisible prims.
+`testisolatedparent.py` checks rendered ancestor handles in all three modes,
+drags the parent's Move handle with the descendant isolated, and verifies
+inherited motion, unchanged unrelated objects, preserved isolation and selection,
+undo/redo, screenshots and external MCP checkpoints.
+
 `testgizmoleadframe.py` repeats a real viewport sweep with differently oriented
 synthetic objects and checks auxiliary gizmo axes, authored transforms, Qt
 snapshots, screenshots, and single-step undo/redo.

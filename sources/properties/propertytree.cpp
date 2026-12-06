@@ -1583,8 +1583,18 @@ matrixRowTextTyped(const VtValue& value, int row, QString& text)
     QStringList values;
     values.reserve(N);
 
-    for (int column = 0; column < N; ++column)
-        values.append(QString::number(matrix[row][column], 'g', 12));
+    for (int column = 0; column < N; ++column) {
+        // Match the component editors' eight decimal places without padding
+        // every summary element. Keep formatting separate from authored data.
+        QString component = QString::number(matrix[row][column], 'f', 8);
+        while (component.endsWith('0'))
+            component.chop(1);
+        if (component.endsWith('.'))
+            component.chop(1);
+        if (component == "-0")
+            component = "0";
+        values.append(component);
+    }
 
     text = QString("(%1)").arg(values.join(", "));
     return true;
