@@ -1,20 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-3-Clause
-"""Manual public NVIDIA HTTP integration checks in disposable Stageviz processes."""
+"""Manual HTTP asset integration checks in disposable Stageviz processes."""
 import argparse
 import json
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 
 from mcp_runtime import DisposableStageviz
-
-ROOT = 'https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/4.2/Isaac/'
-ASSETS = {
-    'grid': ROOT + 'Environments/Grid/default_environment.usd',
-    'room': ROOT + 'Environments/Simple_Room/simple_room.usd',
-    'warehouse': ROOT + 'Environments/Simple_Warehouse/warehouse.usd',
-    'jetbot': ROOT + 'Robots/Jetbot/jetbot.usd',
-}
 
 
 def main():
@@ -24,15 +17,25 @@ def main():
     parser.add_argument('--output', required=True)
     parser.add_argument('--cache-directory', help='Optional persistent HTTP cache folder')
     parser.add_argument('--cache-max-mib', type=int, help='Optional cache body budget in MiB; zero is unlimited')
-    parser.add_argument('--assets', nargs='+', choices=ASSETS, default=list(ASSETS))
+    parser.add_argument('--scene-materials', action='store_true', help='Render authored scene materials')
+    parser.add_argument('urls', nargs='+', metavar='URL', help='HTTP or HTTPS USD asset URLs to check')
     args = parser.parse_args()
     if args.cache_max_mib is not None and args.cache_max_mib < 0:
         parser.error("--cache-max-mib must be nonnegative")
+    for url in args.urls:
+        try:
+            parsed = urlsplit(url)
+            valid = parsed.scheme in ('http', 'https') and bool(parsed.hostname)
+        except ValueError:
+            valid = False
+        if not valid:
+            parser.error("Each URL must use HTTP or HTTPS and include a host")
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     summary = []
-    for name in args.assets:
-        row = dict(name=name, url=ASSETS[name], passed=False)
+    for index, url in enumerate(args.urls, start=1):
+        name = 'asset-%03d' % index
+        row = dict(name=name, url=url, passed=False)
         print('RUN', name, row['url'], flush=True)
         try:
             with DisposableStageviz(args.app, output / name, port=0, configuration=args.configuration) as app:
@@ -44,11 +47,11 @@ def main():
                 code = '''import json,sys
 from pathlib import Path
 import stageviz
-from pxr import Ar, Sdf, UsdGeom
+from pxr import Ar, Sdf, UsdGeom, UsdShade
 sys.path.insert(0, %r)
 import testbench as tb
 session = stageviz.session()
-assert session.load(%r), 'Could not open public HTTP asset'
+assert session.load(%r), 'Could not open HTTP asset'
 stage = session.stage()
 assert session.filename() == %r
 errors = [str(error) for error in stage.GetCompositionErrors()]
@@ -69,7 +72,21 @@ for prim in prims:
         textures.append(dict(attribute=str(attribute.GetPath()), authored=value.path, resolved=str(resolved), bytes=asset.GetSize() if asset else 0))
         if len(textures) >= 6:
             break
+materials = []
+bindings = []
+for prim in prims:
+    if prim.IsA(UsdShade.Material):
+        material = UsdShade.Material(prim)
+        surface = material.ComputeSurfaceSource('mtlx')[0]
+        materials.append(dict(path=str(prim.GetPath()), materialx=str(surface.GetIdAttr().Get()) if surface else None,
+                              baseColorSources=[str(path) for path in surface.GetPrim().GetAttribute('inputs:base_color').GetConnections()]
+                              if surface and surface.GetPrim().HasAttribute('inputs:base_color') else []))
+    if prim.IsA(UsdGeom.Boundable):
+        material = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()[0]
+        if material:
+            bindings.append(dict(prim=str(prim.GetPath()), material=str(material.GetPath())))
 report = dict(url=%r, prims=len(prims), layers=layers, errors=errors, textures=textures,
+              materials=materials, bindings=bindings,
               geometry=sum(1 for prim in prims if prim.IsA(UsdGeom.Boundable)), cache=session.httpCacheSettings())
 Path(%r).write_text(json.dumps(report, indent=2))
 assert prims and report['geometry'] > 0, report
@@ -78,16 +95,24 @@ assert all(item['bytes'] > 0 for item in textures), textures
 view = session.viewState()
 view.setSceneLightsEnabled(False)
 view.setDefaultCameraLightEnabled(True)
-view.setSceneMaterialsEnabled(False)
-if %r == 'room':
-    view.camera().setCameraView(stageviz.CameraViewTop)
+view.setSceneMaterialsEnabled(%r)
 view.camera().frame(session.boundingBox())
 view.camera().distance(2.0)
 tb.process_events(1500)
-Path(%r).write_text(json.dumps(tb.snapshot_qt_state('NVIDIA HTTP asset'), indent=2))
-assert stageviz.application().window().grab().save(%r)
-''' % (str(Path(__file__).resolve().parents[1] / 'python'), ASSETS[name], ASSETS[name], ASSETS[name],
-       str(output / name / 'asset.json'), name, str(output / name / 'qt-state.json'), str(output / name / 'viewer.png'))
+Path(%r).write_text(json.dumps(tb.snapshot_qt_state('HTTP asset'), indent=2))
+image = tb.viewer().grab().toImage()
+assert image.save(%r)
+colors = dict(red=0, cyan=0)
+for y in range(0, image.height(), 4):
+    for x in range(0, image.width(), 4):
+        color = image.pixelColor(x, y)
+        r, g, b = color.red(), color.green(), color.blue()
+        colors['red'] += r > 60 and r > 1.5 * g and r > 1.5 * b
+        colors['cyan'] += b > 60 and b > 1.5 * r and g > 1.5 * r
+Path(%r).write_text(json.dumps(colors, indent=2))
+''' % (str(Path(__file__).resolve().parents[1] / 'python'), url, url, url,
+       str(output / name / 'asset.json'), args.scene_materials,
+       str(output / name / 'qt-state.json'), str(output / name / 'viewer.png'), str(output / name / 'render.json'))
                 app.python(code, timeout=600)
                 after = app.oracle()
                 after['prims'] = app.tool('stageviz_list_prims', {'path': '/', 'maxDepth': 2, 'limit': 30})

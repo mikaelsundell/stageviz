@@ -1287,21 +1287,40 @@ do not reenter the caller's Qt event loop. `testhttpresolver.py` exercises
 remote sublayers, relative references, an absolute HTTP payload, a texture,
 local Save As, reload, and undo/redo of a reference. Its server runs in the
 external pipeline controller so embedded Python's GIL cannot deadlock it.
-Public NVIDIA asset checks remain separate network integration tests.
+User-supplied HTTP asset checks remain separate manual network integration tests.
 
 The HTTP native controller also checks persistent reuse in a fresh process
 through conditional HTTP 304, content SHA-256 repair after corruption, LRU
 ordering under a byte budget, retained memory-mapped buffer leases, no-store
 cleanup, invalid settings, and safe clearing that preserves unrelated files.
 The embedded HTTP suite exercises positional/keyword cache settings, usage,
-temporary/persistent switching, and preservation of command history. Public
-integration can be run with `CTest/benchmark/http_assets.py --app PATH
---configuration Release --output NEW_DIRECTORY`; it opens Grid, Room, Warehouse
-and Jetbot using NVIDIA's public HTTPS asset service, records every composed
-layer and sampled texture byte reads, and captures external MCP/Qt evidence.
-The neutral-lighting screenshots inspect geometry, not NVIDIA MDL shading.
+temporary/persistent switching, and preservation of command history. Manual
+integration can be run with `python3 CTest/benchmark/http_assets.py --app PATH
+--configuration Release --output NEW_DIRECTORY URL [URL ...]`. Supply one or
+more HTTP or HTTPS USD asset URLs; no remote assets are selected by default.
+Each URL runs in a disposable process with an indexed output directory
+(`asset-001`, `asset-002`, and so on). The script records every composed layer
+and sampled texture byte reads, and captures external MCP/Qt evidence.
+By default, neutral-lighting screenshots inspect geometry. Pass
+`--scene-materials` to render authored materials. Reports include MaterialX
+surface sources, material bindings, texture reads, and sampled rendered colors.
 
-The public integration controller accepts `--cache-directory PATH` and
+The manual integration controller accepts `--cache-directory PATH` and
 `--cache-max-mib N` for repeated checks against a fixed cache. Asset reports
 include active cache policy and usage. These network checks are intentionally
 separate from the automatic local-origin HTTP regressions.
+
+`stageviz.http_assets` runs the same integration CLI against a local synthetic
+origin, with no external downloads. Original small grid, room, warehouse, and
+robot arrangements share a six-layer composition: root scene, settings sublayer,
+module, part, geometry, and material. Nested references and relative/absolute
+HTTP payloads compose a MaterialX Standard Surface graph driven by a generated
+checker PNG. Assertions check layer URLs, geometry counts, material bindings,
+surface connections, resolved texture bytes, and red/cyan pixels in the actual
+viewer capture. Each scene uses a disposable app process with isolated settings
+and cache, external MCP evidence, and Qt snapshots.
+
+Run only this check with `python3 CTest/test_http_assets.py --app PATH
+--configuration Release --output NEW_DIRECTORY`. No NVIDIA assets or links are
+required; these are synthetic composition fixtures, not replicas of third-party
+models.

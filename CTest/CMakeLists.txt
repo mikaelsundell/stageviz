@@ -411,3 +411,8 @@ add_test(NAME stageviz.http_resolver
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_http_resolver.py"
             --native $<TARGET_FILE:stageviz_regressions> --configuration $<CONFIG>)
 set_tests_properties(stageviz.http_resolver PROPERTIES LABELS "native;regression;http" TIMEOUT 90)
+
+add_test(NAME stageviz.http_assets
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_http_assets.py"
+            --app $<TARGET_FILE:${project_name}> --configuration $<CONFIG>)
+set_tests_properties(stageviz.http_assets PROPERTIES LABELS "python;gui;http;materials" TIMEOUT 300 RUN_SERIAL TRUE)
