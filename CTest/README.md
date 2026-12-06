@@ -1265,3 +1265,62 @@ instances, and undo/redo.
 `testgizmoleadframe.py` repeats a real viewport sweep with differently oriented
 synthetic objects and checks auxiliary gizmo axes, authored transforms, Qt
 snapshots, screenshots, and single-step undo/redo.
+
+`uri_identifier_api` checks URI preservation, query-aware USD format detection,
+Windows drive handling, and remote write rejection. `uri_startup` builds and
+loads a synthetic native URI resolver through `STAGEVIZ_PLUGIN_PATH` without
+`PXR_PLUGINPATH_NAME`; it checks initial `--open`, relative references, reload,
+local Save As, inherited child-process environment, undo/redo of a URI reference
+inside a local document, and File > Open location .... The fixture maps URI assets
+to synthetic local files and does not test HTTP transport or third-party ABIs.
+
+`deploymac_signing` checks the deployment signing command with a synthetic
+bundle and a stub signer. It verifies that named-identity and ad-hoc app signing
+apply the third-party-library entitlement. It does not notarize a release or
+validate Gatekeeper behavior.
+
+`http_resolver` runs native Ar regressions against an external local HTTP
+origin, checking URL anchoring, redirects, file-backed byte access, concurrent
+request deduplication, conditional validation, read-only destinations, HTTP
+errors and incomplete downloads. It also asserts that blocking resolver calls
+do not reenter the caller's Qt event loop. `testhttpresolver.py` exercises
+remote sublayers, relative references, an absolute HTTP payload, a texture,
+local Save As, reload, and undo/redo of a reference. Its server runs in the
+external pipeline controller so embedded Python's GIL cannot deadlock it.
+User-supplied HTTP asset checks remain separate manual network integration tests.
+
+The HTTP native controller also checks persistent reuse in a fresh process
+through conditional HTTP 304, content SHA-256 repair after corruption, LRU
+ordering under a byte budget, retained memory-mapped buffer leases, no-store
+cleanup, invalid settings, and safe clearing that preserves unrelated files.
+The embedded HTTP suite exercises positional/keyword cache settings, usage,
+temporary/persistent switching, and preservation of command history. Manual
+integration can be run with `python3 CTest/benchmark/http_assets.py --app PATH
+--configuration Release --output NEW_DIRECTORY URL [URL ...]`. Supply one or
+more HTTP or HTTPS USD asset URLs; no remote assets are selected by default.
+Each URL runs in a disposable process with an indexed output directory
+(`asset-001`, `asset-002`, and so on). The script records every composed layer
+and sampled texture byte reads, and captures external MCP/Qt evidence.
+By default, neutral-lighting screenshots inspect geometry. Pass
+`--scene-materials` to render authored materials. Reports include MaterialX
+surface sources, material bindings, texture reads, and sampled rendered colors.
+
+The manual integration controller accepts `--cache-directory PATH` and
+`--cache-max-mib N` for repeated checks against a fixed cache. Asset reports
+include active cache policy and usage. These network checks are intentionally
+separate from the automatic local-origin HTTP regressions.
+
+`stageviz.http_assets` runs the same integration CLI against a local synthetic
+origin, with no external downloads. Original small grid, room, warehouse, and
+robot arrangements share a six-layer composition: root scene, settings sublayer,
+module, part, geometry, and material. Nested references and relative/absolute
+HTTP payloads compose a MaterialX Standard Surface graph driven by a generated
+checker PNG. Assertions check layer URLs, geometry counts, material bindings,
+surface connections, resolved texture bytes, and red/cyan pixels in the actual
+viewer capture. Each scene uses a disposable app process with isolated settings
+and cache, external MCP evidence, and Qt snapshots.
+
+Run only this check with `python3 CTest/test_http_assets.py --app PATH
+--configuration Release --output NEW_DIRECTORY`. No NVIDIA assets or links are
+required; these are synthetic composition fixtures, not replicas of third-party
+models.

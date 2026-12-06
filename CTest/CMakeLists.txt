@@ -118,6 +118,7 @@ foreach(case IN ITEMS
     session_file_api
     file_format_registry_api
     usd_file_format_discovery_api
+    uri_identifier_api
     session_layer_colors_api
     session_edit_layer_api
     session_layer_commands
@@ -386,3 +387,32 @@ add_test(
             --app $<TARGET_FILE:${project_name}> --configuration $<CONFIG>
 )
 set_tests_properties(stageviz.fileformat_startup PROPERTIES LABELS "python;gui;fileformats" TIMEOUT 150 RUN_SERIAL TRUE)
+
+# A real resolver loaded from an external plugin directory before Session/Ar startup.
+add_library(stageviz_test_uri_resolver SHARED uriresolver.cpp)
+target_compile_features(stageviz_test_uri_resolver PRIVATE cxx_std_17)
+target_include_directories(stageviz_test_uri_resolver PRIVATE "$<TARGET_PROPERTY:${project_name},INCLUDE_DIRECTORIES>")
+target_link_libraries(stageviz_test_uri_resolver PRIVATE Qt6::Core OpenUSD::OpenUSD TBB::tbb Python3::Python)
+add_dependencies(stageviz_tests stageviz_test_uri_resolver)
+add_test(NAME stageviz.uri_startup
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_uri_startup.py"
+            --app $<TARGET_FILE:${project_name}> --configuration $<CONFIG>
+            --resolver $<TARGET_FILE:stageviz_test_uri_resolver>
+)
+set_tests_properties(stageviz.uri_startup PROPERTIES LABELS "python;gui;fileformats" TIMEOUT 150 RUN_SERIAL TRUE)
+
+if(UNIX)
+    add_test(NAME stageviz.deploymac_signing
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_deploymac_signing.py")
+    set_tests_properties(stageviz.deploymac_signing PROPERTIES LABELS "python;tooling" TIMEOUT 30)
+endif()
+
+add_test(NAME stageviz.http_resolver
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_http_resolver.py"
+            --native $<TARGET_FILE:stageviz_regressions> --configuration $<CONFIG>)
+set_tests_properties(stageviz.http_resolver PROPERTIES LABELS "native;regression;http" TIMEOUT 90)
+
+add_test(NAME stageviz.http_assets
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_http_assets.py"
+            --app $<TARGET_FILE:${project_name}> --configuration $<CONFIG>)
+set_tests_properties(stageviz.http_assets PROPERTIES LABELS "python;gui;http;materials" TIMEOUT 300 RUN_SERIAL TRUE)

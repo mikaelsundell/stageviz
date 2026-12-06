@@ -54,6 +54,8 @@
 #include <QFileDialog>
 #include <QHash>
 #include <QImageWriter>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
 #include <QObject>
@@ -112,6 +114,7 @@ public:
 public Q_SLOTS:
     void newFile();
     void open();
+    void openLocation();
     void openLayers();
     void merge();
     void mergeFlattened();
@@ -305,6 +308,7 @@ ViewerPrivate::init()
     qApp->installEventFilter(this);
     d.ui->fileNew->setIcon(ui()->icon(UI::IconRole::New));
     d.ui->fileOpen->setIcon(ui()->icon(UI::IconRole::Open));
+    d.ui->fileOpenLocation->setIcon(ui()->icon(UI::IconRole::Open));
     d.ui->fileExportAll->setIcon(ui()->icon(UI::IconRole::Export));
     d.ui->fileExportImage->setIcon(ui()->icon(UI::IconRole::ExportImage));
     d.ui->editUndo->setIcon(ui()->icon(UI::IconRole::Undo));
@@ -350,6 +354,7 @@ ViewerPrivate::init()
     }
     connect(d.ui->fileNew, &QAction::triggered, this, &ViewerPrivate::newFile);
     connect(d.ui->fileOpen, &QAction::triggered, this, &ViewerPrivate::open);
+    connect(d.ui->fileOpenLocation, &QAction::triggered, this, &ViewerPrivate::openLocation);
     connect(d.ui->fileMergeStage, &QAction::triggered, this, &ViewerPrivate::merge);
     connect(d.ui->fileMergeFlattened, &QAction::triggered, this, &ViewerPrivate::mergeFlattened);
     connect(d.ui->fileMergeReference, &QAction::triggered, this, &ViewerPrivate::mergeReference);
@@ -870,7 +875,7 @@ ViewerPrivate::initRecentFiles()
         connect(action, &QAction::triggered, this, [this, file]() {
             const QFileInfo fileInfo(file);
 
-            if (!fileInfo.exists() || !fileInfo.isFile()) {
+            if (!fileformats::isRemoteIdentifier(file) && (!fileInfo.exists() || !fileInfo.isFile())) {
                 session()->notifyStatus(Session::Notify::Status::Error, QString("File does not exist: %1").arg(file));
                 return;
             }
@@ -989,11 +994,12 @@ ViewerPrivate::loadFile(const QString& fileName)
 
     const double elapsedSec = timer.elapsed() / 1000.0;
 
-    settings()->setValue("openDir", fileInfo.absolutePath());
+    if (!fileformats::isRemoteIdentifier(fileName))
+        settings()->setValue("openDir", fileInfo.absolutePath());
     session()->notifyStatus(Session::Notify::Status::Success,
                             QString("Loaded %1 in %2 seconds").arg(fileName).arg(QString::number(elapsedSec, 'f', 2)));
     updateWindowTitle();
-    updateRecentFiles(QFileInfo(fileName).absoluteFilePath());
+    updateRecentFiles(fileformats::absoluteIdentifier(fileName));
     clearChanges();
     return true;
 }
@@ -1030,7 +1036,8 @@ ViewerPrivate::mergeFile(const QString& fileName)
 
     if (fileformats::isNative(fileName)) {
         session()->commandStack()->execute(new Command(mergeStage(fileName)));
-        settings()->setValue("openDir", fileInfo.absolutePath());
+        if (!fileformats::isRemoteIdentifier(fileName))
+            settings()->setValue("openDir", fileInfo.absolutePath());
         return true;
     }
     UsdStageRefPtr usdStage;
@@ -1044,7 +1051,8 @@ ViewerPrivate::mergeFile(const QString& fileName)
     if (!usdStage)
         return false;
     session()->commandStack()->execute(new Command(mergeStage(usdStage)));
-    settings()->setValue("openDir", fileInfo.absolutePath());
+    if (!fileformats::isRemoteIdentifier(fileName))
+        settings()->setValue("openDir", fileInfo.absolutePath());
     return true;
 }
 
@@ -1060,7 +1068,8 @@ ViewerPrivate::mergeFlattenedFile(const QString& fileName)
 
     if (fileformats::isNative(fileName)) {
         session()->commandStack()->execute(new Command(mergeFlattenedStage(fileName)));
-        settings()->setValue("openDir", fileInfo.absolutePath());
+        if (!fileformats::isRemoteIdentifier(fileName))
+            settings()->setValue("openDir", fileInfo.absolutePath());
         return true;
     }
     UsdStageRefPtr usdStage;
@@ -1074,7 +1083,8 @@ ViewerPrivate::mergeFlattenedFile(const QString& fileName)
     if (!usdStage)
         return false;
     session()->commandStack()->execute(new Command(mergeFlattenedStage(usdStage)));
-    settings()->setValue("openDir", fileInfo.absolutePath());
+    if (!fileformats::isRemoteIdentifier(fileName))
+        settings()->setValue("openDir", fileInfo.absolutePath());
     return true;
 }
 
@@ -1089,7 +1099,8 @@ ViewerPrivate::mergeReferenceFile(const QString& fileName, const SdfPath& target
     }
 
     session()->commandStack()->execute(new Command(addReference(fileName, targetPath)));
-    settings()->setValue("openDir", fileInfo.absolutePath());
+    if (!fileformats::isRemoteIdentifier(fileName))
+        settings()->setValue("openDir", fileInfo.absolutePath());
     return true;
 }
 
@@ -1104,7 +1115,8 @@ ViewerPrivate::mergePayloadFile(const QString& fileName, const SdfPath& targetPa
     }
 
     session()->commandStack()->execute(new Command(addPayload(fileName, targetPath)));
-    settings()->setValue("openDir", fileInfo.absolutePath());
+    if (!fileformats::isRemoteIdentifier(fileName))
+        settings()->setValue("openDir", fileInfo.absolutePath());
     return true;
 }
 
@@ -1409,7 +1421,7 @@ ViewerPrivate::open()
         return;
 
     const QFileInfo fileInfo(filename);
-    if (!fileInfo.exists() || !fileInfo.isFile())
+    if (!fileformats::isRemoteIdentifier(filename) && (!fileInfo.exists() || !fileInfo.isFile()))
         return;
 
     if (!fileformats::supports(filename))
@@ -1419,6 +1431,31 @@ ViewerPrivate::open()
         return;
 
     loadFile(filename);
+}
+
+void
+ViewerPrivate::openLocation()
+{
+    class LocationDialog : public QInputDialog {
+    public:
+        using QInputDialog::QInputDialog;
+
+        QSize sizeHint() const override { return QInputDialog::sizeHint().expandedTo(QSize(440, 0)); }
+    };
+
+    LocationDialog dialog(d.viewer.data());
+    dialog.setObjectName("openLocationDialog");
+    dialog.setWindowTitle(tr("Open location"));
+    dialog.setLabelText(tr("Location:"));
+    dialog.setInputMode(QInputDialog::TextInput);
+    dialog.setTextValue(QString());
+    if (auto* editor = dialog.findChild<QLineEdit*>())
+        editor->setPlaceholderText(tr("https://example.com/scene.usd"));
+    if (dialog.exec() == QDialog::Accepted) {
+        const QString identifier = dialog.textValue().trimmed();
+        if (!identifier.isEmpty())
+            d.viewer->openFile(identifier);
+    }
 }
 
 void
@@ -1484,7 +1521,7 @@ ViewerPrivate::save()
     }
     if (!layer)
         return;
-    if (layer->IsAnonymous()) {
+    if (layer->IsAnonymous() || fileformats::isRemoteIdentifier(QString::fromStdString(layer->GetIdentifier()))) {
         saveAs();
         return;
     }
@@ -1521,6 +1558,9 @@ ViewerPrivate::saveAs()
 
     QString saveDir = settings()->value("saveDir", QDir::homePath()).toString();
     QString defaultName = QString::fromStdString(layer->GetDisplayName());
+    const QString layerIdentifier = QString::fromStdString(layer->GetIdentifier());
+    if (fileformats::isRemoteIdentifier(layerIdentifier))
+        defaultName = QFileInfo(QUrl(layerIdentifier).path()).fileName();
     const QString realPath = QString::fromStdString(layer->GetRealPath());
     bool rootLayer = false;
     {
@@ -1528,7 +1568,8 @@ ViewerPrivate::saveAs()
         const UsdStageRefPtr stage = session()->stageUnsafe();
         rootLayer = stage && layer == stage->GetRootLayer();
     }
-    if (!realPath.isEmpty()) {
+    if (!realPath.isEmpty() && !fileformats::isRemoteIdentifier(realPath)
+        && !fileformats::isRemoteIdentifier(QString::fromStdString(layer->GetIdentifier()))) {
         const QFileInfo info(realPath);
         defaultName = info.fileName();
         saveDir = info.absolutePath();
@@ -1577,7 +1618,7 @@ ViewerPrivate::saveStageAs()
     QString currentFile = session()->filename();
     QString defaultName;
 
-    if (!currentFile.isEmpty()) {
+    if (!currentFile.isEmpty() && !fileformats::isRemoteIdentifier(currentFile)) {
         QFileInfo info(currentFile);
         defaultName = info.fileName();
         saveDir = info.absolutePath();
@@ -1708,7 +1749,7 @@ ViewerPrivate::exportAll()
     QString currentFile = session()->filename();
     QString defaultName;
 
-    if (!currentFile.isEmpty()) {
+    if (!currentFile.isEmpty() && !fileformats::isRemoteIdentifier(currentFile)) {
         QFileInfo info(currentFile);
         defaultName = QString("%1 (Export all).%2").arg(info.completeBaseName(), info.suffix());
         exportDir = info.absolutePath();
@@ -1753,7 +1794,7 @@ ViewerPrivate::exportSelected()
     QString currentFile = session()->filename();
     QString defaultName;
 
-    if (!currentFile.isEmpty()) {
+    if (!currentFile.isEmpty() && !fileformats::isRemoteIdentifier(currentFile)) {
         QFileInfo info(currentFile);
         defaultName = QString("%1 (Export selected).%2").arg(info.completeBaseName(), info.suffix());
         exportDir = info.absolutePath();
@@ -1792,7 +1833,7 @@ ViewerPrivate::exportVisible()
     QString currentFile = session()->filename();
     QString defaultName;
 
-    if (!currentFile.isEmpty()) {
+    if (!currentFile.isEmpty() && !fileformats::isRemoteIdentifier(currentFile)) {
         QFileInfo info(currentFile);
         defaultName = QString("%1 (Export visible).%2").arg(info.completeBaseName(), info.suffix());
         exportDir = info.absolutePath();
@@ -3606,9 +3647,11 @@ ViewerPrivate::updateSaveActions()
             const SdfLayerHandle layer = stage->GetEditTarget().GetLayer();
             hasEditLayer = bool(layer);
             canSaveActive = layer && layer->IsDirty()
-                            && (layer->IsAnonymous() ? layer->PermissionToEdit()
-                                                     : layer->PermissionToSave()
-                                                           && !QString::fromStdString(layer->GetRealPath()).isEmpty());
+                            && ((layer->IsAnonymous()
+                                 || fileformats::isRemoteIdentifier(QString::fromStdString(layer->GetIdentifier())))
+                                    ? layer->PermissionToEdit()
+                                    : layer->PermissionToSave()
+                                          && !QString::fromStdString(layer->GetRealPath()).isEmpty());
             if (layer && layer->IsAnonymous() && !layer->PermissionToEdit()) {
                 d.ui->fileLayerSave->setToolTip(tr("The active anonymous layer is locked."));
             }
@@ -3636,7 +3679,7 @@ bool
 ViewerPrivate::saveFile()
 {
     const QString filename = session()->filename();
-    if (filename.isEmpty()) {
+    if (filename.isEmpty() || fileformats::isRemoteIdentifier(filename)) {
         saveStageAs();
         return !hasChanges();
     }
@@ -3766,7 +3809,7 @@ Viewer::openFile(const QString& filename)
 
     const QFileInfo fileInfo(filename);
 
-    if (!fileInfo.exists() || !fileInfo.isFile()) {
+    if (!fileformats::isRemoteIdentifier(filename) && (!fileInfo.exists() || !fileInfo.isFile())) {
         session()->notifyStatus(Session::Notify::Status::Error, QString("File does not exist: %1").arg(filename));
         return;
     }
@@ -3793,6 +3836,7 @@ Viewer::closeEvent(QCloseEvent* event)
 
     const QString filename = session()->filename();
     if (p->d.ui->filePreserveState->isChecked() && session()->isStateDirty() && !filename.isEmpty()
+        && !fileformats::isRemoteIdentifier(filename)
         && !session()->saveState(QFileInfo(filename + ".session").absoluteFilePath())) {
         session()->notifyStatus(Session::Notify::Status::Error, tr("Could not save state for %1").arg(filename));
         event->ignore();
@@ -3835,7 +3879,8 @@ Viewer::dragEnterEvent(QDragEnterEvent* event)
     if (event->mimeData()->hasUrls()) {
         const QList<QUrl> urls = event->mimeData()->urls();
         if (urls.size() == 1) {
-            QString filename = urls.first().toLocalFile();
+            QString filename = (urls.first().isLocalFile() ? urls.first().toLocalFile()
+                                                           : urls.first().toString(QUrl::FullyEncoded));
             if (fileformats::supports(filename)) {
                 event->acceptProposedAction();
                 return;
@@ -3860,7 +3905,8 @@ Viewer::dropEvent(QDropEvent* event)
         return;
     }
 
-    const QString filename = urls.first().toLocalFile();
+    const QString filename = (urls.first().isLocalFile() ? urls.first().toLocalFile()
+                                                         : urls.first().toString(QUrl::FullyEncoded));
 
     if (filename.isEmpty()) {
         event->ignore();

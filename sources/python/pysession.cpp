@@ -10,6 +10,7 @@
 #include "pyutils.h"
 #include "pyviewstate.h"
 #include <QReadWriteLock>
+#include <limits>
 
 namespace stageviz::python {
 
@@ -428,6 +429,77 @@ PySession_boundingBox(PySessionObject* self, PyObject* args, PyObject* kwargs)
 }
 
 static PyObject*
+PySession_httpCacheSettings(PySessionObject* self, PyObject*)
+{
+    if (!checkSession(self->session))
+        return nullptr;
+    const auto settings = self->session->httpCacheSettings();
+    return Py_BuildValue("{s:s,s:O,s:K,s:i,s:K,s:i}", "directory",
+                         settings.value("directory").toString().toUtf8().constData(), "temporary",
+                         settings.value("temporary").toBool() ? Py_True : Py_False, "maxBytes",
+                         static_cast<unsigned long long>(settings.value("maxBytes").toULongLong()), "maxAgeSeconds",
+                         settings.value("maxAgeSeconds").toInt(), "usedBytes",
+                         static_cast<unsigned long long>(settings.value("usedBytes").toULongLong()), "files",
+                         settings.value("files").toInt());
+}
+
+static PyObject*
+PySession_setHttpCacheSettings(PySessionObject* self, PyObject* args, PyObject* kwargs)
+{
+    if (!checkSession(self->session))
+        return nullptr;
+    PyObject* directory = Py_None;
+    PyObject* maximum = Py_None;
+    PyObject* age = Py_None;
+    static const char* keywords[] = { "directory", "maxBytes", "maxAgeSeconds", nullptr };
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|OOO", const_cast<char**>(keywords), &directory, &maximum, &age))
+        return nullptr;
+    QVariantMap settings;
+    if (directory != Py_None) {
+        if (!PyUnicode_Check(directory)) {
+            PyErr_SetString(PyExc_TypeError, "directory must be a string or None");
+            return nullptr;
+        }
+        Py_ssize_t length = 0;
+        const char* value = PyUnicode_AsUTF8AndSize(directory, &length);
+        if (!value)
+            return nullptr;
+        const QString path = QString::fromUtf8(value, length);
+        if (path.contains(QChar::Null)) {
+            PyErr_SetString(PyExc_ValueError, "directory cannot contain NUL characters");
+            return nullptr;
+        }
+        settings.insert("directory", path);
+    }
+    for (const auto& field : { std::pair<const char*, PyObject*>("maxBytes", maximum),
+                               std::pair<const char*, PyObject*>("maxAgeSeconds", age) }) {
+        if (field.second == Py_None)
+            continue;
+        if (!PyLong_Check(field.second)) {
+            PyErr_Format(PyExc_TypeError, "%s must be an integer or None", field.first);
+            return nullptr;
+        }
+        const long long value = PyLong_AsLongLong(field.second);
+        if (PyErr_Occurred())
+            return nullptr;
+        if (value < 0 || (qstrcmp(field.first, "maxAgeSeconds") == 0 && value > std::numeric_limits<int>::max())) {
+            PyErr_Format(PyExc_ValueError, "%s is out of range", field.first);
+            return nullptr;
+        }
+        settings.insert(field.first, QVariant::fromValue<qlonglong>(value));
+    }
+    return PyBool_FromLong(self->session->setHttpCacheSettings(settings));
+}
+
+static PyObject*
+PySession_clearHttpCache(PySessionObject* self, PyObject*)
+{
+    if (!checkSession(self->session))
+        return nullptr;
+    return PyBool_FromLong(self->session->clearHttpCache());
+}
+
+static PyObject*
 PySession_filename(PySessionObject* self, PyObject*)
 {
     if (!checkSession(self->session))
@@ -773,6 +845,12 @@ static PyMethodDef PySession_methods[] = {
     { "loadPolicy", reinterpret_cast<PyCFunction>(PySession_loadPolicy), METH_NOARGS, "Get the current load policy" },
     { "boundingBox", reinterpret_cast<PyCFunction>(PySession_boundingBox), METH_VARARGS | METH_KEYWORDS,
       "Get the current bounding box, optionally for a sequence of prim paths" },
+    { "httpCacheSettings", reinterpret_cast<PyCFunction>(PySession_httpCacheSettings), METH_NOARGS,
+      "Return HTTP cache location, limits, and usage" },
+    { "setHttpCacheSettings", reinterpret_cast<PyCFunction>(PySession_setHttpCacheSettings),
+      METH_VARARGS | METH_KEYWORDS, "Configure HTTP cache directory, byte budget, and freshness" },
+    { "clearHttpCache", reinterpret_cast<PyCFunction>(PySession_clearHttpCache), METH_NOARGS,
+      "Remove unused HTTP cache files" },
     { "filename", reinterpret_cast<PyCFunction>(PySession_filename), METH_NOARGS, "Get the current filename" },
     { "editLayer", reinterpret_cast<PyCFunction>(PySession_editLayer), METH_NOARGS,
       "Get the active edit layer identifier" },

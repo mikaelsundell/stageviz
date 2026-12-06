@@ -971,6 +971,7 @@
     </widget>
     <addaction name="fileNew"/>
     <addaction name="fileOpen"/>
+    <addaction name="fileOpenLocation"/>
     <addaction name="fileMerge"/>
     <addaction name="filePolicy"/>
     <addaction name="fileRecent"/>
@@ -1335,6 +1336,14 @@
    </property>
    <property name="shortcut">
     <string>Ctrl+O</string>
+   </property>
+  </action>
+  <action name="fileOpenLocation">
+   <property name="text">
+    <string>Open location ...</string>
+   </property>
+   <property name="toolTip">
+    <string>Open a USD asset URL using an installed resolver.</string>
    </property>
   </action>
   <action name="fileExportSelected">

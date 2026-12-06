@@ -9,6 +9,8 @@
 #include <QScopedValueRollback>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QUrl>
+#include <pxr/usd/ar/resolver.h>
 #include <pxr/usd/sdf/fileFormat.h>
 #include <pxr/usd/sdf/usdFileFormat.h>
 #include <pxr/usd/sdf/usdaFileFormat.h>
@@ -50,9 +52,19 @@ namespace {
         return result;
     }
 
+    QString extensionFor(const QString& path)
+    {
+        QString extension = QString::fromStdString(pxr::ArGetResolver().GetExtension(path.toStdString()));
+        // Resolvers may use query parameters themselves. Fall back to the URL
+        // path only if their extension still includes URL delimiters.
+        if (isRemoteIdentifier(path) && (extension.contains('?') || extension.contains('#')))
+            extension = QFileInfo(QUrl(path).path()).suffix();
+        return extension.toLower();
+    }
+
     Format find(const QString& path, bool writing)
     {
-        const QString extension = QFileInfo(path).suffix().toLower();
+        const QString extension = extensionFor(path);
         for (const Format& format : registry().formats)
             if (format.extensions.contains(extension) && (writing ? bool(format.saver) : bool(format.loader)))
                 return format;
@@ -69,6 +81,8 @@ namespace {
 
     QString absolutePath(const QString& path)
     {
+        if (isRemoteIdentifier(path))
+            return path;
         const QString expanded = path.startsWith("~/") ? QDir::home().filePath(path.mid(2)) : path;
         const QFileInfo info(expanded);
         return info.exists() ? info.canonicalFilePath() : info.absoluteFilePath();
@@ -156,22 +170,37 @@ clear()
 }
 
 bool
+isRemoteIdentifier(const QString& identifier)
+{
+    static const QRegularExpression scheme("^[A-Za-z][A-Za-z0-9+.-]+://");
+    return scheme.match(identifier).hasMatch();
+}
+
+QString
+absoluteIdentifier(const QString& identifier)
+{
+    return isRemoteIdentifier(identifier) ? identifier : QFileInfo(identifier).absoluteFilePath();
+}
+
+bool
 isNative(const QString& filename)
 {
-    return pxr::SdfFileFormat::FindAllFileFormatExtensions().count(QFileInfo(filename).suffix().toLower().toStdString())
-           != 0;
+    return pxr::SdfFileFormat::FindAllFileFormatExtensions().count(extensionFor(filename).toStdString()) != 0;
 }
 
 bool
 supports(const QString& filename, bool writing)
 {
     requireThread();
+    if (writing && isRemoteIdentifier(filename))
+        return false;
+    
     if (isNative(filename)) {
-        const std::string extension = QFileInfo(filename).suffix().toLower().toStdString();
+        const std::string extension = extensionFor(filename).toStdString();
         return writing ? pxr::SdfFileFormat::FormatSupportsWriting(extension)
                        : pxr::SdfFileFormat::FormatSupportsReading(extension);
     }
-    const QString extension = QFileInfo(filename).suffix().toLower();
+    const QString extension = extensionFor(filename);
     for (const Format& format : registry().formats)
         if (format.extensions.contains(extension) && (writing ? bool(format.saver) : bool(format.loader)))
             return true;
@@ -263,6 +292,9 @@ bool
 write(const std::function<pxr::UsdStageRefPtr()>& prepareSnapshot, const QString& filename, bool interactive)
 {
     requireIdle();
+    if (isRemoteIdentifier(filename))
+        throw std::invalid_argument("Saving requires a local file destination");
+
     const QString destination = absolutePath(filename);
     const Format format = find(destination, true);
     QScopedValueRollback<bool> busy(registry().busy, true);

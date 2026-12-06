@@ -308,3 +308,14 @@ inspection, read [Qt testing](python-qt-testing.md); MCP calls must come from an
 external controller while the embedded Qt thread executes Python.
 
 To bake a supported geometric primitive into polygons, use `run_command(stageviz.command.convert_to_mesh, [moon])`. It uses the current viewport complexity without a dialog. The command keeps its path and transforms and supports undo/redo; see the [API reference](python-api.md#stagevizcommand) for supported shapes and limits.
+
+## HTTP assets and cache
+
+HTTP/HTTPS USD layers and referenced assets use Stageviz's built-in resolver.
+Read the cache's actual location with `session.httpCacheSettings()["directory"]`.
+The default storage is temporary. `session.setHttpCacheSettings(directory=path,
+maxBytes=4 * 1024**3, maxAgeSeconds=60)` selects a persistent folder and budget;
+check its bool result. Passing `directory=""` returns to temporary storage.
+See the [cache API](python-api.md#http-cache) for SHA-256 integrity checks,
+HTTP validation, LRU eviction and clearing unused downloads. Settings apply to
+new reads and do not change the URLs stored in the USD stage.
