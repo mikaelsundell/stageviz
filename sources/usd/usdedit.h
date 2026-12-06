@@ -18,6 +18,40 @@ namespace stageviz {
 namespace edit {
 
     /**
+     * @brief Reads a shader or schema default, falling back to the USD type default.
+     *
+     * Does not author USD. Call under the stage lock on the caller thread;
+     * shader metadata lookup may load plugins and acquire Python's GIL.
+     *
+     * @param stage Stage containing the attribute.
+     * @param attribute Attribute whose default should be read.
+     * @return Complete default value.
+     */
+    VtValue attributeDefaultValue(const UsdStageRefPtr& stage, const UsdAttribute& attribute);
+
+    /**
+     * @brief Reads a vector component or an array element without changing the value.
+     *
+     * @param value Complete value to inspect.
+     * @param index Zero-based component or element index.
+     * @return Component value, or an empty value for an unsupported type or index.
+     */
+    VtValue valueComponent(const VtValue& value, int index);
+
+    /**
+     * @brief Copies a value with one vector component or array element replaced.
+     *
+     * Does not author USD. Calls can be composed to edit nested array/vector
+     * values before submitting the complete result to an undoable command.
+     *
+     * @param value Complete original value.
+     * @param index Zero-based component or element index.
+     * @param replacement New component or element value.
+     * @return Modified complete value, or an empty value for an invalid edit.
+     */
+    VtValue withValueComponent(const VtValue& value, int index, const VtValue& replacement);
+
+    /**
      * @brief Temporarily authors one attribute default in a captured edit target.
      *
      * Call begin/set/restore under the stage lock. Always restore before committing

@@ -23,6 +23,8 @@ This document records deliberate boundaries rather than claiming C++ parity.
 Module integer constants cover the documented enum inputs; UI additionally
 exposes nested IntEnum classes and member aliases. Constants alias native enum
 values; code should use their names instead of maintaining its own ordinals.
+The shared light icon is available as `UI.IconRole.Light` and the legacy
+`IconLight` module alias; adding it preserves the existing icon enum values.
 
 `command.make_editable_paths` exposes undoable native-instance conversion for
 instance roots and proxy selections, retaining references and exact selection.
@@ -30,6 +32,11 @@ instance roots and proxy selections, retaining references and exact selection.
 `command.assign_material` shares the Material Editor and viewport assignment
 workflow. Proxy children promote to the closest non-proxy ancestor and receive
 that instance's shared direct binding. Geometry remains instanced.
+
+`command.set_attribute_values` accepts either paths plus one shared value or a
+mapping of paths to separate complete values. Component edits are resolved by
+the caller; no color-, vector-, or list-specific reset commands are exposed.
+The mapping form casts supported simple Python values to each target USD type.
 `command.bind_material` remains an explicit direct-binding operation.
 `command.clear_material` removes native material-binding relationships in the
 current edit layer, using the same proxy-owner promotion. Undo restores exact

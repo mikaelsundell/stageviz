@@ -353,6 +353,7 @@ PyInit_stageviz(void)
     PyModule_AddIntConstant(module, "IconGeometry", static_cast<int>(UI::IconRole::Geometry));
     PyModule_AddIntConstant(module, "IconHidden", static_cast<int>(UI::IconRole::Hidden));
     PyModule_AddIntConstant(module, "IconLeft", static_cast<int>(UI::IconRole::Left));
+    PyModule_AddIntConstant(module, "IconLight", static_cast<int>(UI::IconRole::Light));
     PyModule_AddIntConstant(module, "IconLock", static_cast<int>(UI::IconRole::Lock));
     PyModule_AddIntConstant(module, "IconMaterial", static_cast<int>(UI::IconRole::Material));
     PyModule_AddIntConstant(module, "IconOpen", static_cast<int>(UI::IconRole::Open));

@@ -6213,6 +6213,106 @@ commandPropertyApi()
     require(!attr.HasAuthoredValueOpinion(), "clearAttributeValues removes authored default");
     undoCommand(reset, session);
     require(attr.Get(&value) && closeEnough(value, 1.0), "clearAttributeValues undo restores value");
+
+    const auto componentEdit = [&](const QList<SdfPath>& paths, int component) {
+        std::map<SdfPath, VtValue> values;
+        for (const auto& path : paths) {
+            const auto attribute = session.stage()->GetAttributeAtPath(path);
+            VtValue fullValue;
+            require(attribute.Get(&fullValue), "read complete attribute value");
+            const auto defaults = stageviz::edit::attributeDefaultValue(session.stage(), attribute);
+            values[path] = stageviz::edit::withValueComponent(fullValue, component,
+                                                              stageviz::edit::valueComponent(defaults, component));
+            require(!values[path].IsEmpty(), "prepare modified complete value in the editor");
+        }
+        return stageviz::setAttributeValues(values);
+    };
+    const auto firstColor = prim.CreateAttribute(TfToken("color"), SdfValueTypeNames->Color3f);
+    const auto secondColor = prim.CreateAttribute(TfToken("otherColor"), SdfValueTypeNames->Color3f);
+    firstColor.Set(GfVec3f(.2f, .4f, .6f));
+    secondColor.Set(GfVec3f(.9f, .7f, .5f));
+    const SdfPathVector connections { SdfPath("/Source.outputs:color") };
+    firstColor.SetConnections(connections);
+    auto resetChannels = componentEdit({ firstColor.GetPath(), secondColor.GetPath() }, 0);
+    executeCommand(resetChannels, session);
+    GfVec3f rgb, other;
+    require(firstColor.Get(&rgb) && rgb == GfVec3f(0, .4f, .6f) && secondColor.Get(&other)
+                && other == GfVec3f(0, .7f, .5f),
+            "channel reset preserves each target's other components");
+    SdfPathVector sources;
+    require(firstColor.GetConnections(&sources) && sources == connections, "channel reset retains connections");
+    undoCommand(resetChannels, session);
+    require(firstColor.Get(&rgb) && rgb == GfVec3f(.2f, .4f, .6f), "channel reset undo restores RGB");
+    executeCommand(resetChannels, session);
+    require(firstColor.Get(&rgb) && rgb == GfVec3f(0, .4f, .6f), "channel reset redo restores only R");
+
+    const auto light = session.stage()->DefinePrim(SdfPath("/Light"), TfToken("RectLight"));
+    const auto lightColor = light.GetAttribute(TfToken("inputs:color"));
+    lightColor.Set(GfVec3f(.2f, .4f, .6f));
+    auto resetLight = componentEdit({ lightColor.GetPath() }, 2);
+    executeCommand(resetLight, session);
+    require(lightColor.Get(&rgb) && rgb == GfVec3f(.2f, .4f, 1), "channel reset uses USD schema defaults");
+    undoCommand(resetLight, session);
+
+    for (const auto& fixture :
+         { std::make_pair("UsdPreviewSurface", .18f), std::make_pair("ND_standard_surface_surfaceshader", .8f) }) {
+        const auto shader = session.stage()->DefinePrim(SdfPath("/Shader"), TfToken("Shader"));
+        shader.CreateAttribute(TfToken("info:id"), SdfValueTypeNames->Token).Set(TfToken(fixture.first));
+        const TfToken inputName(std::string(fixture.first) == "UsdPreviewSurface" ? "inputs:diffuseColor"
+                                                                                  : "inputs:base_color");
+        const auto color = shader.CreateAttribute(inputName, SdfValueTypeNames->Color3f);
+        color.Set(GfVec3f(.2f, .4f, .6f));
+        auto resetShader = componentEdit({ color.GetPath() }, 1);
+        executeCommand(resetShader, session);
+        require(color.Get(&rgb) && rgb == GfVec3f(.2f, fixture.second, .6f), "channel reset uses shader defaults");
+        undoCommand(resetShader, session);
+        require(color.Get(&rgb) && rgb == GfVec3f(.2f, .4f, .6f), "shader reset undo restores all previous values");
+    }
+
+    const auto rgba = prim.CreateAttribute(TfToken("rgba"), SdfValueTypeNames->Color4d);
+    rgba.Set(GfVec4d(.2, .4, .6, .9));
+    auto resetAlpha = componentEdit({ rgba.GetPath() }, 3);
+    executeCommand(resetAlpha, session);
+    GfVec4d four;
+    require(rgba.Get(&four) && four == GfVec4d(.2, .4, .6, 0), "RGBA reset preserves RGB and double precision");
+    undoCommand(resetAlpha, session);
+
+    const auto vector = prim.CreateAttribute(TfToken("vector"), SdfValueTypeNames->Int3);
+    vector.Set(GfVec3i(2, 4, 6));
+    const auto numbers = prim.CreateAttribute(TfToken("numbers"), SdfValueTypeNames->FloatArray);
+    numbers.Set(VtFloatArray { 1, 2, 3 });
+    const auto words = prim.CreateAttribute(TfToken("words"), SdfValueTypeNames->StringArray);
+    words.Set(VtStringArray { "first", "second", "third" });
+    const auto points = prim.CreateAttribute(TfToken("points"), SdfValueTypeNames->Float3Array);
+    const VtVec3fArray originalPoints { GfVec3f(1, 2, 3), GfVec3f(4, 5, 6) };
+    points.Set(originalPoints);
+    const auto editedPoint
+        = stageviz::edit::withValueComponent(stageviz::edit::valueComponent(VtValue(originalPoints), 1), 2,
+                                             VtValue(9.f));
+    auto edits = stageviz::setAttributeValues(std::map<SdfPath, VtValue> {
+        { vector.GetPath(), stageviz::edit::withValueComponent(VtValue(GfVec3i(2, 4, 6)), 1, VtValue(0)) },
+        { numbers.GetPath(), stageviz::edit::withValueComponent(VtValue(VtFloatArray { 1, 2, 3 }), 1, VtValue(0.f)) },
+        { words.GetPath(), stageviz::edit::withValueComponent(VtValue(VtStringArray { "first", "second", "third" }), 1,
+                                                              VtValue(std::string())) },
+        { points.GetPath(), stageviz::edit::withValueComponent(VtValue(originalPoints), 1, editedPoint) } });
+    executeCommand(edits, session);
+    GfVec3i integerVector;
+    VtFloatArray list;
+    VtStringArray strings;
+    VtVec3fArray pointValues;
+    require(vector.Get(&integerVector) && integerVector == GfVec3i(2, 0, 6),
+            "full-value command supports integer vector edits");
+    require(numbers.Get(&list) && list == VtFloatArray({ 1, 0, 3 }),
+            "full-value command preserves other list elements");
+    require(words.Get(&strings) && strings == VtStringArray({ "first", "", "third" }),
+            "full-value command supports string lists");
+    require(points.Get(&pointValues) && pointValues == VtVec3fArray({ GfVec3f(1, 2, 3), GfVec3f(4, 5, 9) }),
+            "nested list/vector edits retain other elements");
+    undoCommand(edits, session);
+    require(points.Get(&pointValues) && pointValues == originalPoints,
+            "one undo restores the generic full-value batch");
+    require(stageviz::edit::withValueComponent(VtValue(originalPoints), 9, editedPoint).IsEmpty(),
+            "invalid component edits do not create a replacement value");
 }
 
 void

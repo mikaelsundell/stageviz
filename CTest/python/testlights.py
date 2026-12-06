@@ -16,6 +16,25 @@ SCHEMAS = ("SphereLight", "SphereLight", "DistantLight", "RectLight", "DiskLight
 
 
 class LightsTest(_base["ViewportTest"]):
+    def assert_icon(self, path):
+        QtCore, QtGui, _, QtWidgets = tb.qt()
+        assert stageviz.IconLight == stageviz.UI.IconRole.Light
+        resource = stageviz.ui().iconPath(stageviz.UI.IconRole.Light)
+        expected = QtGui.QIcon(resource).pixmap(16, 16).toImage()
+        assert not expected.isNull(), resource
+        tree = tb.find_widget('outlinerTree', QtWidgets.QTreeWidget, tb.viewer())
+        name = path.rsplit('/', 1)[-1]
+        assert tb.wait_until(lambda: bool(tree.findItems(
+            name, QtCore.Qt.MatchFlag.MatchExactly | QtCore.Qt.MatchFlag.MatchRecursive, 0)))
+        row = tree.findItems(name, QtCore.Qt.MatchFlag.MatchExactly | QtCore.Qt.MatchFlag.MatchRecursive, 0)[0]
+        actual = row.data(0, QtCore.Qt.ItemDataRole.DecorationRole).pixmap(16, 16).toImage()
+        assert not actual.isNull() and actual.size() == expected.size()
+        # Native coverage compares identical UI pixmaps. Here allow the small
+        # filtering difference between the source PNG and a Retina UI pixmap.
+        difference = sum(abs(actual.pixelColor(x, y).alpha() - expected.pixelColor(x, y).alpha())
+                         for y in range(16) for x in range(16))
+        assert difference / 256 < 8, (path, difference)
+
     def setup(self):
         assert self.disposable, "use a disposable viewer"
         self.original_filename = stageviz.session().filename()
@@ -32,6 +51,7 @@ class LightsTest(_base["ViewportTest"]):
             assert tb.wait_until(lambda: list(stageviz.session().paths()) == [path]), kind
             prim = stageviz.session().stage().GetPrimAtPath(path)
             assert prim.GetTypeName() == schema and UsdLux.LightAPI(prim)
+            self.assert_icon(path)
             if kind == "dome":
                 texture = UsdLux.DomeLight(prim).GetTextureFileAttr().Get()
                 assert Path(texture.path).name == "StinsonBeach.hdr" and Path(texture.path).is_file()

@@ -3,22 +3,106 @@
 // https://github.com/mikaelsundell/stageviz
 
 #include "usdedit.h"
+#include "materialutils.h"
 #include "perfscope.h"
 #include "qtutils.h"
 #include "usdutils.h"
 #include <QSet>
 #include <QStringList>
+#include <pxr/base/gf/traits.h>
+#include <pxr/base/vt/typeHeaders.h>
+#include <pxr/base/vt/visitValue.h>
 #include <pxr/usd/sdf/attributeSpec.h>
 #include <pxr/usd/sdf/namespaceEdit.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/relationshipSpec.h>
+#include <pxr/usd/sdr/registry.h>
+#include <pxr/usd/sdr/shaderNode.h>
+#include <pxr/usd/sdr/shaderProperty.h>
 #include <pxr/usd/usd/editContext.h>
 #include <pxr/usd/usd/editTarget.h>
 #include <pxr/usd/usd/namespaceEditor.h>
+#include <pxr/usd/usd/primDefinition.h>
 #include <pxr/usd/usdGeom/xform.h>
+#include <pxr/usd/usdShade/input.h>
+#include <pxr/usd/usdShade/shader.h>
 
 namespace stageviz {
 namespace edit {
+
+    namespace {
+        struct ComponentVisitor {
+            int index;
+            VtValue replacement;
+            bool modifying;
+
+            template<typename T> VtValue operator()(const VtArray<T>& original) const
+            {
+                if (index < 0 || size_t(index) >= original.size())
+                    return {};
+                if (!modifying)
+                    return VtValue(original[index]);
+                VtValue converted = replacement;
+                converted.Cast<T>();
+                if (converted.IsEmpty())
+                    return {};
+                VtArray<T> result = original;
+                result[index] = converted.UncheckedGet<T>();
+                return VtValue(result);
+            }
+
+            template<typename T> VtValue operator()(const T& original) const
+            {
+                if constexpr (GfIsGfVec<T>::value) {
+                    if (index < 0 || index >= T::dimension)
+                        return {};
+                    if (!modifying)
+                        return VtValue(original[index]);
+                    VtValue converted = replacement;
+                    converted.Cast<typename T::ScalarType>();
+                    if (converted.IsEmpty())
+                        return {};
+                    T result = original;
+                    result[index] = converted.UncheckedGet<typename T::ScalarType>();
+                    return VtValue(result);
+                }
+                return {};
+            }
+        };
+    }  // namespace
+
+    VtValue valueComponent(const VtValue& value, int index)
+    {
+        return VtVisitValue(value, ComponentVisitor { index, VtValue(), false });
+    }
+
+    VtValue withValueComponent(const VtValue& value, int index, const VtValue& replacement)
+    {
+        return VtVisitValue(value, ComponentVisitor { index, replacement, true });
+    }
+
+    VtValue attributeDefaultValue(const UsdStageRefPtr& stage, const UsdAttribute& attr)
+    {
+        VtValue fallback;
+        attr.GetPrim().GetPrimDefinition().GetAttributeFallbackValue(attr.GetName(), &fallback);
+        const auto node = MaterialUtils::nodeInfo(stage, attr.GetPrimPath());
+        for (const auto& input : node.inputs)
+            if (input.inputPath == attr.GetPath() && input.hasDefaultValue)
+                fallback = input.defaultValue;
+        if (fallback.IsEmpty()) {
+            const UsdShadeShader shader(attr.GetPrim());
+            const UsdShadeInput shaderInput(attr);
+            TfToken id;
+            if (shader && shaderInput && shader.GetIdAttr().Get(&id)) {
+                const auto definition = SdrRegistry::GetInstance().GetShaderNodeByIdentifier(id);
+                const auto input = definition ? definition->GetShaderInput(shaderInput.GetBaseName()) : nullptr;
+                if (input)
+                    fallback = input->GetDefaultValueAsSdfType();
+            }
+        }
+        return fallback.IsEmpty() ? attr.GetTypeName().GetDefaultValue() : fallback;
+    }
+
 
     bool AttributePreview::begin(const UsdStageRefPtr& stage, const SdfPath& path)
     {

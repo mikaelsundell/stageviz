@@ -7,6 +7,8 @@
 #include "mime.h"
 #include "treeitem.h"
 #include "ui.h"
+#include <QAbstractSpinBox>
+#include <QApplication>
 #include <QEvent>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
@@ -244,6 +246,7 @@ public:
         bool suppressSelection = false;
         bool branchExpanded = false;
         QSet<int> selectableColumns { 0 };
+        QSet<int> backgroundSelectableColumns;
         QPersistentModelIndex branchIndex;
         QPersistentModelIndex checkboxIndex;
         QPointer<TreeWidget::ItemDelegate> delegate;
@@ -618,7 +621,9 @@ TreeWidgetPrivate::hitSelectableContent(const QPoint& pos, QModelIndex* outIndex
     const bool inIcon = selectableColumn && !layout.iconHitRect.isNull() && layout.iconHitRect.contains(pos);
     const bool inText = selectableColumn && !layout.textRect.isNull() && layout.textRect.contains(pos);
 
-    if (!inIcon && !inText)
+    const bool inBackground = selectableColumn && d.backgroundSelectableColumns.contains(index.column())
+                              && opt.rect.contains(pos);
+    if (!inIcon && !inText && !inBackground)
         return false;
 
     if (outIndex)
@@ -777,12 +782,16 @@ TreeWidget::~TreeWidget()
 }
 
 void
-TreeWidget::setColumnSelectable(int column, bool selectable)
+TreeWidget::setColumnSelectable(int column, bool selectable, bool background)
 {
     if (selectable)
         p->d.selectableColumns.insert(column);
     else
         p->d.selectableColumns.remove(column);
+    if (selectable && background)
+        p->d.backgroundSelectableColumns.insert(column);
+    else
+        p->d.backgroundSelectableColumns.remove(column);
 }
 
 bool
@@ -810,6 +819,36 @@ TreeWidget::viewportEvent(QEvent* event)
     }
 
     return QTreeWidget::viewportEvent(event);
+}
+
+bool
+TreeWidget::event(QEvent* event)
+{
+    if (event->type() == QEvent::FocusOut) {
+        for (auto* widget = QApplication::focusWidget(); widget && widget != this; widget = widget->parentWidget()) {
+            if (qobject_cast<QAbstractSpinBox*>(widget) && isAncestorOf(widget)) {
+                // QAbstractItemView follows persistent editor focus here as
+                // well as in eventFilter(). Keep the row chosen by a click.
+                return QAbstractScrollArea::event(event);
+            }
+        }
+    }
+    return QTreeWidget::event(event);
+}
+
+bool
+TreeWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    // QAbstractItemView follows embedded editor focus by changing its current
+    // row. Numeric fields own keyboard focus without changing the clicked row.
+    if (event->type() == QEvent::FocusIn) {
+        for (auto* widget = qobject_cast<QWidget*>(watched); widget && widget != viewport();
+             widget = widget->parentWidget()) {
+            if (qobject_cast<QAbstractSpinBox*>(widget) && isAncestorOf(widget))
+                return false;
+        }
+    }
+    return QTreeWidget::eventFilter(watched, event);
 }
 
 QItemSelectionModel::SelectionFlags

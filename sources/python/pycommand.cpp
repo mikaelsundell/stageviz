@@ -21,6 +21,7 @@
 #include "pyutils.h"
 #include "qtutils.h"
 #include "session.h"
+#include "tracelocks.h"
 #include <cstdint>
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/base/gf/vec3d.h>
@@ -1337,8 +1338,49 @@ PyCommand_setAttributeValues(PyObject*, PyObject* args)
 {
     PyObject* pyAttributePaths = nullptr;
     PyObject* pyValue = nullptr;
-    if (!PyArg_ParseTuple(args, "OO", &pyAttributePaths, &pyValue))
+    if (!PyArg_ParseTuple(args, "O|O", &pyAttributePaths, &pyValue))
         return nullptr;
+
+    if (!pyValue) {
+        if (!PyDict_Check(pyAttributePaths)) {
+            PyErr_SetString(PyExc_TypeError,
+                            "Expected attribute_paths and value, or a mapping of paths to full values");
+            return nullptr;
+        }
+        auto* current = session();
+        if (!current) {
+            PyErr_SetString(PyExc_RuntimeError, "No active session");
+            return nullptr;
+        }
+        std::map<SdfPath, VtValue> values;
+        {
+            READ_LOCKER(locker, current->stageLock(), "stageLock");
+            const auto stage = current->stageUnsafe();
+            Py_ssize_t position = 0;
+            PyObject* key = nullptr;
+            PyObject* item = nullptr;
+            while (PyDict_Next(pyAttributePaths, &position, &key, &item)) {
+                SdfPath path;
+                if (!parsePathArg(key, "attribute_path", &path))
+                    return nullptr;
+                const auto attribute = stage ? stage->GetAttributeAtPath(path) : UsdAttribute();
+                if (!path.IsPropertyPath() || !attribute) {
+                    PyErr_SetString(PyExc_ValueError, "Mapping keys must identify existing USD attributes");
+                    return nullptr;
+                }
+                VtValue value;
+                if (!pyToVtValueSimple(item, &value))
+                    return nullptr;
+                value.CastToTypeOf(attribute.GetTypeName().GetDefaultValue());
+                if (value.IsEmpty()) {
+                    PyErr_SetString(PyExc_TypeError, "Value cannot be converted to the attribute's USD type");
+                    return nullptr;
+                }
+                values[path] = std::move(value);
+            }
+        }
+        return runCommand(setAttributeValues(values));
+    }
 
     QList<SdfPath> attributePaths;
     if (!parsePathListArg(pyAttributePaths, "attribute_paths", &attributePaths))

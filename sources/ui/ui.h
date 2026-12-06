@@ -87,6 +87,7 @@ public:
         Instance,
         Layer,
         Left,
+        Light,
         List,
         Material,
         Move,

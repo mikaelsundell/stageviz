@@ -27,6 +27,9 @@ def phases(root, name, performance=False, performance_baseline=None):
     scripts = root / 'CTest/python'
     path = scripts / (name + '.py')
     load = "import runpy; ns=runpy.run_path(%r, init_globals={'_VIEWPORT_AUTORUN':False,'_SUBSETS_AUTORUN':False,'_VIEWPORT_DISPOSABLE':True})" % str(path)
+    if name == 'testcolorchannels':
+        return [('suite', load + "; assert ns['run'](disposable=True, cleanup=False)"),
+                ('cleanup', 'import stageviz; assert stageviz.session().newStage()')]
     if name == 'testhttpresolver':
         return [('open', load + "; http_state=ns['open_stage'](disposable=True)"),
                 ('workflow', "assert ns['workflow'](http_state) is True")]
@@ -66,7 +69,8 @@ def phases(root, name, performance=False, performance_baseline=None):
                 ('visibility', 'test.exercise()'), ('cleanup', 'test.cleanup()')]
     if name == 'testnumericeditors':
         return [('setup', load + "; test=ns['NumericEditorTest'](disposable=True); test.setup()"),
-                ('property', 'test.exercise()'), ('gizmo-panel', 'test.exercise_gizmo_panel()'),
+                ('property', 'test.exercise()'), ('property-keypad', 'test.exercise_keypad()'),
+                ('gizmo-panel', 'test.exercise_gizmo_panel()'),
                 ('shortcuts', 'test.exercise_shortcuts()'), ('cleanup', 'test.cleanup()')]
     if name == 'testselectionoutline':
         return [('setup', load + "; test=ns['SelectionOutlineTest'](disposable=True); test.setup()"),
@@ -418,6 +422,17 @@ def run(args):
                         after['prims']=app.tool('stageviz_list_prims', {'path':'/World','maxDepth':3,'limit':30})
                         prims=json.loads(after['prims']['result']['content'][0]['text'])['prims']
                         assert len([p for p in prims if p['type']=='Sphere'])==4, prims
+                    if name == 'testcolorchannels' and label == 'suite':
+                        checkpoints = [line for block in result['result']['content']
+                                       for line in block.get('text', '').splitlines()
+                                       if line.startswith('COLOR_CHANNEL_CHECKPOINT ')]
+                        expected = json.loads(checkpoints[-1].split(' ', 1)[1])
+                        after['shader'] = app.tool('stageviz_get_prim_info', {'path': expected['shader']})
+                        shader = json.loads(after['shader']['result']['content'][0]['text'])
+                        assert shader['defined'] and any(attribute['name'] == expected['attribute']
+                            and attribute['type'] == 'color3f' and attribute['hasAuthoredValue']
+                            for attribute in shader['attributes']), shader
+                        assert json.loads(after['stageviz_get_selection']['result']['content'][0]['text']) == expected['selection']
                     if name == 'testmaterialviewportcomposition' and label != 'cleanup':
                         lines = [line for block in result['result']['content'] for line in block.get('text','').splitlines()
                                  if line.startswith('MATERIAL_VIEWPORT_CHECKPOINT ')]

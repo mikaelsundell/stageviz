@@ -14,6 +14,7 @@
 #include "spinbox.h"
 #include "tracelocks.h"
 #include "ui.h"
+#include "usdedit.h"
 #include <QAction>
 #include <QApplication>
 #include <QBrush>
@@ -59,6 +60,7 @@ namespace {
     constexpr int kActionPathRole = Qt::UserRole + 21;
     constexpr int kGroupNameRole = Qt::UserRole + 22;
     constexpr int kGroupPopulatedRole = Qt::UserRole + 23;
+    constexpr int kColorChannelRole = Qt::UserRole + 24;
     enum TreeAction { NoTreeAction = 0, AddNodeAction = 1, OpenNodeAction = 2 };
 }  // namespace
 
@@ -214,7 +216,10 @@ MaterialTreePrivate::init()
 
     d.tree->setRootIsDecorated(true);
     d.tree->setUniformRowHeights(false);
-    d.tree->setSelectionMode(QAbstractItemView::NoSelection);
+    d.tree->setSelectionMode(QAbstractItemView::SingleSelection);
+    d.tree->setSelectionBehavior(QAbstractItemView::SelectRows);
+    d.tree->setColumnSelectable(0, true, true);
+    d.tree->setColumnSelectable(1, true, true);
     d.tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     d.tree->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(d.tree.data(), &QWidget::customContextMenuRequested, d.tree.data(),
@@ -565,6 +570,7 @@ MaterialTreePrivate::addInputRow(QTreeWidgetItem* group, const MaterialInputInfo
         for (int channel = 0; channel < 3; ++channel) {
             auto* channelItem = new QTreeWidgetItem(item);
             channelItem->setText(0, QString::fromLatin1(suffixes[channel]));
+            channelItem->setData(0, kColorChannelRole, channel);
             channelItem->setData(0, Qt::UserRole, QString::fromStdString(info.inputPath.GetString()));
             channelItem->setToolTip(0, QString::fromStdString(info.inputPath.GetString()));
             applyNextRowBackground(channelItem);
@@ -864,6 +870,8 @@ MaterialTreePrivate::addInputRow(QTreeWidgetItem* group, const MaterialInputInfo
         for (int channel = 0; channel < 4; ++channel) {
             auto* channelItem = new QTreeWidgetItem(item);
             channelItem->setText(0, QString::fromLatin1(color ? colorSuffixes[channel] : vectorSuffixes[channel]));
+            if (color)
+                channelItem->setData(0, kColorChannelRole, channel);
             channelItem->setData(0, Qt::UserRole, QString::fromStdString(info.inputPath.GetString()));
             channelItem->setToolTip(0, QString::fromStdString(info.inputPath.GetString()));
             applyNextRowBackground(channelItem);
@@ -1520,24 +1528,67 @@ MaterialTreePrivate::showInputMenu(const QPoint& position)
     connect(disconnect, &QAction::triggered, d.tree.data(),
             [this, inputPath]() { Q_EMIT d.tree->disconnectInputsRequested({ inputPath }); });
 
-    QAction* clear = menu.addAction(info.declared && info.hasDefaultValue ? QStringLiteral("Default Value")
-                                                                          : QStringLiteral("Clear Value"));
-    // For NodeDef-declared inputs, Default Value means restore to the NodeDef default,
-    // even when the currently composed value originates in an imported/weaker
-    // layer. Clearing only the edit-layer opinion would simply reveal that same
-    // imported value again. For custom/non-NodeDef inputs, keep the original
-    // behavior of clearing the edit-layer value opinion.
-    const bool useDeclaredDefault = info.declared && info.hasDefaultValue;
-    clear->setEnabled(useDeclaredDefault || info.hasAuthoredValue);
-    clear->setToolTip(useDeclaredDefault ? QStringLiteral("Restore the shader NodeDef default")
-                                         : QStringLiteral("Clear the authored value and keep the input slot"));
-    connect(clear, &QAction::triggered, d.tree.data(), [this, inputPath, info, useDeclaredDefault]() {
-        if (useDeclaredDefault) {
-            setInputValues({ inputPath }, info.defaultValue);
-            return;
+    const QVariant channelData = item->data(0, kColorChannelRole);
+    if (channelData.isValid()) {
+        const int channel = channelData.toInt();
+        QList<SdfPath> paths;
+        if (d.materials.size() == 1) {
+            if (info.hasAuthoredValue)
+                paths.append(inputPath);
         }
-        Q_EMIT d.tree->clearInputsRequested({ inputPath });
-    });
+        else
+            for (const auto& material : d.materials)
+                for (const auto& input : material.inputs)
+                    if (input.parameter == info.parameter && input.hasAuthoredValue && !input.connected
+                        && !input.inputPath.IsEmpty())
+                        paths.append(input.inputPath);
+        QAction* reset = menu.addAction(QStringLiteral("Reset %1").arg(item->text(0)));
+        reset->setEnabled(!info.connected && !paths.isEmpty());
+        reset->setToolTip(QStringLiteral("Restore this channel's default and preserve the other channels"));
+        connect(reset, &QAction::triggered, d.tree.data(), [paths, channel]() {
+            std::map<SdfPath, VtValue> values;
+            {
+                READ_LOCKER(locker, session()->stageLock(), "stageLock");
+                const auto stage = session()->stageUnsafe();
+                if (!stage)
+                    return;
+                for (const auto& path : paths) {
+                    const auto attribute = stage->GetAttributeAtPath(path);
+                    VtValue value;
+                    if (!attribute || !attribute.Get(&value))
+                        continue;
+                    const auto defaults = edit::attributeDefaultValue(stage, attribute);
+                    auto modified = edit::withValueComponent(value, channel, edit::valueComponent(defaults, channel));
+                    if (!modified.IsEmpty())
+                        values[path] = std::move(modified);
+                }
+            }
+            if (!values.empty())
+                session()->commandStack()->execute(new Command(setAttributeValues(values)));
+        });
+    }
+    else {
+        const bool color = info.typeName.GetRole() == SdfValueRoleNames->Color;
+        QAction* clear = menu.addAction(!color && info.declared && info.hasDefaultValue
+                                            ? QStringLiteral("Default Value")
+                                            : QStringLiteral("Clear Value"));
+        // For NodeDef-declared inputs, Default Value means restore to the NodeDef default,
+        // even when the currently composed value originates in an imported/weaker
+        // layer. Clearing only the edit-layer opinion would simply reveal that same
+        // imported value again. For custom/non-NodeDef inputs, keep the original
+        // behavior of clearing the edit-layer value opinion.
+        const bool useDeclaredDefault = !color && info.declared && info.hasDefaultValue;
+        clear->setEnabled(useDeclaredDefault || info.hasAuthoredValue);
+        clear->setToolTip(useDeclaredDefault ? QStringLiteral("Restore the shader NodeDef default")
+                                             : QStringLiteral("Clear the authored value and keep the input slot"));
+        connect(clear, &QAction::triggered, d.tree.data(), [this, inputPath, info, useDeclaredDefault]() {
+            if (useDeclaredDefault) {
+                setInputValues({ inputPath }, info.defaultValue);
+                return;
+            }
+            Q_EMIT d.tree->clearInputsRequested({ inputPath });
+        });
+    }
     if (d.materials.size() == 1) {
         QMenu* add = menu.addMenu(QStringLiteral("Connect node"));
 

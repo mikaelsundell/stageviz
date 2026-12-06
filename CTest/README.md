@@ -531,6 +531,27 @@ The script does not autorun; its `run(disposable=True)` executes all phases.
 - `material_numeric_editor_api` checks shared spin-box keyboard ownership,
   double-click replacement, integer and vector multi-material commits, scrub
   release, and undo/redo without duplicate commits when editing finishes.
+- `property_numeric_entry_api` checks floating-point, integer and vector-component
+  persistent controls and direct property entry after one double-click, with regular Return,
+  keypad Enter and focus loss, including
+  exactly one undo step and redo.
+  Clicking label-column background selects a row in both property and material
+  trees. Direct numeric entry must preserve that explicit selection while
+  editing a control on another row.
+- `outliner_light_icon_api` checks the embedded Light icon for every built-in
+  light type, light filters, and mesh/volume light API schemas.
+  `testlights.py` also checks the Python icon aliases and real Outliner rows for
+  each Create Light action. Numeric embedded checks cover exposure and integer
+  keypad entry, focus loss, snapshots, and authored undo/redo.
+- `color_channel_menu_api` checks Reset R/G/B on component rows in both inspectors,
+  preserving other channels, single-step undo/redo, and whole-value clear only
+  on the parent color. `command_property_api` also checks per-target preservation,
+  connections, editor-side USD/shader/MaterialX defaults, double-precision RGBA,
+  integer vectors, numeric/string lists, and nested array/vector edits. All
+  edits submit complete values through the generic attribute-setting command.
+  The embedded `testcolorchannels.py` suite verifies the Python command,
+  per-target full-value mappings, RGB inspector labels and displayed values,
+  parent clear, and undo/redo. There is no RGB-specific command or binding.
 - `property_asset_editor_api` checks the asset Open helper, preserved text
   editing, USD allowed-token dropdowns, Qt file-chooser cancellation and selection,
   and asset path undo/redo. It does not automate the native OS file chooser.
