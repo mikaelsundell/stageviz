@@ -116,6 +116,79 @@ namespace {
             throw PythonError();
         return result;
     }
+
+    bool jsonTypesMatch(PyObject* source, PyObject* restored)
+    {
+        if (Py_TYPE(source) != Py_TYPE(restored))
+            return false;
+        if (PyDict_CheckExact(source)) {
+            PyObject* key = nullptr;
+            PyObject* value = nullptr;
+            Py_ssize_t position = 0;
+            while (PyDict_Next(source, &position, &key, &value)) {
+                if (!PyUnicode_CheckExact(key))
+                    return false;
+                PyObject* other = PyDict_GetItem(restored, key);
+                if (!other || !jsonTypesMatch(value, other))
+                    return false;
+            }
+        }
+        else if (PyList_CheckExact(source)) {
+            if (PyList_GET_SIZE(source) != PyList_GET_SIZE(restored))
+                return false;
+            for (Py_ssize_t i = 0; i < PyList_GET_SIZE(source); ++i)
+                if (!jsonTypesMatch(PyList_GET_ITEM(source, i), PyList_GET_ITEM(restored, i)))
+                    return false;
+        }
+        return true;
+    }
+
+    std::optional<QByteArray> encodeImportOptions(const std::any& settings)
+    {
+        Gil gil;
+        const auto options = settingsObject(settings);
+        Ref json(PyImport_ImportModule("json"));
+        Ref dumps(json.value ? PyObject_GetAttrString(json.value, "dumps") : nullptr);
+        Ref args(PyTuple_Pack(1, options->value));
+        Ref kwargs(Py_BuildValue("{s:O}", "allow_nan", Py_False));
+        Ref encoded(dumps.value && args.value && kwargs.value ? PyObject_Call(dumps.value, args.value, kwargs.value)
+                                                              : nullptr);
+        if (!encoded.value) {
+            if (PyErr_ExceptionMatches(PyExc_TypeError) || PyErr_ExceptionMatches(PyExc_ValueError)
+                || PyErr_ExceptionMatches(PyExc_RecursionError)) {
+                PyErr_Clear();
+                return std::nullopt;
+            }
+            throw PythonError();
+        }
+        Ref restored(PyObject_CallMethod(json.value, "loads", "O", encoded.value));
+        if (!restored.value)
+            throw PythonError();
+        // Tuples, non-string dictionary keys and opaque objects must retain
+        // their original types. Such values can be reused within the session.
+        const int equal = PyObject_RichCompareBool(options->value, restored.value, Py_EQ);
+        if (equal < 0) {
+            PyErr_Clear();
+            return std::nullopt;
+        }
+        if (!equal || !jsonTypesMatch(options->value, restored.value))
+            return std::nullopt;
+        const char* text = PyUnicode_AsUTF8(encoded.value);
+        if (!text)
+            throw PythonError();
+        return QByteArray(text);
+    }
+
+    std::any decodeImportOptions(const QByteArray& encoded)
+    {
+        Gil gil;
+        Ref json(PyImport_ImportModule("json"));
+        Ref text(PyUnicode_DecodeUTF8(encoded.constData(), encoded.size(), nullptr));
+        Ref options(json.value && text.value ? PyObject_CallMethod(json.value, "loads", "O", text.value) : nullptr);
+        if (!options.value)
+            throw PythonError();
+        return std::make_shared<Ref>(options.release());
+    }
     fileformats::Format::Load loaderAdapter(const std::shared_ptr<Ref>& callback)
     {
         return [callback](const QString& source, const std::any& settings) {
@@ -187,6 +260,8 @@ namespace {
         fileformats::Format format;
         format.name = QString::fromUtf8(name);
         format.provider = &providerTag;
+        format.encodeOptions = encodeImportOptions;
+        format.decodeOptions = decodeImportOptions;
         for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(sequence.value); ++i) {
             Ref text(PyObject_Str(PySequence_Fast_GET_ITEM(sequence.value, i)));
             if (!text.value)
@@ -288,6 +363,36 @@ namespace {
             return translateError();
         }
     }
+
+    PyObject* importOptions(PyObject*, PyObject* args, PyObject* kwargs)
+    {
+        const char* name = nullptr;
+        static const char* keywords[] = { "name", nullptr };
+        if (!PyArg_ParseTupleAndKeywords(args, kwargs, "s", const_cast<char**>(keywords), &name))
+            return nullptr;
+        try {
+            auto options = settingsObject(fileformats::importOptions(QString::fromUtf8(name)));
+            Py_INCREF(options->value);
+            return options->value;
+        } catch (...) {
+            return translateError();
+        }
+    }
+
+    PyObject* setImportOptions(PyObject*, PyObject* args, PyObject* kwargs)
+    {
+        const char* name = nullptr;
+        PyObject* options = nullptr;
+        static const char* keywords[] = { "name", "options", nullptr };
+        if (!PyArg_ParseTupleAndKeywords(args, kwargs, "sO", const_cast<char**>(keywords), &name, &options))
+            return nullptr;
+        try {
+            fileformats::setImportOptions(QString::fromUtf8(name), retain(options));
+            Py_RETURN_NONE;
+        } catch (...) {
+            return translateError();
+        }
+    }
     PyObject* write(PyObject*, PyObject* args, PyObject* kwargs)
     {
         PyObject* source = nullptr;
@@ -318,18 +423,22 @@ namespace {
             return translateError();
         }
     }
-    PyMethodDef methods[] = { { "registerFileFormat", reinterpret_cast<PyCFunction>(registerFormat),
-                                METH_VARARGS | METH_KEYWORDS,
-                                "Register Python callbacks with the core file-format registry" },
-                              { "unregisterFileFormat", reinterpret_cast<PyCFunction>(unregisterFormat),
-                                METH_VARARGS | METH_KEYWORDS, "Remove a core registration" },
-                              { "fileFormats", formats, METH_NOARGS, "Return core registration metadata" },
-                              { "readFile", reinterpret_cast<PyCFunction>(read), METH_VARARGS | METH_KEYWORDS,
-                                "Load an external file as an in-memory USD stage" },
-                              { "writeFile", reinterpret_cast<PyCFunction>(write), METH_VARARGS | METH_KEYWORDS,
-                                "Export a USD stage through the core registry" },
-                              { "_filters", filters, METH_VARARGS, "Return core dialog filters for diagnostics" },
-                              { nullptr, nullptr, 0, nullptr } };
+    PyMethodDef methods[]
+        = { { "registerFileFormat", reinterpret_cast<PyCFunction>(registerFormat), METH_VARARGS | METH_KEYWORDS,
+              "Register Python callbacks with the core file-format registry" },
+            { "unregisterFileFormat", reinterpret_cast<PyCFunction>(unregisterFormat), METH_VARARGS | METH_KEYWORDS,
+              "Remove a core registration" },
+            { "fileFormats", formats, METH_NOARGS, "Return core registration metadata" },
+            { "readFile", reinterpret_cast<PyCFunction>(read), METH_VARARGS | METH_KEYWORDS,
+              "Load an external file as an in-memory USD stage" },
+            { "importOptions", reinterpret_cast<PyCFunction>(importOptions), METH_VARARGS | METH_KEYWORDS,
+              "Return remembered import settings for a registered format" },
+            { "setImportOptions", reinterpret_cast<PyCFunction>(setImportOptions), METH_VARARGS | METH_KEYWORDS,
+              "Set remembered import settings; JSON-compatible values persist across restarts" },
+            { "writeFile", reinterpret_cast<PyCFunction>(write), METH_VARARGS | METH_KEYWORDS,
+              "Export a USD stage through the core registry" },
+            { "_filters", filters, METH_VARARGS, "Return core dialog filters for diagnostics" },
+            { nullptr, nullptr, 0, nullptr } };
     PyModuleDef nativeModule = { PyModuleDef_HEAD_INIT, "stageviz.plugins", nullptr, -1, methods };
 }  // namespace
 void

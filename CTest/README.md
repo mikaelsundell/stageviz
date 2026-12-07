@@ -1230,6 +1230,8 @@ before the initial external file, error recovery and `--no-startup`.
 trip, concave triangulation, negative indices, group-name collisions, reflected
 world transforms, expanded instances, invalid input and failed export preservation,
 merge undo/redo, and accepted/canceled settings in the Qt Designer options dialog.
+Silent OBJ imports reuse saved triangulation settings; explicit Python overrides
+restore polygon preservation and prefill the next import dialog.
 
 `file_format_registry_api` registers C++ callbacks without initializing Python,
 checks extension/filter validation, provider-owned settings and cancellation,
@@ -1293,6 +1295,39 @@ Qt snapshots and viewer screenshots in a disposable process.
 
 `property_matrix_summary_api` checks eight-decimal row summaries, signed zero,
 fixed notation and preservation of authored precision.
+
+`viewer_multi_file_drop_api` drops ten synthetic USD assets through all four
+merge modes, verifies input order with repeated filenames, undoes and redoes
+the entire batch in one step, checks all four multi-selection dialogs,
+cancellation and unsupported mixed drops, and verifies single-file option
+dialogs versus silent batches. Silent batches reuse the last successful
+per-format options; cancelled or failed single-file conversions leave them unchanged.
+`testmultifileimports.py` exercises all four multi-selection merge dialogs,
+ten-file drops, captured composition targets and single-step batch undo/redo.
+It also checks remembered plugin options, continued import after a conversion
+failure, native-only arc actions, Qt snapshots and screenshots in a
+disposable process. Native operating-system file panels are not automated;
+the dialog checks use Qt's non-native QFileDialog.
+
+`command_composition_batch_api` checks ordered composition batches with a failed
+source between successful files, exact undo including payload load rules and
+selection, redo after native merge sources are deleted, detached converted
+sources, cancellation, variant targets, locked layers and refusal to restore
+into another edit target. The Python import
+suite also covers list/tuple and mixed stage/file inputs, optional reference
+and payload targets, asynchronous completion and invalid arguments. No new
+module constants are required by the existing composition functions.
+
+`composition_batch_python_api` runs the import suite's API and adapter phases through the
+native embedded interpreter in an offscreen viewer, independently of deployed
+app startup and MCP. It checks bindings and USD/history state; live screenshots
+and external observations remain part of the disposable MCP suite.
+
+`import_options_persistence_api` starts two native app processes sharing one
+temporary settings store. It verifies successful interactive options survive
+a real restart and are used silently in the second process. The embedded
+checks cover custom-UI getters/setters, independent JSON copies, opaque options,
+registration replacement and explicit Python interactive/silent controls.
 
 `viewport_transform_isolated_parent_api` checks Move/Rotate/Scale handles on
 ancestors of isolated descendants and excludes unrelated or USD-invisible prims.

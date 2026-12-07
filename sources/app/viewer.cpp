@@ -63,6 +63,7 @@
 #include <QPointer>
 #include <QPropertyAnimation>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QSettings>
 #include <QSizePolicy>
@@ -90,12 +91,10 @@ public:
     void initRecentFiles();
     void initSettings();
     bool loadFile(const QString& fileName);
-    bool mergeFile(const QString& fileName);
     bool exportFile(const QString& filename, const QList<SdfPath>* paths = nullptr);
-    bool mergeFlattenedFile(const QString& fileName);
-    bool mergeReferenceFile(const QString& fileName, const SdfPath& targetPath);
-    bool mergePayloadFile(const QString& fileName, const SdfPath& targetPath);
-    QString selectImportFile(const QString& title, bool usdOnly = false);
+    enum class ImportMode { Stage, Flattened, Reference, Payload };
+    void importFiles(const QStringList& filenames, ImportMode mode, const SdfPath& targetPath = SdfPath());
+    QStringList selectImportFiles(const QString& title, bool usdOnly = false);
     QString selectExportFile(const QString& title, const QString& path);
     SdfPath compositionTarget() const;
     OutlinerView* outlinerView();
@@ -229,6 +228,7 @@ public:
     void updateStageChanged(bool stageChanged);
     void updateRecentFiles(const QString& filename);
     void refreshModifiedFromLayers();
+    QStringList importLocations(const QMimeData* mimeData) const;
     QStringList saveTargets(const QString& rootFilename = QString(), bool includeRoot = true,
                             bool includeAnonymous = false) const;
     QList<ChangesDialog::Entry> changesEntries() const;
@@ -270,6 +270,7 @@ public:
         QPointer<ConsoleDialog> consoleDialog;
         QPointer<MaterialDialog> materialDialog;
         QPointer<LayerDialog> layerDialog;
+        bool importing = false;
     };
     Data d;
 };
@@ -1024,109 +1025,95 @@ ViewerPrivate::exportFile(const QString& filename, const QList<SdfPath>* paths)
     }
 }
 
-bool
-ViewerPrivate::mergeFile(const QString& fileName)
+QStringList
+ViewerPrivate::importLocations(const QMimeData* mimeData) const
 {
-    const QFileInfo fileInfo(fileName);
-    if (!fileformats::supports(fileName)) {
-        session()->notifyStatus(Session::Notify::Status::Error,
-                                QString("Unsupported file format: %1").arg(fileInfo.suffix()));
-        return false;
+    if (!mimeData || !mimeData->hasUrls())
+        return {};
+    QStringList filenames;
+    for (const QUrl& url : mimeData->urls()) {
+        const QString filename = url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded);
+        if (filename.isEmpty() || !fileformats::supports(filename))
+            return {};
+        filenames.append(filename);
     }
-
-    if (fileformats::isNative(fileName)) {
-        session()->commandStack()->execute(new Command(mergeStage(fileName)));
-        if (!fileformats::isRemoteIdentifier(fileName))
-            settings()->setValue("openDir", fileInfo.absolutePath());
-        return true;
-    }
-    UsdStageRefPtr usdStage;
-    try {
-        usdStage = fileformats::read(fileName, true, "merge");
-    } catch (const std::exception& error) {
-        qWarning().noquote() << "[File formats]" << error.what();
-        session()->notifyStatus(Session::Notify::Status::Error, "File import failed", QString::fromUtf8(error.what()));
-        return false;
-    }
-    if (!usdStage)
-        return false;
-    session()->commandStack()->execute(new Command(mergeStage(usdStage)));
-    if (!fileformats::isRemoteIdentifier(fileName))
-        settings()->setValue("openDir", fileInfo.absolutePath());
-    return true;
+    return filenames;
 }
 
-bool
-ViewerPrivate::mergeFlattenedFile(const QString& fileName)
-{
-    const QFileInfo fileInfo(fileName);
-    if (!fileformats::supports(fileName)) {
-        session()->notifyStatus(Session::Notify::Status::Error,
-                                QString("Unsupported file format: %1").arg(fileInfo.suffix()));
-        return false;
-    }
-
-    if (fileformats::isNative(fileName)) {
-        session()->commandStack()->execute(new Command(mergeFlattenedStage(fileName)));
-        if (!fileformats::isRemoteIdentifier(fileName))
-            settings()->setValue("openDir", fileInfo.absolutePath());
-        return true;
-    }
-    UsdStageRefPtr usdStage;
-    try {
-        usdStage = fileformats::read(fileName, true, "merge");
-    } catch (const std::exception& error) {
-        qWarning().noquote() << "[File formats]" << error.what();
-        session()->notifyStatus(Session::Notify::Status::Error, "File import failed", QString::fromUtf8(error.what()));
-        return false;
-    }
-    if (!usdStage)
-        return false;
-    session()->commandStack()->execute(new Command(mergeFlattenedStage(usdStage)));
-    if (!fileformats::isRemoteIdentifier(fileName))
-        settings()->setValue("openDir", fileInfo.absolutePath());
-    return true;
-}
-
-bool
-ViewerPrivate::mergeReferenceFile(const QString& fileName, const SdfPath& targetPath)
-{
-    const QFileInfo fileInfo(fileName);
-    if (!fileformats::isNative(fileName) || !fileformats::supports(fileName)) {
-        session()->notifyStatus(Session::Notify::Status::Error,
-                                QString("Unsupported file format: %1").arg(fileInfo.suffix()));
-        return false;
-    }
-
-    session()->commandStack()->execute(new Command(addReference(fileName, targetPath)));
-    if (!fileformats::isRemoteIdentifier(fileName))
-        settings()->setValue("openDir", fileInfo.absolutePath());
-    return true;
-}
-
-bool
-ViewerPrivate::mergePayloadFile(const QString& fileName, const SdfPath& targetPath)
-{
-    const QFileInfo fileInfo(fileName);
-    if (!fileformats::isNative(fileName) || !fileformats::supports(fileName)) {
-        session()->notifyStatus(Session::Notify::Status::Error,
-                                QString("Unsupported file format: %1").arg(fileInfo.suffix()));
-        return false;
-    }
-
-    session()->commandStack()->execute(new Command(addPayload(fileName, targetPath)));
-    if (!fileformats::isRemoteIdentifier(fileName))
-        settings()->setValue("openDir", fileInfo.absolutePath());
-    return true;
-}
-
-QString
-ViewerPrivate::selectImportFile(const QString& title, bool usdOnly)
+QStringList
+ViewerPrivate::selectImportFiles(const QString& title, bool usdOnly)
 {
     const QString openDir = settings()->value("openDir", QDir::homePath()).toString();
 
     const QString filter = fileformats::filters(false, usdOnly);
-    return QFileDialog::getOpenFileName(d.viewer.data(), title, openDir, filter);
+    return QFileDialog::getOpenFileNames(d.viewer.data(), title, openDir, filter);
+}
+
+void
+ViewerPrivate::importFiles(const QStringList& filenames, ImportMode mode, const SdfPath& targetPath)
+{
+    if (filenames.isEmpty())
+        return;
+    if (d.importing || session()->primsUpdate() != Session::PrimsUpdate::Immediate) {
+        session()->notifyStatus(Session::Notify::Status::Warning, "An operation is already running");
+        return;
+    }
+    QScopedValueRollback<bool> importing(d.importing, true);
+    UsdStageRefPtr stage;
+    UsdEditTarget editTarget;
+    {
+        READ_LOCKER(locker, session()->stageLock(), "stageLock");
+        stage = session()->stageUnsafe();
+        if (!stage)
+            return;
+        editTarget = stage->GetEditTarget();
+    }
+    const bool arcs = mode == ImportMode::Reference || mode == ImportMode::Payload;
+    QList<CompositionSource> sources;
+    QStringList assets;
+    QString directory;
+    for (const auto& filename : filenames) {
+        if (!fileformats::supports(filename) || (arcs && !fileformats::isNative(filename))) {
+            session()->notifyStatus(Session::Notify::Status::Error,
+                                    QString("Unsupported file format: %1").arg(filename));
+            continue;
+        }
+        if (arcs)
+            assets.append(filename);
+        else {
+            UsdStageRefPtr converted;
+            if (!fileformats::isNative(filename)) {
+                try {
+                    converted = fileformats::read(filename, filenames.size() == 1, "merge");
+                } catch (const std::exception& error) {
+                    session()->notifyStatus(Session::Notify::Status::Error, "File import failed",
+                                            QString::fromUtf8(error.what()));
+                    continue;
+                }
+                if (!converted)
+                    continue;
+            }
+            sources.append({ filename, converted });
+        }
+        if (!fileformats::isRemoteIdentifier(filename))
+            directory = QFileInfo(filename).absolutePath();
+    }
+    if ((arcs && assets.isEmpty()) || (!arcs && sources.isEmpty()))
+        return;
+    {
+        READ_LOCKER(locker, session()->stageLock(), "stageLock");
+        if (session()->stageUnsafe() != stage || stage->GetEditTarget() != editTarget)
+            return;
+    }
+    // Dialogs and conversion options belong to the viewer. The command owns
+    // ordered authoring, progress, cancellation and the complete undo result.
+    Command command = mode == ImportMode::Stage       ? mergeStage(sources)
+                      : mode == ImportMode::Flattened ? mergeFlattenedStage(sources)
+                      : mode == ImportMode::Reference ? addReference(assets, targetPath)
+                                                      : addPayload(assets, targetPath);
+    session()->commandStack()->execute(new Command(std::move(command)));
+    if (!directory.isEmpty())
+        settings()->setValue("openDir", directory);
 }
 
 QString
@@ -1468,17 +1455,15 @@ ViewerPrivate::openLayers()
 void
 ViewerPrivate::merge()
 {
-    const QString filename = selectImportFile("Merge into Stage");
-    if (!filename.isEmpty())
-        mergeFile(filename);
+    const QStringList filenames = selectImportFiles("Merge into Stage");
+    importFiles(filenames, ImportMode::Stage);
 }
 
 void
 ViewerPrivate::mergeFlattened()
 {
-    const QString filename = selectImportFile("Merge Flattened");
-    if (!filename.isEmpty())
-        mergeFlattenedFile(filename);
+    const QStringList filenames = selectImportFiles("Merge Flattened");
+    importFiles(filenames, ImportMode::Flattened);
 }
 
 void
@@ -1490,9 +1475,8 @@ ViewerPrivate::mergeReference()
         return;
     }
 
-    const QString filename = selectImportFile("Merge Reference", true);
-    if (!filename.isEmpty())
-        mergeReferenceFile(filename, targetPath);
+    const QStringList filenames = selectImportFiles("Merge Reference", true);
+    importFiles(filenames, ImportMode::Reference, targetPath);
 }
 
 void
@@ -1504,9 +1488,8 @@ ViewerPrivate::mergePayload()
         return;
     }
 
-    const QString filename = selectImportFile("Merge Payload", true);
-    if (!filename.isEmpty())
-        mergePayloadFile(filename, targetPath);
+    const QStringList filenames = selectImportFiles("Merge Payload", true);
+    importFiles(filenames, ImportMode::Payload, targetPath);
 }
 
 void
@@ -2012,8 +1995,9 @@ ViewerPrivate::populateSelectionTypes(QMenu* menu, bool invert)
         QAction* action = menu->addAction(label);
         action->setData(true);
         action->setObjectName(prefix + name);
-        connect(action, &QAction::triggered, this,
-                [this, invert, type]() { selectInDomain({ SelectionDomain::Kind::PrimType, type }, invert); });
+        connect(action, &QAction::triggered, this, [this, invert, type]() {
+            selectInDomain({ SelectionDomain::Kind::PrimType, type }, invert);
+        });
     };
     for (const QString& type : types)
         addType(type, QStringLiteral("Type_") + type, TfToken(type.toStdString()));
@@ -3876,63 +3860,46 @@ Viewer::closeEvent(QCloseEvent* event)
 void
 Viewer::dragEnterEvent(QDragEnterEvent* event)
 {
-    if (event->mimeData()->hasUrls()) {
-        const QList<QUrl> urls = event->mimeData()->urls();
-        if (urls.size() == 1) {
-            QString filename = (urls.first().isLocalFile() ? urls.first().toLocalFile()
-                                                           : urls.first().toString(QUrl::FullyEncoded));
-            if (fileformats::supports(filename)) {
-                event->acceptProposedAction();
-                return;
-            }
-        }
-    }
-    event->ignore();
+    if (!p->importLocations(event->mimeData()).isEmpty())
+        event->acceptProposedAction();
+    else
+        event->ignore();
 }
 
 void
 Viewer::dropEvent(QDropEvent* event)
 {
-    if (!event || !event->mimeData()->hasUrls()) {
-        event->ignore();
+    if (!event)
         return;
-    }
-
-    const QList<QUrl> urls = event->mimeData()->urls();
-
-    if (urls.size() != 1) {
-        event->ignore();
-        return;
-    }
-
-    const QString filename = (urls.first().isLocalFile() ? urls.first().toLocalFile()
-                                                         : urls.first().toString(QUrl::FullyEncoded));
-
-    if (filename.isEmpty()) {
-        event->ignore();
-        return;
-    }
-
-    if (!fileformats::supports(filename)) {
+    const QStringList filenames = p->importLocations(event->mimeData());
+    if (filenames.isEmpty()) {
         event->ignore();
         return;
     }
 
     QMenu menu(this);
+    menu.setObjectName("fileDropMenu");
 
     QAction* openAction = menu.addAction("Open");
+    openAction->setObjectName("dropOpen");
+    openAction->setEnabled(filenames.size() == 1);
 
     menu.addSeparator();
 
     QAction* mergeAction = menu.addAction("Merge into Stage");
     QAction* mergeFlattenedAction = menu.addAction("Merge Flattened");
+    mergeAction->setObjectName("dropMergeStage");
+    mergeFlattenedAction->setObjectName("dropMergeFlattened");
 
     menu.addSeparator();
 
     QAction* mergeReferenceAction = menu.addAction("Merge Reference");
     QAction* mergePayloadAction = menu.addAction("Merge Payload");
-    mergeReferenceAction->setEnabled(fileformats::isNative(filename));
-    mergePayloadAction->setEnabled(fileformats::isNative(filename));
+    mergeReferenceAction->setObjectName("dropMergeReference");
+    mergePayloadAction->setObjectName("dropMergePayload");
+    const bool nativeOnly = std::all_of(filenames.cbegin(), filenames.cend(), fileformats::isNative);
+    mergeReferenceAction->setEnabled(nativeOnly);
+    mergePayloadAction->setEnabled(nativeOnly);
 
     QAction* selected = menu.exec(mapToGlobal(event->position().toPoint()));
 
@@ -3941,54 +3908,22 @@ Viewer::dropEvent(QDropEvent* event)
         return;
     }
 
-    auto compositionTarget = [&]() -> SdfPath {
-        const SdfPath selectedPath = p->compositionTarget();
-
-        if (!selectedPath.IsEmpty())
-            return selectedPath;
-
-        WRITE_LOCKER(locker, session()->stageLock(), "stageLock");
-
-        const UsdStageRefPtr stage = session()->stageUnsafe();
-        if (!stage)
-            return {};
-
-        return stage::buildUniqueXform(stage, QFileInfo(filename).completeBaseName());
-    };
-
     if (selected == openAction) {
         if (!p->saveChanges()) {
             event->ignore();
             return;
         }
 
-        p->loadFile(filename);
+        p->loadFile(filenames.first());
     }
-    else if (selected == mergeAction) {
-        p->mergeFile(filename);
-    }
-    else if (selected == mergeFlattenedAction) {
-        p->mergeFlattenedFile(filename);
-    }
-    else if (selected == mergeReferenceAction) {
-        const SdfPath targetPath = compositionTarget();
-
-        if (targetPath.IsEmpty()) {
-            event->ignore();
-            return;
-        }
-
-        p->mergeReferenceFile(filename, targetPath);
-    }
-    else if (selected == mergePayloadAction) {
-        const SdfPath targetPath = compositionTarget();
-
-        if (targetPath.IsEmpty()) {
-            event->ignore();
-            return;
-        }
-
-        p->mergePayloadFile(filename, targetPath);
+    else {
+        // Commands may change selection; retain the user's original target
+        // for every composition arc in this drop.
+        const auto mode = selected == mergeAction            ? ViewerPrivate::ImportMode::Stage
+                          : selected == mergeFlattenedAction ? ViewerPrivate::ImportMode::Flattened
+                          : selected == mergeReferenceAction ? ViewerPrivate::ImportMode::Reference
+                                                             : ViewerPrivate::ImportMode::Payload;
+        p->importFiles(filenames, mode, p->compositionTarget());
     }
 
     event->acceptProposedAction();

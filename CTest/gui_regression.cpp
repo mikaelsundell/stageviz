@@ -37,6 +37,7 @@
 #include "propertyitem.h"
 #include "propertytree.h"
 #include "propertyview.h"
+#include "pythoninterpreter.h"
 #include "qtutils.h"
 #include "renderengine.h"
 #include "renderresources.h"
@@ -67,6 +68,8 @@
 #include <QCursor>
 #include <QDialog>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -88,6 +91,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
@@ -97,6 +101,8 @@
 #include <QOpenGLContext>
 #include <QOpenGLFramebufferObject>
 #include <QPainter>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSet>
@@ -137,6 +143,7 @@
 #include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/cube.h>
 #include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/sphere.h>
 #include <pxr/usd/usdGeom/subset.h>
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdLux/domeLight.h>
@@ -1359,6 +1366,306 @@ propertyNumericEntryApi()
             require(attr.Get(&value) && value == fixture.after, "redo restores typed numeric property");
         }
     }
+}
+
+void
+importOptionsPersistenceApi()
+{
+    const auto phase = qEnvironmentVariable("STAGEVIZ_TEST_IMPORT_OPTIONS_PHASE");
+    if (phase.isEmpty()) {
+        QTemporaryDir settings;
+        require(settings.isValid(), "persistent import options settings directory");
+        for (const auto& step : { QString("store"), QString("restore") }) {
+            QProcess child;
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("STAGEVIZ_TEST_SETTINGS_DIR", settings.path());
+            environment.insert("STAGEVIZ_TEST_IMPORT_OPTIONS_PHASE", step);
+            child.setProcessEnvironment(environment);
+            child.start(QCoreApplication::applicationFilePath(), { "import_options_persistence_api" });
+            require(child.waitForStarted(10000) && child.waitForFinished(30000), "import preferences child finishes");
+            const auto output = child.readAllStandardOutput() + child.readAllStandardError();
+            if (child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0)
+                std::cerr << output.toStdString() << '\n';
+            require(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0,
+                    "import options survive a real process restart");
+        }
+        return;
+    }
+    // Application normally appends the PID to isolate concurrent tests. These
+    // two children deliberately share only their disposable preference store.
+    const auto root = qEnvironmentVariable("STAGEVIZ_TEST_SETTINGS_DIR");
+    require(!root.isEmpty(), "persistence child requires an isolated settings root");
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QDir(root).filePath("shared"));
+    stageviz::Viewer viewer;
+    const auto output = stageviz::app()->pythonInterpreter()->executeScriptWithOutput(
+        "import os,runpy\n"
+        "_options_ns=runpy.run_path(os.path.join(os.environ['STAGEVIZ_TEST_PYTHON_DIR'],'testmultifileimports.py'))\n"
+        "_options_test=_options_ns['MultiFileImportTest'](disposable=True)\n"
+        "_options_test.snapshot=lambda label: None\n"
+        "_options_test.setup()\n"
+        "try:\n"
+        "    _options_test.persistence(os.environ['STAGEVIZ_TEST_IMPORT_OPTIONS_PHASE'])\n"
+        "finally:\n"
+        "    _options_test.cleanup()\n"
+        "print('IMPORT_OPTIONS_PERSISTENCE_OK')\n");
+    if (!output.contains("IMPORT_OPTIONS_PERSISTENCE_OK"))
+        std::cerr << output.toStdString() << '\n';
+    require(output.contains("IMPORT_OPTIONS_PERSISTENCE_OK"), "persisted import options pass Python assertions");
+}
+
+void
+compositionBatchPythonApi()
+{
+    stageviz::Viewer viewer;
+    auto* app = static_cast<stageviz::Application*>(QCoreApplication::instance());
+    const auto output = app->pythonInterpreter()->executeScriptWithOutput(
+        "import os,runpy\n"
+        "_batch_ns=runpy.run_path(os.path.join(os.environ['STAGEVIZ_TEST_PYTHON_DIR'],'testmultifileimports.py'))\n"
+        "_batch_test=_batch_ns['MultiFileImportTest'](disposable=True)\n"
+        // This offscreen case verifies bindings and USD/history state; live
+        // screenshots remain part of the external MCP suite.
+        "_batch_test.snapshot=lambda label: None\n"
+        "_batch_test.setup()\n"
+        "try:\n"
+        "    _batch_test.plugins()\n"
+        "    _batch_test.api()\n"
+        "finally:\n"
+        "    _batch_test.cleanup()\n"
+        "print('COMPOSITION_BATCH_API_OK')\n");
+    if (!output.contains("COMPOSITION_BATCH_API_OK"))
+        std::cerr << output.toStdString() << '\n';
+    require(output.contains("COMPOSITION_BATCH_API_OK"), "composition list bindings pass embedded Python assertions");
+}
+
+void
+viewerMultiFileDropApi()
+{
+    class DropViewer : public stageviz::Viewer {
+    public:
+        using Viewer::dragEnterEvent;
+        using Viewer::dropEvent;
+    };
+    auto* current = stageviz::session();
+    QTemporaryDir directory;
+    require(directory.isValid(), "multi-file fixture directory");
+    QList<QUrl> urls;
+    for (int i = 0; i < 10; ++i) {
+        const QString folder = directory.filePath(QString::number(i));
+        require(QDir().mkpath(folder), "fixture asset directory");
+        const QString file = QDir(folder).filePath("asset.usda");
+        auto stage = UsdStage::CreateNew(file.toStdString());
+        auto root = UsdGeomXform::Define(stage, SdfPath("/Model"));
+        UsdGeomSphere::Define(stage, SdfPath("/Model/Shape" + std::to_string(i)));
+        stage->SetDefaultPrim(root.GetPrim());
+        require(stage->GetRootLayer()->Save(), "save dropped asset");
+        urls.append(QUrl::fromLocalFile(file));
+    }
+    require(current->newStage(), "new drop fixture stage");
+    DropViewer viewer;
+    const auto roots = [&]() {
+        std::vector<UsdPrim> result;
+        for (const auto& prim : current->stage()->GetPseudoRoot().GetChildren())
+            result.push_back(prim);
+        return result;
+    };
+    const auto wait = [&]() {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (elapsed.elapsed() < 15000) {
+            QCoreApplication::processEvents();
+            if (current->primsUpdate() == stageviz::Session::PrimsUpdate::Immediate)
+                return;
+            QThread::msleep(1);
+        }
+        require(false, "file batch finishes within timeout");
+    };
+    const auto drop = [&](const QList<QUrl>& locations, const QString& actionName) {
+        QEventLoop settled;
+        QTimer::singleShot(100, &settled, &QEventLoop::quit);
+        settled.exec();
+        QMimeData mime;
+        mime.setUrls(locations);
+        QDragEnterEvent enter(QPoint(10, 10), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        viewer.dragEnterEvent(&enter);
+        require(enter.isAccepted(), "supported multiple URLs accepted on drag enter");
+        bool inspected = false;
+        QTimer::singleShot(30, &viewer, [&]() {
+            auto* menu = viewer.findChild<QMenu*>("fileDropMenu");
+            require(menu && menu->isVisible(), "file drop action menu appears");
+            auto* open = menu->findChild<QAction*>("dropOpen");
+            require(open && open->isEnabled() == (locations.size() == 1), "Open is available only for one file");
+            const bool nativeOnly = std::all_of(locations.cbegin(), locations.cend(), [](const QUrl& url) {
+                return stageviz::fileformats::isNative(url.toLocalFile());
+            });
+            require(menu->findChild<QAction*>("dropMergeReference")->isEnabled() == nativeOnly
+                        && menu->findChild<QAction*>("dropMergePayload")->isEnabled() == nativeOnly,
+                    "persistent arc drop actions require native USD files");
+            inspected = true;
+            if (actionName.isEmpty()) {
+                menu->close();
+                return;
+            }
+            auto* action = menu->findChild<QAction*>(actionName);
+            require(action && action->isEnabled(), "chosen drop merge action is enabled");
+            menu->setActiveAction(action);
+            const QPoint position = menu->actionGeometry(action).center();
+            const QPoint global = menu->mapToGlobal(position);
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(position), QPointF(global), Qt::LeftButton,
+                              Qt::LeftButton, Qt::NoModifier);
+            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(position), QPointF(global), Qt::LeftButton,
+                                Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(menu, &press);
+            QApplication::sendEvent(menu, &release);
+        });
+        QDropEvent event(QPointF(10, 10), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        viewer.dropEvent(&event);
+        require(inspected && event.isAccepted() == !actionName.isEmpty(), "drop acceptance follows menu choice");
+        wait();
+    };
+    for (const QString& action : { QString("dropMergeStage"), QString("dropMergeFlattened"),
+                                   QString("dropMergeReference"), QString("dropMergePayload") }) {
+        require(current->newStage(), "reset drop destination");
+        current->selectionList()->updatePaths({});
+        current->commandStack()->clear();
+        drop(urls, action);
+        require(roots().size() == 11, "all ten assets create distinct roots beside World");
+        for (int i = 0; i < 10; ++i) {
+            const auto root = roots()[i + 1];
+            require(bool(root.GetChild(TfToken("Shape" + std::to_string(i)))), "batch preserves input and undo order");
+        }
+        require(current->commandStack()->canUndo(), "one undo command exists for the batch");
+        current->commandStack()->undo();
+        wait();
+        require(roots().size() == 1 && roots().front().GetPath() == SdfPath("/World")
+                    && !current->commandStack()->canUndo(),
+                "one undo removes all imported roots and generated containers");
+        current->commandStack()->redo();
+        wait();
+        require(roots().size() == 11, "redo restores every imported file");
+    }
+    require(current->newStage(), "new cancelled drop stage");
+    current->commandStack()->clear();
+    drop(urls, QString());
+    require(!current->commandStack()->canUndo() && roots().size() == 1,
+            "cancelling a batch menu leaves the stage and history untouched");
+    QMimeData unsupported;
+    auto mixed = urls;
+    mixed.append(QUrl::fromLocalFile(directory.filePath("unsupported.unknown")));
+    unsupported.setUrls(mixed);
+    QDragEnterEvent enter(QPoint(10, 10), Qt::CopyAction, &unsupported, Qt::LeftButton, Qt::NoModifier);
+    viewer.dragEnterEvent(&enter);
+    require(!enter.isAccepted(), "mixed unsupported batches are rejected as a whole");
+
+    const bool nativeDialogsDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+    for (const QString& name : { QString("fileMergeStage"), QString("fileMergeFlattened"),
+                                 QString("fileMergeReference"), QString("fileMergePayload") }) {
+        require(current->newStage(), "reset multiple-file dialog destination");
+        current->selectionList()->updatePaths({ SdfPath("/World") });
+        current->commandStack()->clear();
+        bool inspected = false;
+        QTimer::singleShot(0, &viewer, [&]() {
+            auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            require(dialog && dialog->fileMode() == QFileDialog::ExistingFiles,
+                    "all merge dialogs enable multiple existing files");
+            QStringList quoted;
+            for (const auto& url : urls)
+                quoted.append(QString("\"%1\"").arg(url.toLocalFile()));
+            auto* editor = dialog->findChild<QLineEdit*>("fileNameEdit");
+            require(editor, "non-native file dialog has a filename editor");
+            editor->setText(quoted.join(' '));
+            inspected = true;
+            QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+        });
+        auto* action = viewer.findChild<QAction*>(name);
+        require(action && action->isEnabled(), "merge menu action is available");
+        action->trigger();
+        require(inspected, "multiple-file dialog was inspected");
+        wait();
+        if (name == "fileMergeStage" || name == "fileMergeFlattened")
+            require(roots().size() == 11, "multi-selection dialog merges every selected file");
+        else {
+            const auto target = current->stage()->GetPrimAtPath(SdfPath("/World"));
+            for (int i = 0; i < 10; ++i)
+                require(bool(target.GetChild(TfToken("Shape" + std::to_string(i)))),
+                        "all references or payloads compose on the original selected target");
+        }
+        require(current->commandStack()->canUndo(), "dialog imports form one undo command");
+        current->commandStack()->undo();
+        wait();
+        require(roots().size() == 1 && !current->commandStack()->canUndo(), "dialog batch undo restores the stage");
+    }
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDialogsDisabled);
+
+    QStringList optionCalls, loaded;
+    QList<int> loadedOptions;
+    int requestedOptions = 7;
+    bool serialized = true;
+    stageviz::fileformats::Format format;
+    format.name = "Batch test converter";
+    format.extensions = { "svbatch" };
+    format.settings = [&](const QString& file,
+                          const QString& operation) -> std::optional<stageviz::fileformats::Format::Options> {
+        require(operation == "merge", "batch conversions retain the merge operation");
+        const QString name = QFileInfo(file).completeBaseName();
+        optionCalls.append(name);
+        const auto count = optionCalls.size();
+        QDialog options(&viewer);
+        QTimer::singleShot(60, &options, &QDialog::accept);
+        options.exec();
+        serialized = serialized && optionCalls.size() == count;
+        if (name == "cancel")
+            return std::nullopt;
+        return stageviz::fileformats::Format::Options(requestedOptions);
+    };
+    format.loader = [&](const QString& file, const stageviz::fileformats::Format::Options& options) {
+        const auto name = QFileInfo(file).completeBaseName();
+        if (name == "bad")
+            throw std::runtime_error("Synthetic conversion failure");
+        loaded.append(name);
+        loadedOptions.append(options.has_value() ? std::any_cast<int>(options) : 1);
+        auto stage = UsdStage::CreateInMemory();
+        auto sphere = UsdGeomSphere::Define(stage, SdfPath("/" + name.toStdString()));
+        stage->SetDefaultPrim(sphere.GetPrim());
+        return stage;
+    };
+    stageviz::fileformats::registerFormat(format);
+    QList<QUrl> converted;
+    for (const QString& name : { QString("first"), QString("cancel"), QString("bad"), QString("last") }) {
+        QFile file(directory.filePath(name + ".svbatch"));
+        require(file.open(QIODevice::WriteOnly), "create external batch fixture");
+        file.write("synthetic");
+        file.close();
+        converted.append(QUrl::fromLocalFile(file.fileName()));
+    }
+    require(current->newStage(), "new adapter batch destination");
+    current->selectionList()->updatePaths({});
+    current->commandStack()->clear();
+    drop({ converted.first() }, "dropMergeStage");
+    require(optionCalls == QStringList { "first" } && loadedOptions == QList<int> { 7 },
+            "single-file imports show settings and remember successful options");
+    loaded.clear();
+    loadedOptions.clear();
+    require(current->newStage(), "reset silent adapter batch destination");
+    current->selectionList()->updatePaths({});
+    current->commandStack()->clear();
+    drop(converted, "dropMergeStage");
+    require(serialized && optionCalls == QStringList { "first" }, "multiple-file imports never open settings dialogs");
+    require(loaded == QStringList({ "first", "cancel", "last" }) && loadedOptions == QList<int>({ 7, 7, 7 })
+                && roots().size() == 4,
+            "silent imports reuse saved options and continue after a conversion failure");
+    current->commandStack()->undo();
+    wait();
+    require(!current->commandStack()->canUndo() && roots().size() == 1,
+            "successful conversions share one history entry");
+    requestedOptions = 9;
+    drop({ converted[1] }, "dropMergeStage");
+    require(!current->commandStack()->canUndo(), "cancelled single-file settings do not create an import command");
+    drop({ converted[2] }, "dropMergeStage");
+    require(!current->commandStack()->canUndo()
+                && std::any_cast<int>(stageviz::fileformats::importOptions(format.name)) == 7,
+            "cancelled and failed conversions preserve the last successful options");
+    require(stageviz::fileformats::unregisterFormat(format.name), "release batch fixture converter");
 }
 
 void
@@ -6245,6 +6552,9 @@ main(int argc, char** argv)
         { "viewport_gizmo_affine_frame_api", viewportGizmoAffineFrameApi },
         { "viewport_transform_isolated_parent_api", viewportTransformIsolatedParentApi },
         { "property_matrix_summary_api", propertyMatrixSummaryApi },
+        { "viewer_multi_file_drop_api", viewerMultiFileDropApi },
+        { "composition_batch_python_api", compositionBatchPythonApi },
+        { "import_options_persistence_api", importOptionsPersistenceApi },
         { "viewport_transform_clipping_api", viewportTransformClippingApi },
         { "viewport_transform_hierarchy_sync_api", viewportTransformHierarchySyncApi },
         { "viewport_transform_individual_rotation_api", viewportTransformIndividualRotationApi },

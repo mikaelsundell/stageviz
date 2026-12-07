@@ -6380,6 +6380,121 @@ commandMaterialVariantApi()
 }
 
 void
+commandCompositionBatchApi()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "batch fixture directory");
+    for (int mode = 0; mode < 4; ++mode) {
+        const QString first = makeAssetFixture(directory.filePath(QString("first%1.usda").arg(mode)), "/First");
+        const QString last = makeAssetFixture(directory.filePath(QString("last%1.usda").arg(mode)), "/Last");
+        const QStringList files { first, directory.filePath("missing.usda"), last };
+        Session session;
+        require(session.newStage(Session::LoadPolicy::None), "new composition batch fixture");
+        const auto stage = session.stage();
+        const auto layer = stage->GetRootLayer();
+        const auto rules = stage->GetLoadRules();
+        session.selectionList()->updatePaths({ SdfPath("/World") });
+        std::string before;
+        layer->ExportToString(&before);
+        stageviz::Command batch = mode == 0   ? stageviz::mergeStage(files)
+                                  : mode == 1 ? stageviz::mergeFlattenedStage(files)
+                                  : mode == 2 ? stageviz::addReference(files)
+                                              : stageviz::addPayload(files);
+        executeCommand(batch, session);
+        const SdfPath firstPath(mode < 2 ? "/First" : ("/first" + std::to_string(mode)));
+        const SdfPath lastPath(mode < 2 ? "/Last" : ("/last" + std::to_string(mode)));
+        require(bool(stage->GetPrimAtPath(firstPath.AppendChild(TfToken("Geometry"))))
+                    && bool(stage->GetPrimAtPath(lastPath.AppendChild(TfToken("Geometry")))),
+                "successful files survive a failed source between them");
+        std::string after;
+        layer->ExportToString(&after);
+        const auto afterSelection = session.selectionList()->paths();
+        const auto afterRules = stage->GetLoadRules();
+        undoCommand(batch, session);
+        std::string undone;
+        layer->ExportToString(&undone);
+        require(undone == before && stage->GetLoadRules() == rules,
+                "one undo restores exact edit-layer contents and payload load rules");
+        require(session.selectionList()->paths() == QList<SdfPath> { SdfPath("/World") },
+                "batch undo restores selection");
+        if (mode < 2) {
+            require(QFile::remove(first) && QFile::remove(last), "remove source files before redo");
+        }
+        executeCommand(batch, session);
+        std::string redone;
+        layer->ExportToString(&redone);
+        require(redone == after && stage->GetLoadRules() == afterRules, "redo restores the captured batch result");
+        require(session.selectionList()->paths() == afterSelection, "redo restores batch selection");
+    }
+    Session session;
+    require(session.newStage(), "prepared source fixture");
+    auto incoming = UsdStage::CreateInMemory();
+    incoming->DefinePrim(SdfPath("/Prepared"), TfToken("Xform"));
+    stageviz::Command batch = stageviz::mergeStage(QList<stageviz::CompositionSource> { { {}, incoming } });
+    incoming->DefinePrim(SdfPath("/Later"), TfToken("Xform"));
+    executeCommand(batch, session);
+    require(bool(session.stage()->GetPrimAtPath(SdfPath("/Prepared")))
+                && !session.stage()->GetPrimAtPath(SdfPath("/Later")),
+            "prepared sources are detached at command construction");
+    undoCommand(batch, session);
+    const auto alternate = SdfLayer::CreateAnonymous("alternate.usda");
+    session.stage()->GetRootLayer()->SetSubLayerPaths({ alternate->GetIdentifier() });
+    session.stage()->SetEditTarget(alternate);
+    executeCommand(batch, session);
+    require(!alternate->GetPrimAtPath(SdfPath("/Prepared")), "redo never writes into a different edit target");
+
+    Session cancelled;
+    require(cancelled.newStage(), "cancellation fixture");
+    const QString first = makeAssetFixture(directory.filePath("cancel_first.usda"), "/First");
+    const QString last = makeAssetFixture(directory.filePath("cancel_last.usda"), "/Last");
+    const QStringList files { first, last };
+    const auto connection = QObject::connect(
+        &cancelled, &Session::progressNotifyChanged, &cancelled,
+        [&](const Session::Notify&, size_t completed, size_t) {
+            if (completed == 1)
+                cancelled.cancelProgressBlock();
+        },
+        Qt::DirectConnection);
+    auto partial = stageviz::mergeStage(files);
+    executeCommand(partial, cancelled);
+    QObject::disconnect(connection);
+    require(bool(cancelled.stage()->GetPrimAtPath(SdfPath("/First")))
+                && !cancelled.stage()->GetPrimAtPath(SdfPath("/Last")),
+            "progress cancellation stops before the next file");
+    undoCommand(partial, cancelled);
+    require(!cancelled.stage()->GetPrimAtPath(SdfPath("/First")),
+            "one undo removes the completed part of a cancelled batch");
+    executeCommand(partial, cancelled);
+    require(bool(cancelled.stage()->GetPrimAtPath(SdfPath("/First")))
+                && !cancelled.stage()->GetPrimAtPath(SdfPath("/Last")),
+            "redo restores the cancelled batch result without resuming pending files");
+
+    Session mapped;
+    require(mapped.newStage(), "mapped target batch fixture");
+    auto variants = mapped.stage()->GetPrimAtPath(SdfPath("/World")).GetVariantSets().AddVariantSet("look");
+    variants.AddVariant("a");
+    variants.SetVariantSelection("a");
+    {
+        UsdEditContext context(variants.GetVariantEditContext());
+        std::string before;
+        mapped.stage()->GetRootLayer()->ExportToString(&before);
+        auto references = stageviz::addReference(files, SdfPath("/World"));
+        executeCommand(references, mapped);
+        require(mapped.stage()->GetPrimAtPath(SdfPath("/World")).HasAuthoredReferences(),
+                "batch arcs respect variant-mapped edit targets");
+        undoCommand(references, mapped);
+        std::string after;
+        mapped.stage()->GetRootLayer()->ExportToString(&after);
+        require(after == before, "variant batch undo restores the exact local opinions");
+    }
+    mapped.stage()->GetRootLayer()->SetPermissionToEdit(false);
+    auto locked = stageviz::mergeStage(files);
+    executeCommand(locked, mapped);
+    require(!mapped.stage()->GetPrimAtPath(SdfPath("/First")), "locked edit layers reject batch authoring");
+    mapped.stage()->GetRootLayer()->SetPermissionToEdit(true);
+}
+
+void
 commandCompositionApi()
 {
     QTemporaryDir dir;
@@ -7853,6 +7968,7 @@ main(int argc, char** argv)
         { "command_visibility_stage_api", commandVisibilityStageApi },
         { "command_material_variant_api", commandMaterialVariantApi },
         { "command_composition_api", commandCompositionApi },
+        { "command_composition_batch_api", commandCompositionBatchApi },
         { "command_move_api", commandMoveApi },
         { "transform_operation_api", transformOperationApi },
         { "pivot_operation_api", pivotOperationApi },

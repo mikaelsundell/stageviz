@@ -70,6 +70,12 @@ def phases(root, name, performance=False, performance_baseline=None):
     if name == 'testmatrixscrub':
         return [('setup', load + "; test=ns['MatrixScrubTest'](disposable=True); test.setup()"),
                 ('scrub', 'test.exercise()'), ('cleanup', 'test.cleanup()')]
+    if name == 'testmultifileimports':
+        return [('setup', load + "; test=ns['MultiFileImportTest'](disposable=True); test.setup()"),
+                ('dialogs', 'test.dialogs()'), ('drops', 'test.drops()'),
+                ('plugins', 'test.plugins()'), ('cancellation', 'test.cancellation()'),
+                ('api', 'test.api()'),
+                ('cleanup', 'test.cleanup()')]
     if name == 'testisolatedparent':
         return [('setup', load + "; test=ns['IsolatedParentTest'](disposable=True); test.setup()"),
                 ('handles', 'test.exercise()'), ('cleanup', 'test.cleanup()')]
@@ -320,6 +326,15 @@ def run(args):
                         timeout = 120
                     result=app.python(code, timeout=timeout)
                     after=app.oracle()
+                    if name == 'testmultifileimports' and label != 'cleanup':
+                        after['prims'] = app.tool('stageviz_list_prims', {'path': '/', 'maxDepth': 3, 'limit': 100})
+                        paths = {p['path'] for p in json.loads(after['prims']['result']['content'][0]['text'])['prims']}
+                        if label == 'dialogs':
+                            assert {'/World/Shape%02d' % i for i in range(10)}.issubset(paths), paths
+                        elif label == 'drops':
+                            assert {'/asset%02d/Shape%02d' % (i, i) for i in range(10)}.issubset(paths), paths
+                        elif label == 'plugins':
+                            assert {'/first', '/last'}.issubset(paths), paths
                     if name in ('testmatrixscrub', 'testisolatedparent') and label != 'cleanup':
                         paths = ('/World/Sphere',) if name == 'testmatrixscrub' else (
                             '/World/Parent', '/World/Parent/Nested/Cube', '/World/Other')

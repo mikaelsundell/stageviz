@@ -23,8 +23,12 @@ import and export, and restored on subsequent launches. Open and Merge share
 import preferences. Cancel changes neither the document nor remembered options.
 The dialog lives in Qt Designer's `objoptions.ui` and supports PySide6/PyQt6.
 
-Noninteractive calls never open a dialog and default to preserving polygons;
-they do not inherit saved UI preferences. Scripted conversion can pass options
+Silent registry imports reuse the last successful import options and never open
+a dialog. Polygon preservation is the default when no options have been saved.
+Use `stageviz.plugins.setImportOptions('Wavefront OBJ', {'triangulate': False})`
+to explicitly select polygon preservation for subsequent silent imports; the
+import dialog also reads these remembered values. Export options remain separate.
+Scripted conversion can pass options
 directly to `stage = objloader.load(source, {'triangulate': True})` or
 `objsaver.save(stage, destination, {'triangulate': True})`. Use the registry's
 `stageviz.plugins.writeFile` function for atomic output replacement; calling the saver directly writes

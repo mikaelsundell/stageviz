@@ -179,6 +179,16 @@ resolve instance proxies/subsets to editable object boundaries; read their
 Use composition commands to import content: `add_sublayer(filename)` preserves a
 separate layer, `add_reference(filename, target_path)` references an asset on an
 existing prim, and `merge_stage(filename)` merges content into the edit layer.
+`merge_stage` and `merge_flattened_stage` also accept a non-empty list/tuple of
+filenames and live USD stages. `add_reference` and `add_payload` accept filename
+sequences; omit the target to create a separate root container per asset. These
+batches run as one command with one undo step. Wait for completion before
+dependent edits or undo/redo, using the continuation pattern above. Interactive
+plugin settings belong in the UI; command-side conversion is silent by default.
+Pass interactive=True to either merge command to request the plugin's options UI.
+Silent imports reuse remembered options; JSON-compatible values persist across
+restarts. Custom UIs can read plugins.importOptions(name) and explicitly save
+values through plugins.setImportOptions(name, options).
 All live under `stageviz.command` and support undo. Session has no merge methods.
 
 ## Move an object without guessing matrix layout

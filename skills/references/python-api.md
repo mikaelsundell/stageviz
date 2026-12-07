@@ -39,9 +39,9 @@ All arguments of the following callables may be passed by the displayed names:
 | Surface | Callables accepting keywords |
 | --- | --- |
 | Module | `setConsoleOutputFile(path, append=True)` |
-| plugins | `registerFileFormat(name, extensions, loader=None, saver=None, options=None)`, `unregisterFileFormat(name)`, `readFile(path, interactive=False, operation="open")`, `writeFile(stage, path, interactive=False)` |
+| plugins | `registerFileFormat(name, extensions, loader=None, saver=None, options=None)`, `unregisterFileFormat(name)`, `importOptions(name)`, `setImportOptions(name, options)`, `readFile(path, interactive=False, operation="open")`, `writeFile(stage, path, interactive=False)` |
 | Session | `beginProgressBlock(name, count=0)`, `updateProgressNotify(message, completed, paths=None, status=0, details=None)`, `newStage(policy=stageviz.LoadAll)`, `load(filename, policy=stageviz.LoadAll, interactive=False)`, `loadFromFile(filename, policy=stageviz.LoadAll, interactive=False)`, `boundingBox(paths=None)`, `setHttpCacheSettings(directory=None, maxBytes=None, maxAgeSeconds=None)` |
-| command | `convert_to_mesh(paths, segments=0)`, `select_all(recursive=False)`, `show_paths(paths, recursive=False)`, `hide_paths(paths, recursive=False)`, `load_payloads(paths, variant_set="", variant_value="")`, `new_light(parent_path, name, type="point")`, `new_prim(parent_path, name, type_name="")`, `new_reference(parent_path, name, asset_path, prim_path="")`, `new_payload(parent_path, name, asset_path, prim_path="")`, `move_path(paths, parent_path, insert_index=-1, preserve_world_transform=True)`, `add_attributes(prim_paths, name, type_name, custom=False)` |
+| command | `merge_stage(source, interactive=False)`, `merge_flattened_stage(source, interactive=False)`, `convert_to_mesh(paths, segments=0)`, `select_all(recursive=False)`, `show_paths(paths, recursive=False)`, `hide_paths(paths, recursive=False)`, `load_payloads(paths, variant_set="", variant_value="")`, `new_light(parent_path, name, type="point")`, `new_prim(parent_path, name, type_name="")`, `new_reference(parent_path, name, asset_path, prim_path="")`, `new_payload(parent_path, name, asset_path, prim_path="")`, `move_path(paths, parent_path, insert_index=-1, preserve_world_transform=True)`, `add_attributes(prim_paths, name, type_name, custom=False)` |
 | UI | `color(role, state=stageviz.UI.Normal)` |
 | Render | `capturePaths(accumulate=True)` |
 | ViewportCapture | `pathsByColor(color, tolerance=30, minPixels=8, minCoverage=0.0)`, `pathsByHue(hue, tolerance=15, minSaturation=0.35, minValue=0.05, minPixels=8, minCoverage=0.0)` |
@@ -687,17 +687,25 @@ Layer identifiers come from `session.editLayers()` or `Sdf.Layer.identifier`;
 use identifiers rather than display labels. Muted layers may no longer appear in
 the composed layer stack, so retain their identifier before muting.
 
-`merge_stage(source) -> None`
+`merge_stage(source, interactive=False) -> None`
 : Merge authored USD content into the active edit layer; undo restores its
-  previous contents. Source may be a filename or live `pxr.Usd.Stage`. External
-  files are loaded noninteractively before dispatch; in-memory stages are captured
+  previous contents. Source may be a filename, live `pxr.Usd.Stage`, or non-empty
+  list/tuple mixing filenames and stages. A batch is one asynchronous command
+  and one undo step; wait for completion before dependent commands or undo.
+  Failed files leave no partial edits and do not stop subsequent files. External
+  files reuse remembered import options silently by default; set interactive=True
+  to request the format's options callback for each external file. Single-file
+  and batch imports support source and interactive keyword arguments.
+  External conversion runs before dispatch; in-memory stages are captured
   immediately. Redo reuses that detached snapshot even if the caller changes or
-  releases its stage. Use when
+  releases its stage. Batch redo restores the captured edit-layer result without
+  re-running converters or re-reading native merge sources. Use when
   you want editable imported content rather than an arc.
 
-`merge_flattened_stage(source) -> None`
-: Accept a filename or live `pxr.Usd.Stage`, snapshot its composed content and merge
-  it into the edit layer with the same ownership and undo/redo rules as `merge_stage`.
+`merge_flattened_stage(source, interactive=False) -> None`
+: Accept a filename, live `pxr.Usd.Stage`, or non-empty list/tuple of these
+  sources, snapshot composed content and merge it into the edit layer with the
+  same ownership and undo/redo rules as `merge_stage`.
 
 `add_sublayer(filename) -> None`
 : Add a USD file to the edit layer's sublayer list. The file remains a separate layer.
@@ -734,11 +742,21 @@ the composed layer stack, so retain their identifier before muting.
 : Choose an existing local edit target with undo. `Session.setEditLayer()` also
   supports matching a real path and returns bool instead of None.
 
-`add_reference(filename, target_path) -> None`
-: Add a reference to an existing absolute prim path in this stage.
+`add_reference(filename, target_path=None) -> None`
+: Accept a filename or non-empty sequence of native USD filenames. With an
+  existing absolute USD prim path, add every reference to that target. Omitting
+  the target or passing None creates a uniquely named root Xform per file.
+  List imports and container creation run asynchronously as one undo step.
+  Source files require default prims; failed files leave no partial edits and
+  do not stop subsequent files. Undo restores edit-layer contents, selection and
+  payload load rules; redo restores the captured result. Referenced assets
+  remain external dependencies and must remain available.
 
-`add_payload(filename, target_path) -> None`
-: Add a payload arc to an existing absolute prim path in this stage.
+`add_payload(filename, target_path=None) -> None`
+: Accept one filename or a non-empty sequence, using the same batching and
+  target rules as `add_reference`. New payload containers load their contents;
+  adding payloads to an existing target preserves its load policy. Undo restores
+  the original load rules as well as authored contents and selection.
 
 `set_variant_selection(paths, set_name, value) -> None`
 : Author the named variant selection in the edit layer. Only prims exposing that
@@ -1708,6 +1726,22 @@ Remove a registration; returns False if absent. Existing imports remain usable.
 
 Return metadata copies: name, extensions (tuple), readable and writable (bool).
 
+`importOptions(name) -> object`
+
+Return remembered options for a Python-registered format, or {} for its defaults.
+JSON-compatible dictionaries, lists and primitive values are persisted through
+Stageviz settings and restored across restarts. The returned JSON data is a copy,
+so changing controls in a custom UI does not alter saved values until accepted.
+Opaque Python objects and values that cannot round-trip through JSON retain their
+original types and are reused within the session only. Unknown names raise ValueError.
+
+`setImportOptions(name, options) -> None`
+
+Set a Python format's options explicitly for later silent imports, using the
+same persistence rules. Use this when a custom settings UI is independent of
+an import. Passing {} restores the adapter's default option values. Plugin
+registrations still belong in startup scripts; preferences do not register plugins.
+
 `readFile(path, interactive=False, operation="open") -> Usd.Stage | None`
 
 Convert one external file to an isolated, flattened, anonymous USD stage in memory.
@@ -1716,7 +1750,10 @@ The loader is called as `loader(filename, options)` and must return a live
 options cancellation. It does not replace the active document or clear history.
 The result owns its USD data independently of the loader and registration; its
 lifetime follows ordinary stage references. There is no conversion file cache.
-Noninteractive calls use empty options and skip the settings callback. Use
+Noninteractive calls skip the settings callback and reuse the format's last
+successful import options, or {} when none have been saved. Successful interactive
+conversion remembers the accepted values; cancellation and errors preserve the
+previous settings. Use
 operation="merge" for merges. Exceptions propagate to Python; UI operations log
 them and report status errors.
 

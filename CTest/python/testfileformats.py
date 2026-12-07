@@ -52,7 +52,7 @@ class FileFormatsTest(_base['ViewportTest']):
     def registry(self):
         formats = stageviz.plugins
         assert all(inspect.isbuiltin(getattr(formats, name))
-                   for name in ('registerFileFormat', 'unregisterFileFormat', 'fileFormats', 'readFile', 'writeFile'))
+                   for name in ('registerFileFormat', 'unregisterFileFormat', 'fileFormats', 'readFile', 'writeFile', 'importOptions', 'setImportOptions'))
         assert not hasattr(formats, '_native'), 'public functions are direct C++ bindings'
         assert formats.fileFormats()[-1] == dict(name='Simple Shape', extensions=('svshape',), readable=True, writable=True)
         for args in [('Other', ['svshape']), ('USD', ['usd']), ('Simple Shape', ['other']), ('Bad', ['*.bad'])]:
@@ -217,8 +217,8 @@ class FileFormatsTest(_base['ViewportTest']):
             assert tb.wait_for_commands()
             stageviz.command.redo()
             assert tb.wait_for_commands()
-            assert UsdGeom.Sphere(stageviz.session().stage().GetPrimAtPath('/Sphere')).GetRadiusAttr().Get() == 2.0
-            UsdGeom.Sphere(memory.GetPrimAtPath('/Sphere')).GetRadiusAttr().Set(2.0)
+            assert UsdGeom.Sphere(stageviz.session().stage().GetPrimAtPath('/Sphere')).GetRadiusAttr().Get() == 6.0
+            UsdGeom.Sphere(memory.GetPrimAtPath('/Sphere')).GetRadiusAttr().Set(6.0)
 
 
     def exports(self):
@@ -233,7 +233,7 @@ class FileFormatsTest(_base['ViewportTest']):
         assert destination.read_text() == 'original'
         self.cancel = False
         assert formats.writeFile(usd, str(destination))
-        assert json.loads(destination.read_text()) == {'radius': 2.0}
+        assert json.loads(destination.read_text()) == {'radius': 6.0}
         assert stageviz.session().filename() == ''
         assert formats.readFile(str(destination))
         formats.registerFileFormat('Broken saver', ['broken'], saver=lambda *args: (_ for _ in ()).throw(RuntimeError('expected')))
@@ -351,18 +351,18 @@ class FileFormatsTest(_base['ViewportTest']):
         assert self.option_calls[-1] == 'merge'
         assert stageviz.session().loadFromFile(str(self.source))
         choose('fileExportAll', self.directory / 'ui-export', True)
-        assert json.loads((self.directory / 'ui-export.svshape').read_text()) == {'radius': 2.0}
+        assert json.loads((self.directory / 'ui-export.svshape').read_text()) == {'radius': 6.0}
         assert self.option_calls[-1] == 'export'
         stageviz.command.new_prim('/', 'Other', 'Sphere')
         assert tb.wait_for_commands()
         stageviz.command.select_paths(['/Sphere'])
         assert tb.wait_for_commands()
         choose('fileExportSelected', self.directory / 'selected.svshape', True)
-        assert json.loads((self.directory / 'selected.svshape').read_text()) == {'radius': 2.0}
+        assert json.loads((self.directory / 'selected.svshape').read_text()) == {'radius': 6.0}
         stageviz.command.hide_paths(['/Other'])
         assert tb.wait_for_commands()
         choose('fileExportVisible', self.directory / 'visible.svshape', True)
-        assert json.loads((self.directory / 'visible.svshape').read_text()) == {'radius': 2.0}
+        assert json.loads((self.directory / 'visible.svshape').read_text()) == {'radius': 6.0}
         before = stageviz.session().stage().GetRootLayer().ExportToString()
         self.cancel = True
         try:

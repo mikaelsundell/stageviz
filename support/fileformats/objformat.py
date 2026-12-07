@@ -44,7 +44,11 @@ def options(filename, operation, parent):
     dialog.setWindowTitle('OBJ ' + mode.capitalize() + ' Options')
     dialog.findChild(QtWidgets.QLabel, 'filenameLabel').setText(Path(filename).name)
     triangulate = dialog.findChild(QtWidgets.QCheckBox, 'triangulateCheckBox')
-    triangulate.setChecked(preferences.value(key, False, type=bool))
+    value = preferences.value(key, False, type=bool)
+    if mode == 'import':
+        import stageviz
+        value = stageviz.plugins.importOptions(NAME).get('triangulate', value)
+    triangulate.setChecked(value)
     try:
         if dialog.exec() != QtWidgets.QDialog.DialogCode.Accepted:
             return None

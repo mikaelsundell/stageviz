@@ -172,6 +172,7 @@ foreach(case IN ITEMS
     command_visibility_stage_api
     command_material_variant_api
     command_composition_api
+    command_composition_batch_api
     command_move_api
     light_command_api
     render_resources_api
@@ -230,6 +231,9 @@ foreach(case IN ITEMS
     viewport_gizmo_affine_frame_api
     viewport_transform_isolated_parent_api
     property_matrix_summary_api
+    viewer_multi_file_drop_api
+    composition_batch_python_api
+    import_options_persistence_api
     viewport_transform_pivot_api
     viewport_transform_clipping_api
     viewport_transform_hierarchy_sync_api
@@ -324,12 +328,27 @@ endforeach()
 # the C++ selection/command assertions deterministic without relying on OS focus.
 if(NOT WIN32)
     foreach(popup_case IN ITEMS layer_tree_multi_selection_api material_select_multi_selection_api
-                               material_browser_display_menu_api)
+                               material_browser_display_menu_api viewer_multi_file_drop_api composition_batch_python_api
+                               import_options_persistence_api)
         set_property(TEST stageviz.gui.${popup_case} APPEND PROPERTY
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         )
     endforeach()
 endif()
+
+set_property(TEST stageviz.gui.composition_batch_python_api stageviz.gui.import_options_persistence_api APPEND PROPERTY
+    ENVIRONMENT "STAGEVIZ_TEST_PYTHON_DIR=${CMAKE_CURRENT_SOURCE_DIR}/python"
+)
+# Native test executables are outside the deployed bundle's site-packages.
+# Reuse the configured development modules for this interpreter-only case.
+if(WIN32)
+    string(REPLACE ";" "\\;" stageviz_batch_python_path "${python_module_paths}")
+else()
+    list(JOIN python_module_paths ":" stageviz_batch_python_path)
+endif()
+set_property(TEST stageviz.gui.composition_batch_python_api stageviz.gui.import_options_persistence_api APPEND PROPERTY
+    ENVIRONMENT "PYTHONPATH=${stageviz_batch_python_path}"
+)
 
 if(APPLE)
     set(stageviz_document_type_test_options)
