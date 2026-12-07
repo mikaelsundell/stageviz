@@ -59,8 +59,23 @@ Callback contracts:
   Qt widget. Use PySide6 or PyQt6 and a modal dialog whose result is returned before
   conversion; do not create another QApplication. Put substantial custom dialogs
   in `.ui` files. UI single-file operations invoke this callback on the main thread.
-  Noninteractive API/batch calls skip it and pass an empty dictionary. No dialog
-  is generated automatically. Avoid commands/stage edits from options callbacks.
+  Multi-file UI imports skip it and reuse remembered options. Python APIs are
+  silent by default; interactive=True explicitly requests the callback. Keep all
+  dialogs in this callback and make the loader consume its options silently.
+  No dialog is generated automatically. Avoid commands/stage edits from options callbacks.
+
+After a successful interactive conversion, import options are remembered per
+format and reused by silent Open/Merge calls. JSON-compatible dictionaries,
+lists and primitive values persist across restarts. Opaque objects remain
+session-only; export options are separate and do not replace import settings.
+Cancellation or conversion failure preserves the previous successful settings.
+
+Custom UIs can prefill their controls using
+`stageviz.plugins.importOptions(name)` and return the accepted values through
+the existing options callback. An independent settings window can save them
+with `stageviz.plugins.setImportOptions(name, options)`. These functions return
+copies of JSON data, so editing a control and cancelling does not change saved
+values. Registrations still need to run at startup.
 
 Conversion runs synchronously on the Qt thread. For long operations the adapter
 should provide progress/cancellation in its library integration; this initial
@@ -69,6 +84,24 @@ Exceptions propagate to Python; UI calls print tracebacks and report status erro
 Cancellation returns None from `readFile` or False from `writeFile` and changes no stage/file.
 
 ## Open, merge and export
+
+The four File > Merge dialogs accept multiple files. Files are processed in the
+selected order, with one undo step for the whole batch. Merge Reference and Merge Payload
+apply every selected USD asset to the prim selected before the dialog opened.
+A single-file import can present the adapter's options UI. Multiple-file imports
+run silently using saved options for each format, or defaults when none exist.
+Failed conversions do not prevent importing subsequent files.
+
+Dropping multiple supported files offers the same merge choices. Open is enabled
+for a single file only. Reference and payload drops require native USD assets;
+without a single selected target, each asset gets its own uniquely named,
+undoable container. A drop containing unsupported files is rejected as a whole.
+The composition command owns ordered authoring, progress and cancellation;
+the viewer collects options and conversions before dispatch. Changing the stage
+or edit target stops further authoring. Undo restores the previous edit-layer
+contents, selection and load rules; redo restores the captured batch result
+without reopening conversion dialogs. Native merge sources need not be reread
+for redo, while reference and payload assets remain external dependencies.
 
 Open (including recent files, the command line, OS file-open events and drops)
 accepts readable registered extensions. The loader returns a USD stage; Stageviz
@@ -95,8 +128,9 @@ the masked snapshot used for Selected and Visible. Include the external extensio
 scripts; their default noninteractive behavior is suitable for batch loops.
 `Session.load` / `loadFromFile` also import registered external files, with
 `interactive=False` by default. Set `interactive=True` for a single-file dialog.
-Merge commands skip dialogs; use `plugins.readFile` with interactive=True before
-`command.merge_stage` when scripting an interactive merge:
+Merge commands skip dialogs by default. Use `command.merge_stage(source,
+interactive=True)` for interactive conversion, or `plugins.readFile` with
+interactive=True when preparing a converted stage separately:
 
 ```python
 import stageviz

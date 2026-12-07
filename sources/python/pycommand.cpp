@@ -295,18 +295,64 @@ PyCommand_canClear(PyObject*, PyObject*)
 }
 
 
+static bool
+parseCompositionSources(PyObject* source, QList<CompositionSource>& sources)
+{
+    PyObject* sequence = PySequence_Fast(source, "Expected file or stage sources");
+    if (!sequence)
+        return false;
+    for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(sequence); ++i) {
+        PyObject* item = PySequence_Fast_GET_ITEM(sequence, i);
+        CompositionSource input;
+        if (PyUnicode_Check(item)) {
+            const char* text = PyUnicode_AsUTF8(item);
+            if (!text || !*text) {
+                Py_DECREF(sequence);
+                if (!PyErr_Occurred())
+                    PyErr_SetString(PyExc_ValueError, "source filenames must not be empty");
+                return false;
+            }
+            input.filename = QString::fromUtf8(text);
+        }
+        else if (!pyToUsdStage(item, &input.stage)) {
+            Py_DECREF(sequence);
+            return false;
+        }
+        sources.append(input);
+    }
+    Py_DECREF(sequence);
+    if (sources.isEmpty()) {
+        PyErr_SetString(PyExc_ValueError, "sources must not be empty");
+        return false;
+    }
+    return true;
+}
+
 static PyObject*
-PyCommand_mergeStage(PyObject*, PyObject* args)
+PyCommand_mergeStage(PyObject*, PyObject* args, PyObject* kwargs)
 {
     PyObject* source = nullptr;
-    if (!PyArg_ParseTuple(args, "O", &source))
+    int interactive = 0;
+    static const char* keywords[] = { "source", "interactive", nullptr };
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|p", const_cast<char**>(keywords), &source, &interactive))
         return nullptr;
 
     if (PyUnicode_Check(source)) {
         const char* filename = PyUnicode_AsUTF8(source);
         if (!filename)
             return nullptr;
-        return runCommand(mergeStage(QString::fromUtf8(filename)));
+        return runCommand(mergeStage(QString::fromUtf8(filename), interactive != 0));
+    }
+    if (PyList_Check(source) || PyTuple_Check(source)) {
+        QList<CompositionSource> sources;
+        if (!parseCompositionSources(source, sources))
+            return nullptr;
+        try {
+            return runCommand(mergeStage(sources, interactive != 0));
+        } catch (const std::exception& error) {
+            PyErr_SetString(PyExc_RuntimeError, error.what());
+            return nullptr;
+        }
     }
     UsdStageRefPtr stage;
     if (!pyToUsdStage(source, &stage))
@@ -320,17 +366,30 @@ PyCommand_mergeStage(PyObject*, PyObject* args)
 }
 
 static PyObject*
-PyCommand_mergeFlattenedStage(PyObject*, PyObject* args)
+PyCommand_mergeFlattenedStage(PyObject*, PyObject* args, PyObject* kwargs)
 {
     PyObject* source = nullptr;
-    if (!PyArg_ParseTuple(args, "O", &source))
+    int interactive = 0;
+    static const char* keywords[] = { "source", "interactive", nullptr };
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|p", const_cast<char**>(keywords), &source, &interactive))
         return nullptr;
 
     if (PyUnicode_Check(source)) {
         const char* filename = PyUnicode_AsUTF8(source);
         if (!filename)
             return nullptr;
-        return runCommand(mergeFlattenedStage(QString::fromUtf8(filename)));
+        return runCommand(mergeFlattenedStage(QString::fromUtf8(filename), interactive != 0));
+    }
+    if (PyList_Check(source) || PyTuple_Check(source)) {
+        QList<CompositionSource> sources;
+        if (!parseCompositionSources(source, sources))
+            return nullptr;
+        try {
+            return runCommand(mergeFlattenedStage(sources, interactive != 0));
+        } catch (const std::exception& error) {
+            PyErr_SetString(PyExc_RuntimeError, error.what());
+            return nullptr;
+        }
     }
     UsdStageRefPtr stage;
     if (!pyToUsdStage(source, &stage))
@@ -420,39 +479,59 @@ PyCommand_setLayerPermissionToEdit(PyObject*, PyObject* args)
 static PyObject*
 PyCommand_addReference(PyObject*, PyObject* args)
 {
-    const char* filename = nullptr;
+    PyObject* files = nullptr;
     PyObject* pyTargetPath = nullptr;
-    if (!PyArg_ParseTuple(args, "sO", &filename, &pyTargetPath))
+    if (!PyArg_ParseTuple(args, "O|O", &files, &pyTargetPath))
         return nullptr;
 
     SdfPath targetPath;
-    if (!parsePathArg(pyTargetPath, "target_path", &targetPath))
+    if (pyTargetPath && pyTargetPath != Py_None) {
+        if (!parsePathArg(pyTargetPath, "target_path", &targetPath))
+            return nullptr;
+        if (!targetPath.IsAbsolutePath() || !targetPath.IsPrimPath()) {
+            PyErr_SetString(PyExc_ValueError, "target_path must be an absolute USD prim path");
+            return nullptr;
+        }
+    }
+    QStringList filenames;
+    if (!parseLayerIdentifiers(files, &filenames))
         return nullptr;
-    if (!targetPath.IsAbsolutePath() || !targetPath.IsPrimPath()) {
-        PyErr_SetString(PyExc_ValueError, "target_path must be an absolute USD prim path");
+    if (filenames.isEmpty() || filenames.contains(QString())) {
+        PyErr_SetString(PyExc_ValueError, "filenames must not be empty");
         return nullptr;
     }
-
-    return runCommand(addReference(QString::fromUtf8(filename), targetPath));
+    if (PyUnicode_Check(files) && !targetPath.IsEmpty())
+        return runCommand(addReference(filenames.first(), targetPath));
+    return runCommand(addReference(filenames, targetPath));
 }
 
 static PyObject*
 PyCommand_addPayload(PyObject*, PyObject* args)
 {
-    const char* filename = nullptr;
+    PyObject* files = nullptr;
     PyObject* pyTargetPath = nullptr;
-    if (!PyArg_ParseTuple(args, "sO", &filename, &pyTargetPath))
+    if (!PyArg_ParseTuple(args, "O|O", &files, &pyTargetPath))
         return nullptr;
 
     SdfPath targetPath;
-    if (!parsePathArg(pyTargetPath, "target_path", &targetPath))
+    if (pyTargetPath && pyTargetPath != Py_None) {
+        if (!parsePathArg(pyTargetPath, "target_path", &targetPath))
+            return nullptr;
+        if (!targetPath.IsAbsolutePath() || !targetPath.IsPrimPath()) {
+            PyErr_SetString(PyExc_ValueError, "target_path must be an absolute USD prim path");
+            return nullptr;
+        }
+    }
+    QStringList filenames;
+    if (!parseLayerIdentifiers(files, &filenames))
         return nullptr;
-    if (!targetPath.IsAbsolutePath() || !targetPath.IsPrimPath()) {
-        PyErr_SetString(PyExc_ValueError, "target_path must be an absolute USD prim path");
+    if (filenames.isEmpty() || filenames.contains(QString())) {
+        PyErr_SetString(PyExc_ValueError, "filenames must not be empty");
         return nullptr;
     }
-
-    return runCommand(addPayload(QString::fromUtf8(filename), targetPath));
+    if (PyUnicode_Check(files) && !targetPath.IsEmpty())
+        return runCommand(addPayload(filenames.first(), targetPath));
+    return runCommand(addPayload(filenames, targetPath));
 }
 
 static PyObject*
@@ -1660,10 +1739,11 @@ static PyMethodDef PyCommand_methods[] = {
     { "can_redo", reinterpret_cast<PyCFunction>(PyCommand_canRedo), METH_NOARGS, "Return whether redo is available." },
     { "can_clear", reinterpret_cast<PyCFunction>(PyCommand_canClear), METH_NOARGS,
       "Return whether command history can be cleared." },
-    { "merge_stage", reinterpret_cast<PyCFunction>(PyCommand_mergeStage), METH_VARARGS,
-      "Merge authored USD content into the current edit layer with undo support." },
-    { "merge_flattened_stage", reinterpret_cast<PyCFunction>(PyCommand_mergeFlattenedStage), METH_VARARGS,
-      "Flatten an incoming USD stage and merge it into the current edit layer with undo support." },
+    { "merge_stage", reinterpret_cast<PyCFunction>(PyCommand_mergeStage), METH_VARARGS | METH_KEYWORDS,
+      "Merge a filename, stage or non-empty list/tuple of sources; batches are one undo step." },
+    { "merge_flattened_stage", reinterpret_cast<PyCFunction>(PyCommand_mergeFlattenedStage),
+      METH_VARARGS | METH_KEYWORDS,
+      "Flatten and merge a filename, stage or non-empty list/tuple of sources as one undo step." },
     { "add_sublayer", reinterpret_cast<PyCFunction>(PyCommand_addSublayer), METH_VARARGS,
       "Add a USD file as a sublayer of the current edit layer with undo support." },
     { "reorder_sublayers", reinterpret_cast<PyCFunction>(PyCommand_reorderSublayers), METH_VARARGS,
@@ -1677,9 +1757,9 @@ static PyMethodDef PyCommand_methods[] = {
     { "set_layer_permission_to_edit", reinterpret_cast<PyCFunction>(PyCommand_setLayerPermissionToEdit), METH_VARARGS,
       "Set a local USD layer's edit permission with undo support." },
     { "add_reference", reinterpret_cast<PyCFunction>(PyCommand_addReference), METH_VARARGS,
-      "Add a reference to an existing prim with undo support." },
+      "Add one or several USD references as one undo step; omit target_path to create separate containers." },
     { "add_payload", reinterpret_cast<PyCFunction>(PyCommand_addPayload), METH_VARARGS,
-      "Add a payload to an existing prim with undo support." },
+      "Add one or several USD payloads as one undo step; omit target_path to create separate containers." },
     { "set_transforms", reinterpret_cast<PyCFunction>(PyCommand_setTransforms), METH_VARARGS,
       "Apply undoable world transforms: paths, before and after (sequences of 4x4 matrices)." },
     { "select_paths", reinterpret_cast<PyCFunction>(PyCommand_selectPaths), METH_VARARGS, "Select paths." },

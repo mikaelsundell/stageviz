@@ -225,9 +225,15 @@ f -5/-5/-1 -4/-4/-1 -3/-3/-1 -2/-2/-1 -1/-1/-1
                       lambda: stageviz.plugins.readFile(str(self.source), interactive=True)) is None
         assert stageviz.session().stage().GetRootLayer().ExportToString() == before
         assert self.plugin.settings().value(self.plugin.SETTINGS_GROUP + '/import/triangulate', False, type=bool)
-        # Even with UI triangulation remembered, batch conversion remains polygonal.
+        # Silent registry imports reuse the last successful import settings.
         converted = stageviz.plugins.readFile(str(self.source))
+        assert [list(m.GetFaceVertexCountsAttr().Get()) for m in meshes(converted)] == [[3, 3], [3, 3, 3]]
+        assert stageviz.plugins.importOptions(self.plugin.NAME) == {'triangulate': True}
+        stageviz.plugins.setImportOptions(self.plugin.NAME, {'triangulate': False})
+        converted = stageviz.plugins.readFile(str(self.source), interactive=False)
         assert [list(m.GetFaceVertexCountsAttr().Get()) for m in meshes(converted)] == [[4], [5]]
+        invoke('open', False, True, False)
+        assert stageviz.plugins.importOptions(self.plugin.NAME) == {'triangulate': False}
 
     def cleanup(self):
         stageviz.plugins.unregisterFileFormat(self.plugin.NAME)

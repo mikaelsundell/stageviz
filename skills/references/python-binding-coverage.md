@@ -29,6 +29,16 @@ The shared light icon is available as `UI.IconRole.Light` and the legacy
 `command.make_editable_paths` exposes undoable native-instance conversion for
 instance roots and proxy selections, retaining references and exact selection.
 
+`command.merge_stage` and `merge_flattened_stage` accept mixed lists/tuples of
+filenames and live USD stages as one asynchronous undoable batch.
+`command.add_reference` and `add_payload` accept filename sequences and an
+optional target; omitting it creates separate root containers. These existing
+arc functions remain positional-only. The two merge functions accept source and
+interactive keywords, defaulting to silent conversion with remembered options.
+`plugins.importOptions` and `setImportOptions` expose persistent JSON-compatible
+options to custom UIs. Opaque options remain session-only. No new module constants
+are introduced.
+
 `command.assign_material` shares the Material Editor and viewport assignment
 workflow. Proxy children promote to the closest non-proxy ancestor and receive
 that instance's shared direct binding. Geometry remains instanced.

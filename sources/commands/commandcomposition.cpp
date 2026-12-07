@@ -25,6 +25,7 @@
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/references.h>
 #include <pxr/usd/usd/variantSets.h>
+#include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdUtils/dependencies.h>
 #include <vector>
 
@@ -79,7 +80,8 @@ namespace {
         return copy;
     }
 
-    bool mergeLayer(Session* session, const SdfLayerHandle& sourceLayer, QString& error)
+    bool mergeLayer(Session* session, const SdfLayerHandle& sourceLayer, QString& error,
+                    const UsdStageRefPtr& expectedStage = {}, const UsdEditTarget& expectedTarget = {})
     {
         if (!session || !sourceLayer) {
             error = "source layer missing";
@@ -90,6 +92,10 @@ namespace {
         const UsdStageRefPtr stage = session->stageUnsafe();
         if (!stage) {
             error = "stage missing";
+            return false;
+        }
+        if (expectedStage && (stage != expectedStage || stage->GetEditTarget() != expectedTarget)) {
+            error = "stage or edit target changed";
             return false;
         }
 
@@ -362,13 +368,301 @@ namespace {
     }
 }  // namespace
 
+namespace {
+    enum class BatchMode { Merge, Flattened, Reference, Payload };
+
+    struct BatchSource {
+        QString filename;
+        SdfLayerRefPtr converted;
+        QString error;
+    };
+
+    struct CompositionBatchState {
+        UsdStageRefPtr stage;
+        UsdEditTarget target;
+        SdfLayerRefPtr before;
+        SdfLayerRefPtr after;
+        QList<SdfPath> beforeSelection;
+        QList<SdfPath> afterSelection;
+        UsdStageLoadRules beforeLoadRules;
+        UsdStageLoadRules afterLoadRules;
+    };
+
+    bool batchTargetMatches(Session* session, const CompositionBatchState& state)
+    {
+        return session->stageUnsafe() == state.stage && state.stage->GetEditTarget() == state.target
+               && state.target.GetLayer()->PermissionToEdit();
+    }
+
+    void updateBatchSelection(Session* session, const CompositionBatchState& state, bool redo)
+    {
+        bool current = false;
+        {
+            READ_LOCKER(locker, session->stageLock(), "stageLock");
+            current = batchTargetMatches(session, state);
+        }
+        if (current)
+            session->selectionList()->updatePaths(redo ? state.afterSelection : state.beforeSelection);
+    }
+
+    void restoreCompositionBatch(Session* session, const std::shared_ptr<CompositionBatchState>& state, bool redo)
+    {
+        const auto snapshot = redo ? state->after : state->before;
+        if (!session || !snapshot)
+            return;
+        command::beginDeferred(session, redo ? "Redo file import" : "Undo file import", 1);
+        command::runWorker([session, state, snapshot, redo]() {
+            bool restored = false;
+            {
+                WRITE_LOCKER(locker, session->stageLock(), "stageLock");
+                if (batchTargetMatches(session, *state)) {
+                    state->target.GetLayer()->TransferContent(snapshot);
+                    state->stage->SetLoadRules(redo ? state->afterLoadRules : state->beforeLoadRules);
+                    restored = true;
+                }
+            }
+            command::queueToSession(session, [session, state, restored, redo]() {
+                command::finishDeferred(session, restored ? "File import restored" : "Could not restore file import",
+                                        {},
+                                        restored ? Session::Notify::Status::Success : Session::Notify::Status::Error);
+                if (restored)
+                    updateBatchSelection(session, *state, redo);
+            });
+        });
+    }
+
+    Command compositionBatch(const QList<CompositionSource>& inputs, BatchMode mode, const SdfPath& targetPath = {},
+                             bool interactive = false)
+    {
+        // Providers can be Python callbacks. Convert them on the caller's
+        // thread, without interactive settings, before any stage authoring.
+        QList<BatchSource> sources;
+        for (const auto& input : inputs) {
+            BatchSource source;
+            source.filename = input.filename.isEmpty() ? QString() : fileformats::absoluteIdentifier(input.filename);
+            try {
+                if (mode == BatchMode::Merge || mode == BatchMode::Flattened) {
+                    UsdStageRefPtr converted = input.stage;
+                    if (!converted && !fileformats::isNative(source.filename)) {
+                        converted = fileformats::read(source.filename, interactive, "merge");
+                        if (!converted)
+                            continue;
+                    }
+                    if (converted) {
+                        const auto snapshot = fileformats::snapshot(converted);
+                        if (snapshot)
+                            source.converted = snapshot->GetRootLayer();
+                        else
+                            source.error = "could not snapshot converted source";
+                    }
+                }
+                else if (input.stage || !fileformats::isNative(source.filename))
+                    source.error = "references and payloads require native USD files";
+            } catch (const std::exception& error) {
+                source.error = QString::fromUtf8(error.what());
+            }
+            sources.append(source);
+        }
+        auto state = std::make_shared<CompositionBatchState>();
+        return Command(
+            [sources, mode, targetPath, state](Session* session) {
+                if (!session || sources.isEmpty())
+                    return;
+                if (state->after) {
+                    restoreCompositionBatch(session, state, true);
+                    return;
+                }
+                {
+                    READ_LOCKER(locker, session->stageLock(), "stageLock");
+                    state->stage = session->stageUnsafe();
+                    QString error;
+                    const auto layer = currentEditLayer(state->stage, error);
+                    if (!layer || !layer->PermissionToEdit()) {
+                        if (error.isEmpty())
+                            error = "edit layer is not editable";
+                        locker.unlock();
+                        session->notifyStatus(Session::Notify::Status::Error, "File import failed", error);
+                        return;
+                    }
+                    state->target = state->stage->GetEditTarget();
+                    state->beforeLoadRules = state->stage->GetLoadRules();
+                    state->before = SdfLayer::CreateAnonymous("import_before.usda");
+                    state->before->TransferContent(layer);
+                }
+                state->beforeSelection = session->selectionList()->paths();
+                command::beginDeferred(session, "Import files", static_cast<int>(sources.size()));
+                command::runWorker([session, sources, mode, targetPath, state]() {
+                    int succeeded = 0;
+                    int completed = 0;
+                    QList<SdfPath> created;
+                    const auto editLayer = state->target.GetLayer();
+                    const auto checkpoint = SdfLayer::CreateAnonymous("import_checkpoint.usda");
+                    for (const auto& source : sources) {
+                        if (session->isProgressBlockCancelled())
+                            break;
+                        {
+                            READ_LOCKER(locker, session->stageLock(), "stageLock");
+                            if (!batchTargetMatches(session, *state))
+                                break;
+                        }
+                        QString error = source.error;
+                        bool success = false;
+                        SdfPath createdPath;
+                        bool checkpointCaptured = false;
+                        UsdStageLoadRules checkpointRules;
+                        try {
+                            UsdStageRefPtr incoming;
+                            SdfLayerRefPtr layer = source.converted;
+                            if (error.isEmpty() && !layer) {
+                                incoming = UsdStage::Open(source.filename.toStdString(), mode == BatchMode::Flattened
+                                                                                             ? UsdStage::LoadAll
+                                                                                             : UsdStage::LoadNone);
+                                if (!incoming)
+                                    error = "could not open source stage";
+                                else if (mode == BatchMode::Merge)
+                                    layer = incoming->GetRootLayer();
+                                else if (mode == BatchMode::Flattened)
+                                    layer = incoming->Flatten();
+                                else if (!incoming->GetDefaultPrim())
+                                    error = "source stage has no default prim";
+                            }
+                            {
+                                READ_LOCKER(locker, session->stageLock(), "stageLock");
+                                if (!batchTargetMatches(session, *state))
+                                    break;
+                                checkpoint->TransferContent(editLayer);
+                                checkpointRules = state->stage->GetLoadRules();
+                                checkpointCaptured = true;
+                            }
+                            if (error.isEmpty()) {
+                                if (mode == BatchMode::Merge || mode == BatchMode::Flattened)
+                                    success = mergeLayer(session, layer, error, state->stage, state->target);
+                                else {
+                                    WRITE_LOCKER(locker, session->stageLock(), "stageLock");
+                                    if (!batchTargetMatches(session, *state))
+                                        break;
+                                    auto prim = state->stage->GetPrimAtPath(targetPath);
+                                    if (targetPath.IsEmpty()) {
+                                        createdPath
+                                            = stage::buildChildPath(state->stage, SdfPath::AbsoluteRootPath(),
+                                                                    QFileInfo(source.filename).completeBaseName(),
+                                                                    error);
+                                        if (!createdPath.IsEmpty())
+                                            prim = UsdGeomXform::Define(state->stage, createdPath).GetPrim();
+                                    }
+                                    if (prim && validateNotInstanceProxy(state->stage, prim.GetPath(), error)) {
+                                        const auto asset = stage::compositionAssetPath(editLayer, source.filename);
+                                        success = mode == BatchMode::Reference
+                                                      ? prim.GetReferences().AddReference(asset)
+                                                      : prim.GetPayloads().AddPayload(asset);
+                                        if (success && mode == BatchMode::Payload && !createdPath.IsEmpty())
+                                            state->stage->Load(prim.GetPath());
+                                    }
+                                    else if (error.isEmpty())
+                                        error = "target prim missing";
+                                }
+                            }
+                        } catch (const std::exception& failure) {
+                            success = false;
+                            error = QString::fromUtf8(failure.what());
+                        }
+                        if (!success && checkpointCaptured) {
+                            WRITE_LOCKER(locker, session->stageLock(), "stageLock");
+                            if (batchTargetMatches(session, *state)) {
+                                editLayer->TransferContent(checkpoint);
+                                state->stage->SetLoadRules(checkpointRules);
+                            }
+                        }
+                        if (success) {
+                            ++succeeded;
+                            if (!createdPath.IsEmpty())
+                                created.append(createdPath);
+                        }
+                        session->updateProgressNotify(
+                            Session::Notify(
+                                success ? QString("Imported %1").arg(source.filename)
+                                        : appendError(QString("Import failed: %1").arg(source.filename), error),
+                                {}, success ? Session::Notify::Status::Success : Session::Notify::Status::Error),
+                            ++completed);
+                    }
+                    bool current = false;
+                    {
+                        READ_LOCKER(locker, session->stageLock(), "stageLock");
+                        current = batchTargetMatches(session, *state);
+                        if (current) {
+                            state->after = SdfLayer::CreateAnonymous("import_after.usda");
+                            state->after->TransferContent(editLayer);
+                            state->afterLoadRules = state->stage->GetLoadRules();
+                        }
+                    }
+                    state->afterSelection = created.isEmpty() ? state->beforeSelection : created;
+                    command::queueToSession(session, [session, state, current, succeeded, completed,
+                                                      count = sources.size()]() {
+                        const auto status = succeeded == count ? Session::Notify::Status::Success
+                                            : succeeded > 0    ? Session::Notify::Status::Warning
+                                                               : Session::Notify::Status::Error;
+                        command::finishDeferred(session, QString("Imported %1 of %2 files").arg(succeeded).arg(count),
+                                                {}, status, completed);
+                        if (current)
+                            updateBatchSelection(session, *state, true);
+                    });
+                });
+            },
+            [state](Session* session) { restoreCompositionBatch(session, state, false); });
+    }
+
+    QList<CompositionSource> compositionSources(const QStringList& filenames)
+    {
+        QList<CompositionSource> sources;
+        for (const auto& filename : filenames)
+            sources.append({ filename, {} });
+        return sources;
+    }
+}  // namespace
+
 Command
-mergeStage(const QString& filename)
+mergeStage(const QStringList& filenames, bool interactive)
+{
+    return mergeStage(compositionSources(filenames), interactive);
+}
+
+Command
+mergeStage(const QList<CompositionSource>& sources, bool interactive)
+{
+    return compositionBatch(sources, BatchMode::Merge, {}, interactive);
+}
+
+Command
+mergeFlattenedStage(const QStringList& filenames, bool interactive)
+{
+    return mergeFlattenedStage(compositionSources(filenames), interactive);
+}
+
+Command
+mergeFlattenedStage(const QList<CompositionSource>& sources, bool interactive)
+{
+    return compositionBatch(sources, BatchMode::Flattened, {}, interactive);
+}
+
+Command
+addReference(const QStringList& filenames, const SdfPath& targetPath)
+{
+    return compositionBatch(compositionSources(filenames), BatchMode::Reference, targetPath);
+}
+
+Command
+addPayload(const QStringList& filenames, const SdfPath& targetPath)
+{
+    return compositionBatch(compositionSources(filenames), BatchMode::Payload, targetPath);
+}
+
+Command
+mergeStage(const QString& filename, bool interactive)
 {
     try {
         return fileformats::isNative(filename)
                    ? mergeLayerCommand(filename, false)
-                   : mergeLayerCommand({}, false, fileformats::read(filename, false, "merge"));
+                   : mergeLayerCommand({}, false, fileformats::read(filename, interactive, "merge"));
     } catch (const std::exception& error) {
         const QString message = QString::fromUtf8(error.what());
         return Command([message](Session* session) {
@@ -379,12 +673,12 @@ mergeStage(const QString& filename)
 }
 
 Command
-mergeFlattenedStage(const QString& filename)
+mergeFlattenedStage(const QString& filename, bool interactive)
 {
     try {
         return fileformats::isNative(filename)
                    ? mergeLayerCommand(filename, true)
-                   : mergeLayerCommand({}, true, fileformats::read(filename, false, "merge"));
+                   : mergeLayerCommand({}, true, fileformats::read(filename, interactive, "merge"));
     } catch (const std::exception& error) {
         const QString message = QString::fromUtf8(error.what());
         return Command([message](Session* session) {

@@ -41,8 +41,9 @@ def settings(path, operation, parent):
         from PySide6.QtWidgets import QInputDialog
     except ImportError:
         from PyQt6.QtWidgets import QInputDialog
+    remembered = stageviz.plugins.importOptions('Simple Shape')
     scale, accepted = QInputDialog.getDouble(parent, 'Import Simple Shape',
-                                            'Radius scale', 1.0, 0.001, 1000.0, 3)
+                                            'Radius scale', remembered.get('scale', 1.0), 0.001, 1000.0, 3)
     return {'scale': scale} if accepted else None
 
 

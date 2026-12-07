@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
+#include <QByteArray>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -13,8 +14,8 @@ namespace stageviz::fileformats {
  * @brief Describes a native or language-adapted file converter.
  *
  * Options are opaque provider-owned data passed from settings to conversion.
- * A missing settings result cancels the operation; noninteractive calls pass an
- * empty std::any. Loaders return USD stages; savers receive isolated USD stages
+ * A missing settings result cancels the operation; silent imports reuse the
+ * last successful options. Loaders return USD stages; savers receive isolated USD stages
  * and write external files at the supplied destinations. Callbacks may throw
  * std::exception on failure. All registry operations run on the application thread.
  */
@@ -30,7 +31,32 @@ struct Format {
     Settings settings;
     // Optional identity used to release only this provider's registrations.
     const void* provider = nullptr;
+    // Optional persistence adapters; an empty encoding keeps options session-only.
+    using EncodeOptions = std::function<std::optional<QByteArray>(const Options&)>;
+    using DecodeOptions = std::function<Options(const QByteArray&)>;
+    EncodeOptions encodeOptions;
+    DecodeOptions decodeOptions;
 };
+
+/**
+ * @brief
+ * Returns a format's remembered import options, or an empty value for defaults.
+ *
+ * Options with persistence adapters are restored through the application settings.
+ * The application thread must own all accesses to the converter registry.
+ */
+Format::Options
+importOptions(const QString& name);
+
+/**
+ * @brief
+ * Remembers import options for a registered format and persists supported values.
+ *
+ * @param name Registered converter name.
+ * @param options Values to use for subsequent silent imports.
+ */
+void
+setImportOptions(const QString& name, const Format::Options& options);
 
 /**
  * @brief Registers a converter, rejecting invalid or conflicting names/extensions.

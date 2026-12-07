@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "fileformats.h"
+#include "application.h"
+#include "settings.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMap>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScopedValueRollback>
@@ -21,6 +25,7 @@ namespace stageviz::fileformats {
 namespace {
     struct Registry {
         QList<Format> formats;
+        QMap<QString, Format::Options> importOptions;
         bool busy = false;
     };
 
@@ -88,13 +93,81 @@ namespace {
         return info.exists() ? info.canonicalFilePath() : info.absoluteFilePath();
     }
 
+    Format namedFormat(const QString& name)
+    {
+        for (const auto& format : registry().formats)
+            if (format.name == name)
+                return format;
+        throw std::invalid_argument("Unknown file format: " + name.toStdString());
+    }
+
+    QString optionsKey(const Format& format)
+    {
+        auto extensions = format.extensions;
+        extensions.sort();
+        const auto identity = (format.name + '\n' + extensions.join(';')).toUtf8();
+        return "fileFormats/importOptions/" + QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
+    }
+
+    Format::Options copyOptions(const Format& format, const Format::Options& options)
+    {
+        if (format.encodeOptions && format.decodeOptions) {
+            const auto encoded = format.encodeOptions(options);
+            if (encoded)
+                return format.decodeOptions(*encoded);
+        }
+        return options;
+    }
+
+    Settings* optionSettings()
+    {
+        return qobject_cast<Application*>(QCoreApplication::instance()) ? stageviz::settings() : nullptr;
+    }
+
     std::optional<Format::Options> settings(const Format& format, const QString& path, const QString& operation,
                                             bool interactive)
     {
-        return interactive && format.settings ? format.settings(path, operation)
-                                              : std::optional<Format::Options>(Format::Options());
+        if (interactive && format.settings)
+            return format.settings(path, operation);
+        return operation == "export" ? Format::Options() : importOptions(format.name);
     }
 }  // namespace
+
+Format::Options
+importOptions(const QString& name)
+{
+    requireThread();
+    const auto format = namedFormat(name);
+    auto& remembered = registry().importOptions;
+    if (!remembered.contains(name)) {
+        Format::Options options;
+        if (auto* stored = optionSettings(); stored && format.decodeOptions) {
+            const auto value = stored->value(optionsKey(format));
+            if (value.isValid()) {
+                try {
+                    options = format.decodeOptions(value.toByteArray());
+                } catch (const std::exception&) {
+                    // Outdated or malformed preferences fall back to defaults.
+                    stored->setValue(optionsKey(format), QVariant());
+                }
+            }
+        }
+        remembered.insert(name, options);
+    }
+    return copyOptions(format, remembered.value(name));
+}
+
+void
+setImportOptions(const QString& name, const Format::Options& options)
+{
+    requireThread();
+    const auto format = namedFormat(name);
+    registry().importOptions.insert(name, copyOptions(format, options));
+    if (auto* stored = optionSettings(); stored && format.encodeOptions && format.decodeOptions) {
+        const auto encoded = format.encodeOptions(options);
+        stored->setValue(optionsKey(format), encoded ? QVariant(*encoded) : QVariant());
+    }
+}
 
 void
 registerFormat(Format format)
@@ -134,6 +207,7 @@ unregisterFormat(const QString& name)
     auto& entries = registry().formats;
     for (qsizetype i = 0; i < entries.size(); ++i)
         if (entries[i].name == name) {
+            registry().importOptions.remove(name);
             entries.removeAt(i);
             return true;
         }
@@ -148,8 +222,10 @@ unregisterProvider(const void* provider)
         return;
     auto& entries = registry().formats;
     for (qsizetype i = entries.size(); i > 0; --i)
-        if (entries[i - 1].provider == provider)
+        if (entries[i - 1].provider == provider) {
+            registry().importOptions.remove(entries[i - 1].name);
             entries.removeAt(i - 1);
+        }
 }
 
 QList<Info>
@@ -166,6 +242,7 @@ void
 clear()
 {
     requireThread();
+    registry().importOptions.clear();
     registry().formats.clear();
 }
 
@@ -194,7 +271,7 @@ supports(const QString& filename, bool writing)
     requireThread();
     if (writing && isRemoteIdentifier(filename))
         return false;
-    
+
     if (isNative(filename)) {
         const std::string extension = extensionFor(filename).toStdString();
         return writing ? pxr::SdfFileFormat::FormatSupportsWriting(extension)
@@ -276,10 +353,14 @@ read(const QString& filename, bool interactive, const QString& operation)
     const auto options = settings(format, source, operation, interactive);
     if (!options)
         return {};
+    const auto remembered = copyOptions(format, *options);
     const auto loaded = format.loader(source, *options);
     if (!loaded)
         throw std::invalid_argument("Loader must return a valid USD stage");
-    return snapshot(loaded);
+    const auto result = snapshot(loaded);
+    if (interactive && format.settings)
+        setImportOptions(format.name, remembered);
+    return result;
 }
 
 bool

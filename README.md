@@ -14,6 +14,7 @@
 - [A viewport for looking and understanding](#a-viewport-for-looking-and-understanding)
 - [Materials should be visual](#materials-should-be-visual)
 - [Python is part of the application](#python-is-part-of-the-application)
+  - [Plugins and file formats](#plugins-and-file-formats)
 - [Stageviz + AI agents](#stageviz--ai-agents)
 - [How Stageviz is developed](#how-stageviz-is-developed)
 - [A few things Stageviz likes doing](#a-few-things-stageviz-likes-doing)
@@ -206,6 +207,18 @@ A Python script can live on the **Stageviz shelf** and become a reusable applica
 One shelf button might find empty Xforms. Another might clean an export hierarchy. Another can manage sublayers, inspect payloads, convert display colors into shared materials, validate a stage or build a completely custom Qt dialog.
 
 The shelf is deliberately simple: **if a script solves the problem, that can be the tool.**
+
+### Plugins and file formats
+
+Add loaders and savers through `stageviz.plugins` to bring other file formats
+into Open, Merge and Export. Imports become editable USD content, and multiple
+files can be merged in one undoable batch. Single-file imports can show custom
+options; batches run silently using each format's saved settings. JSON-compatible
+options persist across restarts. Reference and payload imports remain native USD operations.
+
+Register adapters in `stageviz.py` beside the executable or in your home directory
+to make them available at startup. See the [plugin guide](skills/references/python-file-formats.md)
+and [sample adapter](scripts/fileformats/simple_shapes.py) for the API and examples.
 
 ---
 
@@ -499,14 +512,3 @@ It began as a way to learn USD by building something with it. Now it is also a p
 **Open a stage. Pull it apart. Understand it. Change it. Script it. Ask an agent to build the weird tool you need today.**
 
 And hopefully make working with USD a little more enjoyable.
-
-### Plugins and file formats
-
-Register external loaders and savers with `stageviz.plugins`. Imports become
-editable USD documents; Export All, Selected and Visible can write registered
-formats. Loaders return USD stages and savers receive isolated in-memory stage
-snapshots, with no intermediate USD file cache. Optional Python/Qt settings
-callbacks run for single-file operations.
-Place `stageviz.py` beside the executable or in your home directory to
-initialize adapters before opening a document. See the [plugin guide](skills/references/python-file-formats.md)
-and [sample adapter](scripts/fileformats/simple_shapes.py).
