@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QPointer>
+#include <QStringDecoder>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -29,7 +30,18 @@
 namespace stageviz {
 
 namespace {
-
+    class ConsoleDecoder : public QStringDecoder {
+    public:
+        ConsoleDecoder()
+            : QStringDecoder(QStringDecoder::Utf8)
+        {}
+        QString finish()
+        {
+            const bool incomplete = state.remainingChars != 0;
+            resetState();
+            return incomplete ? QString(QChar::ReplacementCharacter) : QString();
+        }
+    };
     enum class WaitResult { Readable, Timeout, Closed };
 
 #ifdef Q_OS_WIN
@@ -162,6 +174,7 @@ public:
     void queueText(const QString& text);
     void drainPending();
     struct Data {
+        ConsoleDecoder decoder;
         fd_t readFd = -1;
         fd_t writeFd = -1;
         fd_t oldStdout = -1;
@@ -247,6 +260,7 @@ ConsolePrivate::start()
     }
 #endif
 
+    d.decoder.resetState();
     set_unbuffered_stdout_stderr();
     d.running = true;
     d.readerThread = std::thread([this]() { readerLoop(); });
@@ -305,6 +319,7 @@ ConsolePrivate::stop()
         d.readFd = -1;
     }
     std::lock_guard<std::mutex> guard(d.readMutex);
+    queueText(d.decoder.finish());
     d.outputFile.reset();
     d.outputFilename.clear();
 }
@@ -383,7 +398,7 @@ ConsolePrivate::drainPipe()
             d.outputFilename.clear();
             queueText(QStringLiteral("[Console] File logging stopped: %1\n").arg(error));
         }
-        queueText(QString::fromLocal8Bit(chunk, int(count)));
+        queueText(d.decoder(QByteArrayView(chunk, count)));
     }
 }
 

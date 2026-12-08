@@ -1438,6 +1438,61 @@ compositionBatchPythonApi()
 }
 
 void
+viewerDirectoryDropApi()
+{
+    class DropViewer : public stageviz::Viewer {
+    public:
+        using Viewer::dragEnterEvent;
+        using Viewer::dropEvent;
+    };
+    QTemporaryDir directory;
+    require(directory.isValid(), "directory drop fixture");
+    auto* current = stageviz::session();
+    DropViewer viewer;
+    QEventLoop settled;
+    QTimer::singleShot(100, &settled, &QEventLoop::quit);
+    settled.exec();
+    require(current->newStage(), "directory drop destination");
+    const auto original = current->stage();
+    const auto selected = current->selectionList()->paths();
+    const QString folder = directory.filePath("hello.usd");
+    require(QDir().mkpath(folder), "USD-named directory");
+    const QString child = QDir(folder).filePath("hello.usd");
+    auto fixture = UsdStage::CreateNew(child.toStdString());
+    UsdGeomCube::Define(fixture, SdfPath("/Inner"));
+    require(fixture->GetRootLayer()->Save(), "inner USD file");
+    const auto enterAccepted = [&](const QList<QUrl>& urls) {
+        QMimeData mime;
+        mime.setUrls(urls);
+        QDragEnterEvent event(QPoint(10, 10), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        viewer.dragEnterEvent(&event);
+        return event.isAccepted();
+    };
+    require(enterAccepted({ QUrl::fromLocalFile(child) }), "file inside an extension-named folder is accepted");
+    require(!enterAccepted({ QUrl::fromLocalFile(folder) }), "directory with USD extension is rejected");
+    require(!enterAccepted({ QUrl::fromLocalFile(child), QUrl::fromLocalFile(folder) }),
+            "mixed file/directory drops are rejected as a whole");
+    require(!enterAccepted({ QUrl::fromLocalFile(directory.filePath("missing.usd")) }), "missing local drop rejected");
+    require(enterAccepted({ QUrl("https://example.invalid/scene.usda") }),
+            "remote USD drops keep their existing policy");
+    bool menuShown = false;
+    QTimer::singleShot(0, &viewer, [&]() {
+        if (auto* menu = viewer.findChild<QMenu*>("fileDropMenu")) {
+            menuShown = true;
+            menu->close();
+        }
+    });
+    QMimeData mime;
+    mime.setUrls({ QUrl::fromLocalFile(folder) });
+    QDropEvent event(QPointF(10, 10), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    viewer.dropEvent(&event);
+    QCoreApplication::processEvents();
+    require(!event.isAccepted() && !menuShown, "directory drop creates no Open/Merge menu");
+    require(current->stage() == original && current->selectionList()->paths() == selected,
+            "directory drop preserves document and selection");
+}
+
+void
 viewerMultiFileDropApi()
 {
     class DropViewer : public stageviz::Viewer {
@@ -6553,6 +6608,7 @@ main(int argc, char** argv)
         { "viewport_transform_isolated_parent_api", viewportTransformIsolatedParentApi },
         { "property_matrix_summary_api", propertyMatrixSummaryApi },
         { "viewer_multi_file_drop_api", viewerMultiFileDropApi },
+        { "viewer_directory_drop_api", viewerDirectoryDropApi },
         { "composition_batch_python_api", compositionBatchPythonApi },
         { "import_options_persistence_api", importOptionsPersistenceApi },
         { "viewport_transform_clipping_api", viewportTransformClippingApi },

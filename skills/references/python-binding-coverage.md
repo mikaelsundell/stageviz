@@ -38,6 +38,9 @@ interactive keywords, defaulting to silent conversion with remembered options.
 `plugins.importOptions` and `setImportOptions` expose persistent JSON-compatible
 options to custom UIs. Opaque options remain session-only. No new module constants
 are introduced.
+`plugins.readFile` distinguishes directory inputs (`IsADirectoryError`) from
+missing files (`FileNotFoundError`), rejecting both before invoking options or
+loaders. Other non-regular local inputs raise `OSError`.
 
 `command.assign_material` shares the Material Editor and viewport assignment
 workflow. Proxy children promote to the closest non-proxy ancestor and receive

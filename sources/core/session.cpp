@@ -199,7 +199,8 @@ public:
             if (!queueDispatch || !d.parent->d.session)
                 return;
 
-            QMetaObject::invokeMethod(d.parent->d.session, [this]() { dispatchPending(); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(
+                d.parent->d.session, [this]() { dispatchPending(); }, Qt::QueuedConnection);
         }
         void layerMutingChanged(const UsdNotice::LayerMutingChanged& notice, const UsdStageWeakPtr& sender)
         {
@@ -522,6 +523,11 @@ SessionPrivate::loadFromFile(const QString& filename, Session::LoadPolicy policy
     StateTrackingBlocker stateBlocker(d.stateTrackingBlocked);
     PerfScope perfScope("session.load_file");
     const QString absFilename = fileformats::absoluteIdentifier(filename);
+    if (!fileformats::isRemoteIdentifier(absFilename) && QFileInfo(absFilename).isDir()) {
+        d.session->notifyStatus(Session::Notify::Status::Error,
+                                QString("Input path is a directory: %1").arg(absFilename));
+        return false;
+    }
     const bool imported = !fileformats::isNative(filename);
     UsdStageRefPtr openedStage;
     try {

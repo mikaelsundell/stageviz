@@ -76,6 +76,7 @@ foreach(case IN ITEMS
     save_twice_usdc
     save_failure
     console_output_file_api
+    console_utf8_api
     viewport_color_query_api
     sublayer_save
     save_as
@@ -117,6 +118,7 @@ foreach(case IN ITEMS
     session_core_api
     session_file_api
     file_format_registry_api
+    file_input_paths_api
     usd_file_format_discovery_api
     uri_identifier_api
     session_layer_colors_api
@@ -232,6 +234,7 @@ foreach(case IN ITEMS
     viewport_transform_isolated_parent_api
     property_matrix_summary_api
     viewer_multi_file_drop_api
+    viewer_directory_drop_api
     composition_batch_python_api
     import_options_persistence_api
     viewport_transform_pivot_api

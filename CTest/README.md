@@ -1398,3 +1398,19 @@ Run only this check with `python3 CTest/test_http_assets.py --app PATH
 --configuration Release --output NEW_DIRECTORY`. No NVIDIA assets or links are
 required; these are synthetic composition fixtures, not replicas of third-party
 models.
+
+Path input and console encoding regressions:
+
+- `file_input_paths_api` checks native/converter directory errors, full Unicode
+  paths, same-named inner files, and document/selection preservation.
+- `viewer_directory_drop_api` rejects local directories and missing files before
+  the drop menu, including mixed batches, while preserving remote-drop policy.
+- `console_utf8_api` drains every byte separately through two-, three-, and
+  four-byte UTF-8 sequences, verifies display signals/history and raw logs,
+  flushes truncated final characters, and checks restart isolation.
+- `testimportpaths.py` covers 20 exact Unicode/space/percent/hash path transfers
+  through Qt drops, File > Open, Session and plugin reads, native USD files inside
+  extension-named directories, and directory rejection with working undo/redo.
+- `testconsole.py` also checks the live console widget for split UTF-8 text and
+  captures its Qt state and screenshots. OS-native Explorer/Finder drags and
+  third-party CAD conversion remain separate platform/integration checks.

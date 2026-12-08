@@ -70,6 +70,10 @@ def phases(root, name, performance=False, performance_baseline=None):
     if name == 'testmatrixscrub':
         return [('setup', load + "; test=ns['MatrixScrubTest'](disposable=True); test.setup()"),
                 ('scrub', 'test.exercise()'), ('cleanup', 'test.cleanup()')]
+    if name == 'testimportpaths':
+        return [('setup', load + "; test=ns['ImportPathsTest'](disposable=True); test.setup()"),
+                ('files', 'test.exercise_files()'), ('directories', 'test.directories()'),
+                ('cleanup', 'test.cleanup()')]
     if name == 'testmultifileimports':
         return [('setup', load + "; test=ns['MultiFileImportTest'](disposable=True); test.setup()"),
                 ('dialogs', 'test.dialogs()'), ('drops', 'test.drops()'),
@@ -335,6 +339,11 @@ def run(args):
                             assert {'/asset%02d/Shape%02d' % (i, i) for i in range(10)}.issubset(paths), paths
                         elif label == 'plugins':
                             assert {'/first', '/last'}.issubset(paths), paths
+                    if name == 'testimportpaths' and label in ('files', 'directories'):
+                        path = '/NativeProbe' if label == 'files' else '/World/Keep'
+                        after['fixture'] = app.tool('stageviz_get_prim_info', {'path': path})
+                        info = json.loads(after['fixture']['result']['content'][0]['text'])
+                        assert info['defined'] and info['type'] == ('Cube' if label == 'files' else 'Xform'), info
                     if name in ('testmatrixscrub', 'testisolatedparent') and label != 'cleanup':
                         paths = ('/World/Sphere',) if name == 'testmatrixscrub' else (
                             '/World/Parent', '/World/Parent/Nested/Cube', '/World/Other')
