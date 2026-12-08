@@ -2406,6 +2406,86 @@ usdFileFormatDiscoveryApi()
 }
 
 void
+fileInputPathsApi()
+{
+    namespace formats = stageviz::fileformats;
+    QTemporaryDir directory;
+    require(directory.isValid(), "input path fixture directory");
+    int loads = 0;
+    int dialogs = 0;
+    QString loadedPath;
+    formats::Format format;
+    format.name = "Input path fixture";
+    format.extensions = { "svpath" };
+    format.settings = [&](const QString&, const QString&) -> std::optional<std::any> {
+        ++dialogs;
+        return std::any();
+    };
+    format.loader = [&](const QString& path, const std::any&) {
+        ++loads;
+        loadedPath = path;
+        auto stage = UsdStage::CreateInMemory();
+        UsdGeomCube::Define(stage, SdfPath("/Imported"));
+        return stage;
+    };
+    formats::registerFormat(format);
+    Session current;
+    require(current.newStage(), "input path destination");
+    auto keep = stageviz::newPrimPath(SdfPath("/"), "Keep", TfToken("Xform"));
+    executeCommand(keep, current);
+    const auto original = current.stage();
+    const auto selection = current.selectionList()->paths();
+    QString error;
+    QObject::connect(&current, &Session::notifyStatusChanged, &current,
+                     [&](Session::Notify::Status status, const QString& message, const QString&) {
+                         if (status == Session::Notify::Status::Error)
+                             error = message;
+                     });
+    for (const QString& name : { QString("hello.usd"), QString("hello.svpath") }) {
+        const QString folder = directory.filePath(name);
+        require(QDir().mkpath(folder), "extension-named directory");
+        const QString child = QDir(folder).filePath(name);
+        if (name.endsWith(".usd")) {
+            auto fixture = UsdStage::CreateNew(child.toStdString());
+            UsdGeomCube::Define(fixture, SdfPath("/Native"));
+            require(fixture->GetRootLayer()->Save(), "save same-named inner USD file");
+        }
+        else
+            writeFile(child, "synthetic converter input");
+        bool rejected = false;
+        try {
+            formats::read(folder, true);
+        } catch (const std::runtime_error& failure) {
+            rejected = QString::fromUtf8(failure.what()).contains("Input path is a directory:");
+        }
+        require(rejected, "native and converted directory reads report the file type");
+        require(!current.loadFromFile(folder, Session::All, true), "Session rejects directory inputs");
+        require(error.contains("Input path is a directory:") && error.contains(folder),
+                "Session reports the directory with its full path");
+        require(current.stage() == original && current.selectionList()->paths() == selection,
+                "rejected directory retains document and selection");
+        require(loads == 0 && dialogs == 0, "directories never reach converter options or loader");
+        require(bool(formats::read(child)), "same-named inner regular file remains readable");
+        loads = 0;
+    }
+    const QString unicodeFolder = directory.filePath(QString::fromUtf8("parent \xC3\xA4 # %20.svpath"));
+    require(QDir().mkpath(unicodeFolder), "Unicode extension-named parent directory");
+    const QString unicodeFile = QDir(unicodeFolder).filePath(QString::fromUtf8("part \xE4\xB8\xAD %23.svpath"));
+    writeFile(unicodeFile, "synthetic Unicode fixture");
+    require(bool(formats::read(unicodeFile)), "Unicode file imports");
+    require(loadedPath == QFileInfo(unicodeFile).canonicalFilePath(),
+            "loader receives complete canonical Unicode path");
+    bool missing = false;
+    try {
+        formats::read(directory.filePath("missing.svpath"));
+    } catch (const std::runtime_error& failure) {
+        missing = QString::fromUtf8(failure.what()).contains("Input file does not exist:");
+    }
+    require(missing, "missing-file errors remain distinct from directory errors");
+    formats::unregisterFormat(format.name);
+}
+
+void
 fileFormatRegistryApi()
 {
     namespace formats = stageviz::fileformats;
@@ -7674,6 +7754,44 @@ commandCenterPivotUsesObjectSpace()
 }
 
 void
+consoleUtf8Api()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "UTF-8 console fixture directory");
+    const QString path = directory.filePath("utf8.log");
+    stageviz::Console output;
+    QString error;
+    QString emitted;
+    QObject::connect(&output, &stageviz::Console::textAppended, &output, [&](const QString& text) { emitted += text; });
+    require(output.setOutputFile(path, false, error), "start UTF-8 capture");
+    // Force a pipe drain after every byte, including inside 2/3/4-byte sequences.
+    const QByteArray bytes("utf8:r\xC3\xA4ka \xE4\xB8\xAD \xF0\x9F\x98\x80\n");
+    for (const char byte : bytes) {
+        require(std::fwrite(&byte, 1, 1, stdout) == 1, "write UTF-8 byte");
+        require(output.setOutputFile(path, true, error), "drain byte before continuing its UTF-8 sequence");
+        QCoreApplication::processEvents();
+    }
+    output.stop();
+    QCoreApplication::processEvents();
+    require(output.text() == QString::fromUtf8(bytes) && emitted == output.text(),
+            "UTF-8 history and emitted text preserve characters across pipe reads and file switches");
+    QFile captured(path);
+    require(captured.open(QIODevice::ReadOnly) && captured.readAll() == bytes,
+            "file logging preserves raw UTF-8 bytes");
+    require(output.start(), "restart console capture");
+    std::fputs("\xE2\x82", stdout);
+    output.stop();
+    QCoreApplication::processEvents();
+    require(output.text().endsWith(QChar::ReplacementCharacter), "truncated final UTF-8 sequence is visible");
+    require(output.start(), "restart after truncated UTF-8");
+    std::fputs("fresh\n", stdout);
+    output.stop();
+    QCoreApplication::processEvents();
+    require(output.text().endsWith(QString(QChar::ReplacementCharacter) + "fresh\n"),
+            "decoder state does not leak between capture lifetimes");
+}
+
+void
 consoleOutputFileApi()
 {
     QTemporaryDir directory;
@@ -7865,6 +7983,7 @@ main(int argc, char** argv)
         { "save_twice_usdc", [] { saveTwice("usdc"); } },
         { "save_failure", saveFailure },
         { "console_output_file_api", consoleOutputFileApi },
+        { "console_utf8_api", consoleUtf8Api },
         { "viewport_color_query_api", viewportColorQueryApi },
         { "copy_transform_api", copyTransformApi },
         { "light_command_api", lightCommandApi },
@@ -7910,6 +8029,7 @@ main(int argc, char** argv)
         { "session_core_api", sessionCoreApi },
         { "session_file_api", sessionFileApi },
         { "file_format_registry_api", fileFormatRegistryApi },
+        { "file_input_paths_api", fileInputPathsApi },
         { "usd_file_format_discovery_api", usdFileFormatDiscoveryApi },
         { "uri_identifier_api", uriIdentifierApi },
         { "http_resolver_api", httpResolverApi },

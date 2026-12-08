@@ -15,11 +15,13 @@ class ConsolePrivate;
 
 /**
  * @class Console
- * @brief Read-only console backend that captures stdout/stderr.
+ * @brief
+ * Read-only console backend that captures stdout/stderr.
  *
  * The console redirects the current process standard output streams
  * and emits text as it arrives. It retains the most recent rows for display
- * when the UI view is opened.
+ * when the UI view is opened. UTF-8 display decoding preserves characters across
+ * pipe reads; file logging retains the original stream bytes.
  */
 class Console : public QObject {
     Q_OBJECT

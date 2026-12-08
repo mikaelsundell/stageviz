@@ -341,14 +341,19 @@ read(const QString& filename, bool interactive, const QString& operation)
 {
     requireIdle();
     const QString source = absolutePath(filename);
+    const QFileInfo info(source);
+    if (!isRemoteIdentifier(source) && info.isDir())
+        throw std::runtime_error("Input path is a directory: " + source.toStdString());
     if (isNative(filename)) {
         if (!supports(filename))
             throw std::invalid_argument("USD file format does not support reading");
         return pxr::UsdStage::Open(source.toStdString());
     }
     const Format format = find(source, false);
-    if (!QFileInfo(source).isFile())
+    if (!info.exists())
         throw std::runtime_error("Input file does not exist: " + source.toStdString());
+    if (!info.isFile())
+        throw std::runtime_error("Input path is not a regular file: " + source.toStdString());
     QScopedValueRollback<bool> busy(registry().busy, true);
     const auto options = settings(format, source, operation, interactive);
     if (!options)

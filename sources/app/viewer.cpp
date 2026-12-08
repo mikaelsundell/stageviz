@@ -978,6 +978,10 @@ bool
 ViewerPrivate::loadFile(const QString& fileName)
 {
     QFileInfo fileInfo(fileName);
+    if (!fileformats::isRemoteIdentifier(fileName) && fileInfo.isDir()) {
+        session()->notifyStatus(Session::Notify::Status::Error, QString("Input path is a directory: %1").arg(fileName));
+        return false;
+    }
     if (!fileformats::supports(fileName)) {
         session()->notifyStatus(Session::Notify::Status::Error,
                                 QString("Unsupported file format: %1").arg(fileInfo.suffix()));
@@ -1033,7 +1037,8 @@ ViewerPrivate::importLocations(const QMimeData* mimeData) const
     QStringList filenames;
     for (const QUrl& url : mimeData->urls()) {
         const QString filename = url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded);
-        if (filename.isEmpty() || !fileformats::supports(filename))
+        if (filename.isEmpty() || (url.isLocalFile() && !QFileInfo(filename).isFile())
+            || !fileformats::supports(filename))
             return {};
         filenames.append(filename);
     }

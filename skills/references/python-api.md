@@ -193,6 +193,8 @@ Viewport material/sidedness constants are not RenderEngine Settings objects.
   file, or `None` to stop logging. Switching or stopping drains pending native
   output before closing the previous file. Raises `OSError` if the destination
   cannot be opened; an existing destination remains active on failure.
+  Console display decodes UTF-8 incrementally across pipe reads; log files keep
+  the original bytes.
 
 `stageviz.consoleOutputFile() -> str | None`
 : Return the active absolute output filename, or `None` when disabled.
@@ -1745,6 +1747,9 @@ registrations still belong in startup scripts; preferences do not register plugi
 `readFile(path, interactive=False, operation="open") -> Usd.Stage | None`
 
 Convert one external file to an isolated, flattened, anonymous USD stage in memory.
+Missing local inputs raise `FileNotFoundError`; directories raise
+`IsADirectoryError` before options or conversion run. Other non-regular local
+inputs raise `OSError`. This does not change native USD loading through Session.
 The loader is called as `loader(filename, options)` and must return a live
 `pxr.Usd.Stage`; other return types raise TypeError. None from this function means
 options cancellation. It does not replace the active document or clear history.

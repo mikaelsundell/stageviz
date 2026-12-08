@@ -95,7 +95,11 @@ Failed conversions do not prevent importing subsequent files.
 Dropping multiple supported files offers the same merge choices. Open is enabled
 for a single file only. Reference and payload drops require native USD assets;
 without a single selected target, each asset gets its own uniquely named,
-undoable container. A drop containing unsupported files is rejected as a whole.
+undoable container. A drop containing unsupported files, missing local files, or directories is
+rejected as a whole before the action menu opens. A directory name ending in a
+supported extension does not make it an importable file; a regular file inside
+that directory remains supported. Local directory inputs to `plugins.readFile`
+raise `IsADirectoryError`, while missing files raise `FileNotFoundError`.
 The composition command owns ordered authoring, progress and cancellation;
 the viewer collects options and conversions before dispatch. Changing the stage
 or edit target stops further authoring. Undo restores the previous edit-layer

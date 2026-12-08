@@ -353,8 +353,17 @@ namespace {
             PyErr_SetString(PyExc_ValueError, "Use Session.load for native USD files");
             return nullptr;
         }
-        if (!QFileInfo(filename).isFile()) {
+        const QFileInfo info(filename);
+        if (info.isDir()) {
+            PyErr_SetString(PyExc_IsADirectoryError, filename.toUtf8().constData());
+            return nullptr;
+        }
+        if (!info.exists()) {
             PyErr_SetString(PyExc_FileNotFoundError, filename.toUtf8().constData());
+            return nullptr;
+        }
+        if (!info.isFile()) {
+            PyErr_SetString(PyExc_OSError, "Input path is not a regular file");
             return nullptr;
         }
         try {
