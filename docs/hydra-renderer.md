@@ -1,8 +1,34 @@
 # Independent Hydra rendering
 
-This branch implements phase 1: metadata-only native discovery and its embedded
-Python binding. Native render sessions, workers, buffers, and the interactive
-Python render window are **not implemented yet**. Storm rendering is unchanged.
+Stageviz provides an independent Hydra preview API. It follows the active
+viewport camera and renders the live composed USD stage, including unsaved
+geometry and light edits. The editing viewport uses Storm.
+
+## RenderMan IPR
+
+1. Install RenderMan Pro Server and configure a valid license.
+2. On Windows, build Stageviz in Release with the RenderMan 27.3 SDK present.
+   The [normal and standalone build instructions](../support/prman/README.md)
+   cover building against Stageviz's OpenUSD 25.11 installation.
+   For a full OpenUSD build, enable `PXR_BUILD_PRMAN_PLUGIN` and set
+   `RENDERMAN_LOCATION` to the SDK installation. RenderMan 27.3 uses
+   Display API v4, which adds a trailing `const pxrcore::ParamList&` parameter
+   to `DisplayHydra::Rebind`.
+3. For a standalone build, set `STAGEVIZ_PLUGIN_PATH` to the installed
+   delegate's `plugin/usd` directory. The integrated build is discovered
+   directly from the app's plugin directory.
+4. Drag [prman_ipr.py](../support/prman/prman_ipr.py) onto the Python
+   shelf and activate the new item. The script uses `RMANTREE` if it points to
+   RenderMan Pro Server and asks for the installation folder otherwise. You can
+   rename the shelf item to **RenderMan IPR**.
+
+The preview displays the CPU render delegate's color AOV and follows the active
+viewport's Light menu. Camera light, scene lights, dome light, dome background,
+and the selected HDRI update live. Ambient occlusion is a screen-space preview
+effect for delegates that expose a float depth AOV. The preview follows the
+replacement stage after New or Open. Hydra scene synchronization and frame
+readback run on the application thread. The preview copies its pixels before
+returning them to Python.
 
 ## Discovery
 
@@ -18,7 +44,10 @@ Dictionaries contain `id`, `display_name`, `library_path`, `priority`, and
 `loaded`, in Hydra registry order. `loaded` reports existing Plug library state;
 discovery does not change it. Registration does not establish compatibility,
 device support, dependencies, or licensing. No delegates are created during
-module initialization or enumeration. `HydraRenderer` cannot yet be instantiated.
+module initialization or enumeration. Construct `HydraRenderer` with a
+registered renderer ID and request frames with `render_frame(width, height)`.
+Pass `True` as the third positional argument to fit the camera framing to an
+exact render resolution, as the RenderMan IPR shelf script does.
 
 Configure `PXR_PLUGINPATH_NAME` before starting Stageviz for compatible builds.
 Do not register incompatible Maya plugins just to make RenderMan appear:
@@ -53,42 +82,19 @@ explicit IPC/synchronization design.
 
 ## Subsequent implementation phases
 
-1. Reuse Session's stage lock, stage/prims notifications, and ViewCamera's
-   GfCamera snapshot. Add a PIMPL/Data-based native session owning an independent
-   delegate, render index, scene indices, tasks, buffers, and worker. Never
-   borrow Storm resources.
-2. Integrate the installed USD 25.11 `UsdImagingCreateSceneIndices`,
-   `UsdImagingStageSceneIndex::SetStage`/`ApplyPendingUpdates`,
-   `HdRenderIndex::InsertSceneIndex`, and Hydra task/AOV APIs. Verify integration
-   against installed headers and each delegate. Avoid reusing RenderEngine's
-   configuration: its global scene-index registration can append Stageviz
-   viewport filters to other engines. Exclude those filters and auxiliary data.
-3. Serialize synchronization/execution on a native worker, using Session's read
-   lock for USD access and Hydra synchronization while editing uses the write
-   lock. Audit delegate background callbacks and thread affinity before enabling
-   it. Coalesce ordinary notices and apply incremental updates. Stage replacement
-   detaches/rebinds the chain. Shutdown joins workers before Session destruction.
-4. Define live-off behavior with an isolated in-memory stage/layer snapshot,
-   captured only on explicit sync/restart. Disabling notices while referencing
-   mutable live USD is insufficient.
-5. Resolve/map/unmap AOVs into owned CPU snapshots. Keep floats for EXR and
-   expose immutable Python bytes with size/format/generation metadata. Throttle
-   notifications to roughly 10 Hz, delivered on the Qt thread; generate previews
-   separately. Release the GIL around blocking cancellation/join operations.
-6. Extend the CPython type with real sessions once lifecycle/cancellation works.
-   Add a non-modal PySide6 window parented through Application, a Designer `.ui`
-   layout, typed options, cameras, AOVs, exposure, and native image export. Use
-   settings for output directories. USD persistence remains a separate undoable
-   authoring operation.
-7. Validate compatible RenderMan RIS first using descriptor keys. Treat XPU and
-   denoising as separate capabilities. Add lifecycle/live/buffer, Qt, embedded
-   Python, and optional RenderMan integration regressions as phases become
-   executable. Keep viewport rendering independent.
+Future work includes moving scene synchronization and buffer reads to a worker,
+adding renderer settings and AOVs, preserving floating-point buffers for
+export, and adding XPU support. A paused or manually refreshed render session
+will need an isolated scene snapshot.
 
 ## Current tests
 
 `stageviz.hydra_renderer_discovery` registers metadata for a missing library and
 checks repeated enumeration without loading it. No RenderMan or graphics context
 is required. `CTest/python/testhydrarenderer.py` checks the binding and unchanged
-USD/selection state with Qt snapshots. `python3 CTest/test_renderman_preflight.py`
+USD/selection state with Qt snapshots. Set `STAGEVIZ_TEST_HYDRA_RENDERER` to
+`HdPrmanLoaderRendererPlugin` for the RIS integration test with the delegate
+registered. It exercises the RenderMan shelf setup, geometry and light
+additions, camera motion, and light undo/redo.
+`python3 CTest/test_renderman_preflight.py`
 checks synthetic Mach-O headers and mocked compatibility inspection.

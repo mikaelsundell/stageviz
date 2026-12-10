@@ -620,7 +620,7 @@ class ViewStateDialog(QtWidgets.QDialog):
 
     def frame_all(self):
         try:
-            self._camera.frameAll()
+            self._camera.frame(self._session.boundingBox())
             self.refresh_controls()
 
         except Exception:

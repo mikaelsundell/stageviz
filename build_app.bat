@@ -243,6 +243,15 @@ set "deploy_search_paths=%prefix%;%prefix_bin%;%prefix_lib%;%prefix%\python;%pre
 
 REM directories that deploywin.py should copy as-is
 set "copy_dirs=%prefix_plugin_usd%|plugin\usd|plugins;%prefix_usd_root%|usd;%python_runtime_dir%\DLLs|DLLs;%python_runtime_dir%\Lib|Lib"
+set "copy_dirs=%copy_dirs%;%app_dir%support\fileformats|support\fileformats;%app_dir%support\python|support\python"
+set "external_dlls="
+set "hdprman_dir=%build_dir%\%current_build_type%\plugin\usd\hdprman"
+if /I "%current_build_type%"=="Release" if exist "%hdprman_dir%\hdPrmanLoader.dll" (
+    echo Including the built RenderMan Hydra delegate
+    set "copy_dirs=!copy_dirs!;%hdprman_dir%|plugin\usd\hdprman|plugins"
+    set "deploy_search_paths=!deploy_search_paths!;%hdprman_dir%"
+    set "external_dlls=libprman.dll;libpxrcore.dll;libstats.dll"
+)
 
 REM python package discovery roots
 set "python_roots=%prefix%\site-packages;%prefix_lib%\site-packages;%prefix%\Lib\site-packages;%prefix%\python;%prefix_lib%\python;%prefix%\python\Lib\site-packages;%prefix%\python\lib\site-packages;%prefix_lib%\python3.9\site-packages;%prefix%\python\lib\python3.9\site-packages"
@@ -288,6 +297,11 @@ if exist "%resources_path%" (
     echo Resources not found at %resources_path%, skipping
 )
 
+mkdir "%deploy_dir%\support\prman"
+if errorlevel 1 goto :error
+copy /Y "%app_dir%support\prman\prman_ipr.py" "%deploy_dir%\support\prman\prman_ipr.py" >nul
+if errorlevel 1 goto :error
+
 REM run windeployqt first so Qt runtime/plugins are in place
 echo Running windeployqt...
 "%windeployqt%" "%exe_path%" --dir "%deploy_dir%"
@@ -301,7 +315,8 @@ echo Running deploywin.py...
     "%deploy_search_paths%" ^
     "%copy_dirs%" ^
     "%python_roots%" ^
-    "%python_packages%"
+    "%python_packages%" ^
+    "%external_dlls%"
 if errorlevel 1 goto :error
 
 REM extract version from CMakeLists.txt

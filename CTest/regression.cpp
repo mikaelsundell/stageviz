@@ -110,6 +110,7 @@
 #include <pxr/usd/usdLux/distantLight.h>
 #include <pxr/usd/usdLux/lightAPI.h>
 #include <pxr/usd/usdLux/shapingAPI.h>
+#include <pxr/usd/usdLux/sphereLight.h>
 #include <pxr/usd/usdShade/material.h>
 #include <pxr/usd/usdShade/materialBindingAPI.h>
 #include <pxr/usd/usdShade/shader.h>
@@ -8526,6 +8527,15 @@ lightCommandApi()
                         "dome HDRI uses latitude-longitude mapping");
             }
             require(prim.HasAPI<UsdLuxShapingAPI>() == (i == 1), "spot is a shaped sphere light");
+            if (const UsdLuxSphereLight sphere { prim }) {
+                const bool isSpot = types[i] == stageviz::LightType::Spot;
+                float radius = -1.f;
+                bool treatAsPoint = isSpot;
+                require(sphere.GetRadiusAttr().Get(&radius) && radius == (isSpot ? 1.f : 0.f),
+                        "new and redone spotlights have a finite radius and point lights have zero radius");
+                require(sphere.GetTreatAsPointAttr().Get(&treatAsPoint) && treatAsPoint == !isSpot,
+                        "only point lights request point treatment");
+            }
             require(current.selectionList()->paths() == QList<SdfPath> { SdfPath("/World/Light") }, "select new light");
             undoCommand(command, current);
             require(!current.stage()->GetPrimAtPath(SdfPath("/World/Light")), "undo removes light");
@@ -8626,6 +8636,8 @@ hydraRendererDiscovery()
     require(!registered.empty(), "register metadata without loading missing library");
     const auto fixture = PlugRegistry::GetInstance().GetPluginWithName("stagevizDiscoveryFixture");
     require(fixture && !fixture->IsLoaded(), "fixture starts unloaded");
+    const stageviz::HydraRenderer preview("StagevizDiscoveryRendererPlugin");
+    require(!fixture->IsLoaded(), "constructing a preview defers loading until a frame is requested");
 
     for (int iteration = 0; iteration < 3; ++iteration) {
         const auto plugins = stageviz::HydraRenderer::availableRenderers();

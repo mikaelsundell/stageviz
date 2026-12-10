@@ -68,17 +68,21 @@ ApplicationPrivate::init()
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, path);
     }
     QStringList pluginDirs;
+#if DEPLOY_BUILD && defined(__APPLE__)
+    const QString pluginUsdDir = os::getApplicationPath() + "/PlugIns/usd";
+#elif DEPLOY_BUILD || defined(Q_OS_WIN)
+    const QString pluginUsdDir = os::getApplicationPath() + "/plugin/usd";
+#endif
+#if DEPLOY_BUILD || defined(Q_OS_WIN)
+    if (QDir(pluginUsdDir).exists())
+        pluginDirs << pluginUsdDir << pluginUsdDir + "/*/plugInfo.json";
+#endif
 #if DEPLOY_BUILD
 #    ifdef __APPLE__
-    const QString pluginUsdDir = os::getApplicationPath() + "/PlugIns/usd";
     const QString usdDir = os::getApplicationPath() + "/Frameworks/usd";
 #    else
-    const QString pluginUsdDir = os::getApplicationPath() + "/plugin/usd";
     const QString usdDir = os::getApplicationPath() + "/usd";
 #    endif
-    if (QDir(pluginUsdDir).exists())
-        pluginDirs << pluginUsdDir;
-
     if (QDir(usdDir).exists())
         pluginDirs << usdDir;
 

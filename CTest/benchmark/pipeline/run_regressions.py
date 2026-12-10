@@ -41,7 +41,7 @@ def phases(root, name, performance=False, performance_baseline=None):
     if name == 'testlayers':
         return [('suite', load + "; assert ns['_TEST_RESULT'] is True")]
     if name == 'testhydrarenderer':
-        return [('discovery', load + "; assert ns['_TEST_RESULT'] is True")]
+        return [('hydra-preview', load + "; assert ns['_TEST_RESULT'] is True")]
     if name == 'testpayloadindicator':
         return [('setup', load + "; test=ns['PayloadIndicatorTest'](disposable=True); test.setup()"),
                 ('mute', 'test.mute()'), ('structure', 'test.structure()'), ('cleanup', 'test.cleanup()')]
@@ -334,6 +334,10 @@ def run(args):
                         timeout = 120
                     result=app.python(code, timeout=timeout)
                     after=app.oracle()
+                    if name == 'testhydrarenderer' and os.environ.get('STAGEVIZ_TEST_HYDRA_RENDERER'):
+                        after['prims'] = app.tool('stageviz_list_prims', {'path': '/', 'maxDepth': 2, 'limit': 30})
+                        paths = {p['path'] for p in json.loads(after['prims']['result']['content'][0]['text'])['prims']}
+                        assert {'/IprCube', '/IprLight'}.issubset(paths), paths
                     if name == 'testmultifileimports' and label != 'cleanup':
                         after['prims'] = app.tool('stageviz_list_prims', {'path': '/', 'maxDepth': 3, 'limit': 100})
                         paths = {p['path'] for p in json.loads(after['prims']['result']['content'][0]['text'])['prims']}

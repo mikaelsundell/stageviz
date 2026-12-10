@@ -386,6 +386,12 @@ Build Release:
 call build_app.bat Release --deploy
 ```
 
+With the x64 Release OpenUSD 25.11 prefix, the build automatically picks up a
+RenderMan Pro Server 27.3 SDK from `RENDERMAN_LOCATION`, `RMANTREE`, or the
+standard Pixar install directory. Visual Studio exposes the same build as
+`stageviz_hdprman`. The deployed delegate uses a separate RenderMan Pro Server
+installation at runtime. See the [RenderMan build and runtime setup](support/prman/README.md).
+
 To debug in Visual Studio, open the solution in `build.Debug` or
 `build.Release` and choose the matching configuration. Generate each
 solution with the matching `THIRDPARTY_DIR`. Stageviz is the startup
@@ -398,6 +404,10 @@ skip CMake and compilation:
 ```shell
 call build_app.bat Release --deploy --no-build
 ```
+
+The deployment and its ZIP include the [Python shelf examples](support/python/README.md),
+the [Wavefront OBJ adapter](support/fileformats/README.md), and the RenderMan IPR
+shelf script under `support/` beside the application.
 
 ---
 

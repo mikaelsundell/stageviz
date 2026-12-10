@@ -1593,8 +1593,10 @@ Accepted case-insensitive names/aliases:
 
 ## stageviz.HydraRenderer
 
-Metadata-only Hydra renderer discovery. This type has no public constructor and
-does not yet provide rendering sessions, delegates, workers or image buffers.
+Independent live Hydra preview. Construct with `stageviz.HydraRenderer(renderer_id)`,
+using the exact registered CPU renderer ID. Construction validates registration;
+the first frame request with a stage initializes the delegate. Use preview
+instances on the Stageviz application thread.
 
 `available_renderers() -> list[dict]`
 : Static method returning registered renderer metadata in Hydra registry priority
@@ -1603,6 +1605,20 @@ does not yet provide rendering sessions, delegates, workers or image buffers.
   library state. Enumeration does not load libraries or test renderer support,
   compatibility, devices or licensing. No stage or selection edits occur and no
   new module constants are introduced. See [Hydra rendering](../../docs/hydra-renderer.md).
+
+`render_frame(width, height, fit_resolution=False) -> tuple | None`
+: Advance the renderer using the active Stageviz stage and viewport camera. The
+  default fits the camera's aspect ratio within the requested dimensions. Pass
+  `True` as the third positional argument to render at the exact requested size,
+  expanding the camera framing where needed without moving the viewport camera.
+  Dimensions must be integers from 1 through 2048. A frame is
+  `(width, height, pixels, converged)`, with immutable, tightly packed,
+  native-endian Qt RGB32 bytes for a display preview. `None` means the frame
+  is pending, the stage is busy, or there is no stage. Poll from a Qt timer in
+  an interactive tool.
+
+`close() -> None`
+: Release the renderer and its stage references. Calling again is safe.
 
 ## stageviz.RenderEngine
 
@@ -1709,8 +1725,10 @@ drags retain their existing Shift behavior. A stationary click creates no copy.
 The `new_light` command creates a standard USD light and selects it.
 Supported types are `point`, `spot`, `distant`, `rect`,
 `disk`, `cylinder`, and `dome`. Point/Spot use `SphereLight`; Spot also applies
-`ShapingAPI`. The other types map to their corresponding UsdLux schemas. Creation
-uses the current edit layer, unique sibling names, and the normal undo/redo stack.
+`ShapingAPI` and starts with a radius of `1.0` stage units. Point starts at zero
+radius with `treatAsPoint` enabled. The other types map to their corresponding
+UsdLux schemas. Creation uses the current edit layer, unique sibling names,
+and the normal undo/redo stack.
 
 ```python
 stageviz.command.new_light("/World", "Key", type="rect")

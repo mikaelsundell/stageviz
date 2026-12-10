@@ -415,6 +415,8 @@ else()
     message(WARNING "Unknown platform. ${project_name} may not be built correctly.")
 endif()
 
+add_subdirectory(support/prman)
+
 # Mirror the on-disk source layout in IDE project views (Visual Studio/Xcode).
 source_group(
     TREE "${CMAKE_SOURCE_DIR}/sources"

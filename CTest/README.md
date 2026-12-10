@@ -340,7 +340,13 @@ Qt or the viewer, and do not replace behavior regressions or graphics checks.
 `stageviz.hydra_renderer_discovery` verifies metadata-only Hydra plugin discovery,
 including repeated enumeration of a registered plugin with a missing library.
 It requires neither RenderMan nor a graphics context. The embedded companion is
-`python/testhydrarenderer.py`. Run `python3 CTest/test_renderman_preflight.py`
+`python/testhydrarenderer.py`. Set `STAGEVIZ_TEST_HYDRA_RENDERER` to a registered
+CPU renderer ID to exercise camera motion, geometry and light edits, and
+undo/redo in a disposable process. With the RenderMan RIS loader and `RMANTREE`
+set, it also exercises the shelf script's installation prompt and verifies that
+a newly created spotlight lights the scene. It covers live Light menu changes
+and verifies that an open preview switches to the replacement stage. Run
+`python3 CTest/test_renderman_preflight.py`
 from the repository root for standalone binary compatibility preflight tests.
 See [Hydra rendering](../docs/hydra-renderer.md) for the current phase boundary.
 

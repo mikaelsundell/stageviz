@@ -274,6 +274,9 @@ rendering, create `stageviz.RenderEngine()`, set its stage, size and USD camera
 path, then call `render(filename)`. That renderer has its own settings; changing
 ViewState does not configure it. Both require supported graphics facilities.
 
+For a live Hydra preview, see [Hydra rendering](../../docs/hydra-renderer.md)
+and the [RenderMan example](../../support/prman/prman_ipr.py).
+
 To collect visible objects across camera views, use the same scan and collection
 as the Edit menu: `view = stageviz.render()`, then `view.capturePaths()` after
 each view change. Read the union with `view.visibleCapturePaths()` and start over

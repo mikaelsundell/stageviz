@@ -551,7 +551,7 @@ def main():
         print(
             "Usage: python deploywin.py "
             "<path-to-exe> <destination-directory> "
-            "[search-paths] [copy-dirs] [python-roots] [python-packages]"
+            "[search-paths] [copy-dirs] [python-roots] [python-packages] [external-dlls]"
         )
         sys.exit(1)
 
@@ -566,6 +566,8 @@ def main():
     directory_specs = parse_directory_specs(sys.argv[4]) if len(sys.argv) >= 5 else []
     python_roots = split_list_arg(sys.argv[5]) if len(sys.argv) >= 6 else []
     python_packages = [item for item in (sys.argv[6].split(";") if len(sys.argv) >= 7 else []) if item.strip()]
+    if len(sys.argv) >= 8:
+        excluded_dlls.update(name.lower() for name in split_list_arg(sys.argv[7]))
 
     ensure_directory(dest_dir)
 

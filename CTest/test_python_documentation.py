@@ -25,6 +25,7 @@ class DocumentationCheckTest(unittest.TestCase):
             shutil.copyfile(documentation.ROOT / relative, target)
         # Link targets need to exist, but no implementation/data contents are used.
         for target in ("CTest/python/testbench.py",
+                       "docs/hydra-renderer.md", "support/prman/prman_ipr.py",
                        "skills/scripts/dialogs.py", "scripts/fileformats/simple_shapes.py", "scripts/stageviz.py",
                        "support/fileformats/README.md"):
             path = self.root / target

@@ -10,7 +10,7 @@
 namespace stageviz::python {
 
 /**
- * @brief Initializes the metadata-only HydraRenderer Python type.
+ * @brief Initializes the HydraRenderer Python type.
  *
  * @return True on success.
  */

@@ -408,8 +408,15 @@ build_stageviz() {
         echo "Copy release bundle: $release_bundle"
         ditto "$app_bundle" "$release_bundle"
 
+        mkdir -p "$deploy_dir/support/prman"
+        rsync -a --exclude='__pycache__' --exclude='*.pyc' \
+            "$script_dir/support/fileformats" "$script_dir/support/python" "$deploy_dir/support/"
+        cp "$script_dir/support/prman/prman_ipr.py" "$deploy_dir/support/prman/"
+
         echo "Create zip archive: $archive_file"
-        ditto -c -k --sequesterRsrc --keepParent "$release_bundle" "$archive_file"
+        local staging_archive="$build_dir/$(basename "$archive_file")"
+        ditto -c -k --sequesterRsrc "$deploy_dir" "$staging_archive"
+        mv "$staging_archive" "$archive_file"
         if [ -n "$staging_dir" ]; then
             rm -rf -- "$staging_dir"
             trap - EXIT

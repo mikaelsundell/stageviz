@@ -43,9 +43,10 @@ newLightPath(const SdfPath& parentPath, const QString& nameInput, LightType type
             case LightType::Point:
             case LightType::Spot: {
                 UsdLuxSphereLight sphere(prim);
-                sphere.CreateRadiusAttr().Set(0.f);
-                sphere.CreateTreatAsPointAttr().Set(true);
-                if (type == LightType::Spot) {
+                const bool isSpot = type == LightType::Spot;
+                sphere.CreateRadiusAttr().Set(isSpot ? 1.f : 0.f);
+                sphere.CreateTreatAsPointAttr().Set(!isSpot);
+                if (isSpot) {
                     auto shaping = UsdLuxShapingAPI::Apply(prim);
                     shaping.CreateShapingConeAngleAttr().Set(45.f);
                     shaping.CreateShapingConeSoftnessAttr().Set(.1f);

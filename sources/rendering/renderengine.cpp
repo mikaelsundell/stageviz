@@ -710,6 +710,10 @@ namespace {
                     Q_UNUSED(renderInstanceId);
                     Q_UNUSED(inputArgs);
 
+                    auto* sceneIndices = constructingSceneIndices();
+                    if (!sceneIndices)
+                        return inputScene;
+
                     // Apply document presentation overrides before merging the
                     // auxiliary scene. Viewport support content such as the grid
                     // remains outside document-specific material overrides.
@@ -718,11 +722,9 @@ namespace {
 
                     mergingSceneIndex->AddInputScene(renderSceneIndex, SdfPath::AbsoluteRootPath());
 
-                    if (SceneIndices* sceneIndices = constructingSceneIndices()) {
-                        sceneIndices->merging = mergingSceneIndex;
-                        sceneIndices->renderSceneIndex = renderSceneIndex;
-                        sceneIndices->selection.setSceneIndex(inputScene);
-                    }
+                    sceneIndices->merging = mergingSceneIndex;
+                    sceneIndices->renderSceneIndex = renderSceneIndex;
+                    sceneIndices->selection.setSceneIndex(inputScene);
 
                     return mergingSceneIndex;
                 };
@@ -955,6 +957,7 @@ RenderEngine::Private::initialize()
     auto access = deviceAccess();
 
     UsdImagingGLEngine::Parameters documentParams {};
+    documentParams.rendererPluginId = TfToken("HdStormRendererPlugin");
     documentParams.displayUnloadedPrimsWithBounds = false;
     // Stageviz has no independent polling loop for Hydra's asynchronous scene
     // processing. Keep updates synchronous so scene-index changes are fully
