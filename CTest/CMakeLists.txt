@@ -433,7 +433,14 @@ set_tests_properties(stageviz.fileformat_startup PROPERTIES LABELS "python;gui;f
 add_library(stageviz_test_uri_resolver SHARED uriresolver.cpp)
 target_compile_features(stageviz_test_uri_resolver PRIVATE cxx_std_17)
 target_include_directories(stageviz_test_uri_resolver PRIVATE "$<TARGET_PROPERTY:${project_name},INCLUDE_DIRECTORIES>")
-target_link_libraries(stageviz_test_uri_resolver PRIVATE Qt6::Core OpenUSD::OpenUSD TBB::tbb Python3::Python)
+target_link_libraries(stageviz_test_uri_resolver PRIVATE Qt6::Core OpenUSD::OpenUSD TBB::tbb)
+if(WIN32)
+    # Match the Python ABI used by the application that loads this plugin.
+    target_compile_definitions(stageviz_test_uri_resolver PRIVATE $<$<CONFIG:Debug>:BOOST_DEBUG_PYTHON=1>)
+    target_link_libraries(stageviz_test_uri_resolver PRIVATE python)
+else()
+    target_link_libraries(stageviz_test_uri_resolver PRIVATE Python3::Python)
+endif()
 add_dependencies(stageviz_tests stageviz_test_uri_resolver)
 add_test(NAME stageviz.uri_startup
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_uri_startup.py"

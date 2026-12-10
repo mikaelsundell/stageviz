@@ -66,6 +66,10 @@
 #include <pxr/base/tf/errorMark.h>
 #include <pxr/imaging/hd/materialBindingSchema.h>
 #include <pxr/imaging/hd/materialBindingsSchema.h>
+// Windows COM defines interface as a macro, but Hydra uses it as a schema token.
+#ifdef interface
+#    undef interface
+#endif
 #include <pxr/imaging/hd/materialNetworkSchema.h>
 #include <pxr/imaging/hd/materialNodeParameterSchema.h>
 #include <pxr/imaging/hd/materialNodeSchema.h>
@@ -394,7 +398,9 @@ saveRetargetIdentity()
     SdfAssetPath asset;
     require(original->GetPrimAtPath(SdfPath("/Look")).GetAttribute(TfToken("texture")).Get(&asset),
             "read original asset");
-    require(QString::fromStdString(asset.GetResolvedPath()) == dir.filePath("old/lookup.png"), "original search path");
+    require(QDir::fromNativeSeparators(QString::fromStdString(asset.GetResolvedPath()))
+                == dir.filePath("old/lookup.png"),
+            "original search path");
     int retained = 0;
     QObject::connect(&contextual, &Session::stageRetargeting,
                      [&retained](UsdStageRefPtr, bool begin, bool) { retained += begin; });
@@ -402,7 +408,8 @@ saveRetargetIdentity()
     require(contextual.stage() != original && retained == 0, "changed asset context takes the real invalidation path");
     require(contextual.stage()->GetPrimAtPath(SdfPath("/Look")).GetAttribute(TfToken("texture")).Get(&asset),
             "read new asset");
-    require(QString::fromStdString(asset.GetResolvedPath()) == dir.filePath("new/lookup.png"),
+    require(QDir::fromNativeSeparators(QString::fromStdString(asset.GetResolvedPath()))
+                == dir.filePath("new/lookup.png"),
             "destination context resolves new asset");
     for (int kind = 0; kind < 3; ++kind) {
         const QString dependency = dir.filePath(QString("nested%1.usda").arg(kind));

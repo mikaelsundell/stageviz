@@ -106,7 +106,7 @@ def run(disposable=False):
         tb.process_events(350)
         assert presentation() == before, (name, before, presentation())
         assert not session.stage().GetRootLayer().dirty
-        assert session.filename() == str(destination)
+        assert Path(session.filename()) == destination, (session.filename(), destination)
         assert session.stage().GetPrimAtPath('/Cube1')
         assert dialog().grab().save(str(directory / ('after-%d.png' % index)))
         assert tb.viewer().grab().save(str(directory / ('viewer-%d.png' % index)))

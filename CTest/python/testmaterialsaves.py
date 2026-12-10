@@ -155,7 +155,7 @@ def run(disposable=False, material_count=6, as_sublayer=False):
             else:
                 assert session.stage() == previous_stage, 'compatible save must retain the stage'
                 assert session.stage().GetRootLayer() == previous_root
-            assert session.filename() == str(destination)
+            assert Path(session.filename()) == destination, (session.filename(), destination)
             assert state.camera().cameraUp() == stageviz.CameraUpY, 'saving must preserve camera orientation'
             assert viewport.property('stageHandoffPending') is None, 'temporary buffer removed'
             immediate = viewport.grabFramebuffer().scaled(160, 120)
