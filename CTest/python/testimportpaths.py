@@ -80,10 +80,11 @@ class ImportPathsTest(_base['MultiFileImportTest']):
             inner = folder / folder.name
             inner.write_text('synthetic converter fixture')
             self.folders.append(folder)
-            expected = str(inner.resolve())
+            expected = inner.resolve()
             for route in ('drop', 'file-open', 'session', 'registry'):
                 self.reset()
                 start = len(self.loaded)
+                option_start = len(self.option_calls)
                 if route == 'drop':
                     self.drop([inner], 'dropOpen')
                 elif route == 'file-open':
@@ -93,8 +94,11 @@ class ImportPathsTest(_base['MultiFileImportTest']):
                 else:
                     isolated = stageviz.plugins.readFile(str(inner), interactive=True)
                     assert isolated.GetPrimAtPath('/Probe')
-                assert self.loaded[start:] == [expected], (label, route, self.loaded[start:])
-                assert self.option_calls[-1] == (expected, 'open')
+                loaded = self.loaded[start:]
+                options = self.option_calls[option_start:]
+                assert [Path(path) for path in loaded] == [expected], (label, route, loaded)
+                assert [(Path(path), operation) for path, operation in options] == [(expected, 'open')], (
+                    label, route, options)
                 if route != 'registry':
                     assert stageviz.session().stage().GetPrimAtPath('/Probe')
                 self.results.append(dict(case=label, route=route, loader_exact=True))

@@ -212,7 +212,8 @@ public:
             if (!queueDispatch || !d.parent->d.session)
                 return;
 
-            QMetaObject::invokeMethod(d.parent->d.session, [this]() { dispatchPending(); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(
+                d.parent->d.session, [this]() { dispatchPending(); }, Qt::QueuedConnection);
         }
         void layerMutingChanged(const UsdNotice::LayerMutingChanged& notice, const UsdStageWeakPtr& sender)
         {

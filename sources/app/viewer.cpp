@@ -2036,8 +2036,9 @@ ViewerPrivate::populateSelectionTypes(QMenu* menu, bool invert)
         QAction* action = menu->addAction(label);
         action->setData(true);
         action->setObjectName(prefix + name);
-        connect(action, &QAction::triggered, this,
-                [this, invert, type]() { selectInDomain({ SelectionDomain::Kind::PrimType, type }, invert); });
+        connect(action, &QAction::triggered, this, [this, invert, type]() {
+            selectInDomain({ SelectionDomain::Kind::PrimType, type }, invert);
+        });
     };
     for (const QString& type : types)
         addType(type, QStringLiteral("Type_") + type, TfToken(type.toStdString()));

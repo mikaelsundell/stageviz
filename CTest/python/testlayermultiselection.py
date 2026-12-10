@@ -55,16 +55,18 @@ class LayerMultiSelectionTest(_base['ViewportTest']):
 
     def row(self, path):
         QtCore, _, _, QtWidgets = tb.qt()
+        local_path = Path(path)
         it = QtWidgets.QTreeWidgetItemIterator(self.tree())
         while it.value():
-            if str(it.value().data(0, QtCore.Qt.ItemDataRole.UserRole + 1)) == Path(path).as_posix():
+            identifier = str(it.value().data(0, QtCore.Qt.ItemDataRole.UserRole + 1))
+            if identifier == str(path) or (local_path.is_absolute() and Path(identifier) == local_path):
                 return it.value()
             it += 1
         raise AssertionError('missing layer row ' + str(path))
 
     def selected(self):
         QtCore, _, _, _ = tb.qt()
-        return {str(row.data(0, QtCore.Qt.ItemDataRole.UserRole + 1)) for row in self.tree().selectedItems()}
+        return {Path(row.data(0, QtCore.Qt.ItemDataRole.UserRole + 1)) for row in self.tree().selectedItems()}
 
     def click(self, path, modifiers=None):
         QtCore, _, QtTest, _ = tb.qt()
@@ -163,16 +165,16 @@ class LayerMultiSelectionTest(_base['ViewportTest']):
         assert self.tree().selectionMode() == QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection
         self.click(self.first)
         self.click(self.second, QtCore.Qt.KeyboardModifier.ControlModifier)
-        assert self.selected() == {self.first.as_posix(), self.second.as_posix()}, self.selected()
+        assert self.selected() == {self.first, self.second}, self.selected()
         self.click(self.first)
         self.click(self.second, QtCore.Qt.KeyboardModifier.ShiftModifier)
-        assert self.selected() == {self.first.as_posix(), self.child.as_posix(), self.second.as_posix()}, self.selected()
+        assert self.selected() == {self.first, self.child, self.second}, self.selected()
         self.click(self.child, QtCore.Qt.KeyboardModifier.ControlModifier)
-        assert self.selected() == {self.first.as_posix(), self.second.as_posix()}
+        assert self.selected() == {self.first, self.second}
         stageviz.command.set_edit_layer(self.second.as_posix())
         assert tb.wait_for_commands()
-        assert stageviz.session().editLayer() == self.second.as_posix()
-        assert self.selected() == {self.first.as_posix(), self.second.as_posix()}
+        assert Path(stageviz.session().editLayer()) == self.second
+        assert self.selected() == {self.first, self.second}
         assert not QtGui.QIcon(stageviz.UI().iconPath(stageviz.UI.IconRole.EditLayer)).isNull()
         active_icon = self.row(self.second).icon(0).pixmap(24, 24).toImage()
         normal_icon = self.row(self.first).icon(0).pixmap(24, 24).toImage()
@@ -199,11 +201,11 @@ class LayerMultiSelectionTest(_base['ViewportTest']):
         assert not menu['layerSetEdit']['enabled']
         assert menu['layerMute']['text'] == 'Mute layers'
         assert set(stageviz.session().paths()) == {'/First', '/Shared', '/Second'}
-        assert self.selected() == {self.first.as_posix(), self.second.as_posix()}
+        assert self.selected() == {self.first, self.second}
         self.snapshot('layer_multi_selected')
         # Right-clicking an unselected layer replaces the previous selection.
         self.menu(path=self.child)
-        assert self.selected() == {self.child.as_posix()}
+        assert self.selected() == {self.child}
         self.click(self.first)
         self.click(self.second, QtCore.Qt.KeyboardModifier.ControlModifier)
 
@@ -220,7 +222,7 @@ class LayerMultiSelectionTest(_base['ViewportTest']):
              lambda: not stage.IsLayerMuted(self.first.as_posix()) and not stage.IsLayerMuted(self.second.as_posix()))):
             self.menu(action)
             assert changed()
-            assert self.selected() == {self.first.as_posix(), self.second.as_posix()}
+            assert self.selected() == {self.first, self.second}
             stageviz.command.undo()
             assert tb.wait_for_commands()
             assert restored()
@@ -234,7 +236,8 @@ class LayerMultiSelectionTest(_base['ViewportTest']):
         self.menu('layerColor', color='#38b75e')
         assert session.saveState(str(state_file))
         colors = json.loads(state_file.read_text())['layerColors']
-        assert colors == {self.first.as_posix(): '#ff38b75e', self.second.as_posix(): '#ff38b75e'}, colors
+        assert {Path(path): color for path, color in colors.items()} == {
+            self.first: '#ff38b75e', self.second: '#ff38b75e'}, colors
         self.menu('layerClearColor')
         assert session.saveState(str(state_file))
         assert not json.loads(state_file.read_text()).get('layerColors')

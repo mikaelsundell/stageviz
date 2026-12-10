@@ -35,7 +35,7 @@ class ChangesDialogTest(_base['ViewportTest']):
             assert tb.wait_for_commands()
             stageviz.command.set_edit_layer(filename.as_posix())
             assert tb.wait_for_commands()
-            assert stageviz.session().editLayer() == filename.as_posix()
+            assert Path(stageviz.session().editLayer()) == filename
             stageviz.command.new_prim(parent, 'Edited', 'Xform')
             assert tb.wait_for_commands()
             stageviz.command.set_edit_layer(stageviz.session().stage().GetRootLayer().identifier)
@@ -193,8 +193,10 @@ class ChangesDialogTest(_base['ViewportTest']):
         parent_layer = Sdf.Layer.Find(parent.as_posix())
         parent_layer.SetPermissionToSave(False)
         rows = self.review()[0]
-        assert self.hierarchy[child.as_posix()] == parent.as_posix()
-        assert self.hierarchy[parent.as_posix()] == session.stage().GetRootLayer().identifier
+        hierarchy = {Path(identifier): owner for identifier, owner in self.hierarchy.items()
+                     if identifier and Path(identifier).is_absolute()}
+        assert Path(hierarchy[child]) == parent
+        assert hierarchy[parent] == session.stage().GetRootLayer().identifier
         assert any(row[0] == parent.name and row[4] == 'Unchanged' for row in rows)
         parent_layer.SetPermissionToSave(True)
         assert session.load(self.named.as_posix())

@@ -451,7 +451,8 @@ MaterialRendererPrivate::shutdown()
         return;
     ++d.generation;
     // Graphics objects die on their owning thread before the GUI surface dies.
-    QMetaObject::invokeMethod(d.worker, [this]() { reset(); }, Qt::BlockingQueuedConnection);
+    QMetaObject::invokeMethod(
+        d.worker, [this]() { reset(); }, Qt::BlockingQueuedConnection);
     d.renderThread.quit();
     d.renderThread.wait();
     d.worker = nullptr;
@@ -1254,7 +1255,8 @@ MaterialRenderer::clear()
     p->d.processScheduled = false;
     setProperty("swatchWorkerBusy", false);
     if (p->d.worker)
-        QMetaObject::invokeMethod(p->d.worker, [this]() { p->reset(); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(
+            p->d.worker, [this]() { p->reset(); }, Qt::QueuedConnection);
 }
 
 void

@@ -121,7 +121,7 @@ def run(disposable=False):
         QtWidgets.QApplication.setAttribute(attribute, original)
     assert modal_seen and all(modal_seen) and not failures, (modal_seen, failures)
     assert tb.wait_until(editor.isVisible)
-    assert session.filename() == str(directory / 'resaved.usda'), session.filename()
+    assert Path(session.filename()) == directory / 'resaved.usda', session.filename()
     check('modal-save-as')
 
     editor.hide()

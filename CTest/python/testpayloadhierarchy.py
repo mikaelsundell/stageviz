@@ -383,7 +383,7 @@ class PayloadHierarchyTest:
         renamed = '/World/RegionA/VehicleRenamed'
         moved = '/World/RegionA/MoveTarget/VehicleRenamed'
         self.command('set_edit_layer', (self.directory / 'layout_0.usda').as_posix())
-        assert stageviz.session().editLayer() == (self.directory / 'layout_0.usda').as_posix()
+        assert Path(stageviz.session().editLayer()) == self.directory / 'layout_0.usda'
         stageviz.command.rename_path(self.first, 'VehicleRenamed')
         assert tb.wait_for_commands(timeout=120)
         assert self.index(self.first) is None and self.loaded(renamed)
@@ -420,7 +420,7 @@ class PayloadHierarchyTest:
         outside = '/World/RegionB/Vehicle03'
         self.command('load_payloads', [self.first, self.second, self.proxy, outside])
         self.command('set_edit_layer', (self.directory / 'layout_0.usda').as_posix())
-        assert stageviz.session().editLayer() == (self.directory / 'layout_0.usda').as_posix()
+        assert Path(stageviz.session().editLayer()) == self.directory / 'layout_0.usda'
         leaves = [self.nested + '/Cube_000', self.sibling + '/Cube_001', self.proxy + '/Bolts/Cube_000']
         self.command('select_paths', leaves)
         _, QtGui, _, _ = tb.qt()

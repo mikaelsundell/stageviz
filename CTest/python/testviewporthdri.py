@@ -61,15 +61,20 @@ class ViewportHdriTest(_base["ViewportTest"]):
         return count
 
     def modes(self):
+        def converged():
+            viewport = self.viewport()
+            viewport.repaint()
+            return (viewport.property("renderConverged") and viewport.property("pendingMaterials") == 0)
+
         checked = 0
         for kind, opacity, filename in self.fixtures:
             assert stageviz.session().loadFromFile(filename)
             state = stageviz.session().viewState()
-            state.setMaterialMode(0)
+            state.setMaterialMode(stageviz.MaterialAll)
             state.setSceneMaterialsEnabled(True)
             state.setGridEnabled(True)
             state.setAmbientOcclusionEnabled(False)
-            state.setComplexityLevel(2)
+            state.setComplexityLevel(stageviz.ComplexityHigh)
             state.camera().setAspectRatioLocked(False)
             tb.trigger_action("displayFrameAll")
             state.camera().distance(1.8)
@@ -79,18 +84,18 @@ class ViewportHdriTest(_base["ViewportTest"]):
                 for camera, dome in ((True, False), (False, True), (True, True)):
                     state.setDefaultCameraLightEnabled(camera)
                     state.setDefaultDomeLightEnabled(dome)
-                    for mode in (0, 1):
+                    for mode in (stageviz.RenderShaded, stageviz.RenderWireframe):
                         state.setRenderMode(mode)
                         for background in (False, True):
                             state.setDomeLightCameraVisibility(background)
-                            tb.process_events(100)
                             label = f"{kind}_{opacity}_texture{texture_index}_camera{int(camera)}_dome{int(dome)}_mode{mode}_bg{int(background)}"
+                            assert tb.wait_until(converged, timeout=60), (label, "viewport did not converge")
                             image = self.viewport().grab().toImage()
                             assert image.save(str(self.directory / (label + ".png")))
                             count = self.red_pixels(image)
                             if opacity > 0:
                                 assert count > 30, (label, "object disappeared", count)
-                            elif mode == 0:
+                            elif mode == stageviz.RenderShaded:
                                 assert count == 0, (label, "zero opacity must hide the surface", count)
                             checked += 1
             self.snapshot(f"{kind}_{opacity}_complete")
