@@ -148,6 +148,7 @@
 #include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/cube.h>
 #include <pxr/usd/usdGeom/mesh.h>
+#include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdGeom/sphere.h>
 #include <pxr/usd/usdGeom/subset.h>
 #include <pxr/usd/usdGeom/xform.h>
@@ -560,6 +561,11 @@ materialHandoffApi()
         draw();
     const QColor before = draw();
     require(before.red() > before.blue() + 100, "initial material is visibly red");
+    for (const auto& axis : { UsdGeomTokens->z, UsdGeomTokens->y, UsdGeomTokens->z }) {
+        require(UsdGeomSetStageUpAxis(stage, axis), "author stage up-axis metadata");
+        require(draw() == before && engine.pendingMaterialCount() == 0,
+                "the first frame after an up-axis change retains prepared material shading");
+    }
     binding.Bind(blue);
     require(binding.ComputeBoundMaterial().GetPath() == blue.GetPath(), "USD already contains the new binding");
     const QColor handoff = draw();
@@ -594,6 +600,14 @@ materialHandoffApi()
         }
         require(draw() == after && !engine.pendingMaterialCount(), "warm restoration converges to the same material");
     }
+    require(UsdGeomSetStageUpAxis(stage, UsdGeomTokens->y), "change up axis alongside a material edit");
+    const UsdShadeMaterialBindingAPI restoredBinding(stage->GetPrimAtPath(SdfPath("/Model/Cube")));
+    const auto restoredRed = UsdShadeMaterial::Get(stage, SdfPath("/Model/Materials/Red"));
+    require(restoredBinding.Bind(restoredRed), "change the material before Hydra processes the up-axis edit");
+    for (int i = 0; i < 8; ++i)
+        draw();
+    require(draw() == before && !engine.pendingMaterialCount(),
+            "an up-axis edit does not swallow pending material edits");
     engine.reset();
 }
 
