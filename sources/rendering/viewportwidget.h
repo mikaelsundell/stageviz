@@ -317,7 +317,14 @@ public:
      */
 
     /**
-     * @brief Updates the primary USD stage used for rendering.
+     * @brief
+     * Preserves renderer resources during a verified equivalent save retarget.
+     */
+    void retargetStage(UsdStageRefPtr stage, bool begin, bool equivalent);
+
+    /**
+     * @brief
+     * Updates the primary USD stage used for rendering.
      *
      * @param stage USD stage to render.
      */
@@ -414,6 +421,17 @@ Q_SIGNALS:
      * @param elapsed Rendering time in milliseconds.
      */
     void renderReady(qint64 elapsed);
+
+    /**
+     * @brief
+     * Reports remaining material preparation and viewport convergence after a frame.
+     *
+     * @param pending Number of materials awaiting presentation.
+     * @param total Number of bound materials.
+     * @param ready Whether the viewport has converged with no pending materials.
+     * @param elapsed Time spent rendering this frame in milliseconds.
+     */
+    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed);
 
     /**
      * @brief Emitted when a visible-prim capture has finished.

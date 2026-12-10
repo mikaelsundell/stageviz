@@ -15,18 +15,24 @@
 #include "rendersceneindex.h"
 #include "renderselection.h"
 #include "rendertask.h"
+#include "shadercachehgi.h"
 #include "ui.h"
 #include <QColorSpace>
+#include <QElapsedTimer>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
+#include <QOpenGLExtraFunctions>
 #include <QOpenGLFramebufferObject>
 #include <QOpenGLFramebufferObjectFormat>
 #include <QOpenGLFunctions>
+#include <QPointer>
 #include <QScopeGuard>
 #include <QSurfaceFormat>
 #include <QtGui/qopengl.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -34,6 +40,7 @@
 #include <optional>
 #include <pxr/base/gf/rotation.h>
 #include <pxr/base/gf/vec2d.h>
+#include <pxr/base/tf/pyLock.h>
 #include <pxr/base/vt/array.h>
 #include <pxr/base/work/loops.h>
 #include <pxr/imaging/cameraUtil/framing.h>
@@ -46,6 +53,7 @@
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/mergingSceneIndex.h>
 #include <pxr/imaging/hd/renderIndex.h>
+#include <pxr/imaging/hd/resourceRegistry.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
 #include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
@@ -58,8 +66,11 @@
 #include <pxr/imaging/hdx/tokens.h>
 #include <pxr/imaging/hgi/hgi.h>
 #include <pxr/imaging/hgi/tokens.h>
+#include <pxr/imaging/hgiGL/hgi.h>
+#include <pxr/usd/ar/packageUtils.h>
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/gprim.h>
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/metrics.h>
@@ -82,6 +93,107 @@ PXR_NAMESPACE_USING_DIRECTIVE
 namespace stageviz {
 
 namespace {
+
+    class RenderDevice final {
+    public:
+        void observeTexture(const SdfAssetPath& asset)
+        {
+            const std::string path = asset.GetResolvedPath().empty() ? asset.GetAssetPath() : asset.GetResolvedPath();
+            if (path.empty())
+                return;
+            const std::string file = ArIsPackageRelativePath(path) ? ArSplitPackageRelativePathOuter(path).first : path;
+            const QFileInfo info(QString::fromStdString(file));
+            const auto signature = std::make_tuple(info.exists(), info.size(), info.lastModified().toMSecsSinceEpoch());
+            const auto epoch = d.assetEpoch.load();
+            const std::lock_guard lock(d.assetMutex);
+            const auto [it, inserted] = d.assets.try_emplace(path, Asset { signature, epoch });
+            if (!inserted && (it->second.signature != signature || (!info.exists() && it->second.epoch != epoch))) {
+                // ReloadResource only queues a path in Storm's concurrent dirty
+                // texture list; the owning render operation commits it later.
+                if (d.registry)
+                    d.registry->ReloadResource(HdResourceTypeTokens->texture, path);
+                it->second = { signature, epoch };
+            }
+        }
+        ~RenderDevice()
+        {
+            if (d.fence && QOpenGLContext::currentContext())
+                QOpenGLContext::currentContext()->extraFunctions()->glDeleteSync(d.fence);
+            d.registry.reset();
+            d.shaderCache.reset();
+            d.hgi.reset();
+        }
+        struct Asset {
+            std::tuple<bool, qint64, qint64> signature;
+            uint64_t epoch;
+        };
+        struct Data {
+            std::recursive_mutex mutex;
+            HgiUniquePtr hgi;
+            std::unique_ptr<ShaderCacheHgi> shaderCache;
+            HdResourceRegistrySharedPtr registry;
+            GLsync fence = nullptr;
+            QPointer<QOpenGLContext> lastContext;
+            size_t depth = 0;
+            std::mutex assetMutex;
+            std::map<std::string, Asset> assets;
+            std::atomic<uint64_t> assetEpoch { 0 };
+        } d;
+    };
+
+    std::shared_ptr<RenderDevice> deviceForContext(QOpenGLContext* context)
+    {
+        if (!context)
+            return {};
+        static std::mutex mutex;
+        static std::map<QOpenGLContextGroup*, std::weak_ptr<RenderDevice>> devices;
+        const std::lock_guard lock(mutex);
+        auto& weak = devices[context->shareGroup()];
+        if (auto existing = weak.lock())
+            return existing;
+        auto device = std::make_shared<RenderDevice>();
+        weak = device;
+        return device;
+    }
+
+    // Both backends require serialized submission. OpenGL additionally needs a
+    // GPU-side fence when the producer changes contexts in the Qt share group.
+    class RenderDeviceAccess final {
+    public:
+        explicit RenderDeviceAccess(const std::shared_ptr<RenderDevice>& device)
+            : d { device, device ? std::unique_lock(device->d.mutex) : std::unique_lock<std::recursive_mutex>() }
+        {
+            if (!d.device)
+                return;
+            if (d.device->d.depth++ == 0 && dynamic_cast<HgiGL*>(d.device->d.hgi.get()) && d.device->d.fence
+                && QOpenGLContext::currentContext()) {
+                auto* functions = QOpenGLContext::currentContext()->extraFunctions();
+                if (d.device->d.lastContext != QOpenGLContext::currentContext())
+                    functions->glWaitSync(d.device->d.fence, 0, GL_TIMEOUT_IGNORED);
+                functions->glDeleteSync(d.device->d.fence);
+                d.device->d.fence = nullptr;
+            }
+        }
+        RenderDeviceAccess(RenderDeviceAccess&&) = default;
+        ~RenderDeviceAccess()
+        {
+            if (!d.device || !d.lock.owns_lock())
+                return;
+            if (--d.device->d.depth == 0 && dynamic_cast<HgiGL*>(d.device->d.hgi.get())
+                && QOpenGLContext::currentContext()) {
+                auto* functions = QOpenGLContext::currentContext()->extraFunctions();
+                d.device->d.fence = functions->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                functions->glFlush();
+                d.device->d.lastContext = QOpenGLContext::currentContext();
+            }
+        }
+
+    private:
+        struct Data {
+            std::shared_ptr<RenderDevice> device;
+            std::unique_lock<std::recursive_mutex> lock;
+        } d;
+    };
 
     class OpenGLContextRestore final {
     public:
@@ -286,6 +398,9 @@ namespace {
 
         HdRenderIndex* renderIndex() { return _GetRenderIndex(); }
 
+        void rebindStage() { _isPopulated = false; }
+
+
         Hgi* hgi()
         {
             if (!_GetRenderIndex())
@@ -293,6 +408,14 @@ namespace {
             // GetHgi() only returns UsdImagingGLEngine's owned Hgi. A shared
             // driver is supplied externally and remains in _hgiDriver.
             return _hgiDriver.driver.IsHolding<Hgi*>() ? _hgiDriver.driver.UncheckedGet<Hgi*>() : GetHgi();
+        }
+
+        void setPresentationDriver(Hgi* backend)
+        {
+            // Storm captured its registry Hgi during construction. RenderIndex
+            // keeps pointers to this driver record, so Hdx tasks now see the
+            // concrete backend required by native presentation interop.
+            _hgiDriver.driver = VtValue(backend);
         }
 
         const HdRprimCollection& renderCollection() const { return _renderCollection; }
@@ -620,6 +743,9 @@ public:
     explicit Private(ContextMode mode) { d.contextMode = mode; }
 
     bool ensureCurrentContext();
+    RenderDeviceAccess deviceAccess();
+    void selectDeviceContext();
+    void releaseDeviceContext();
     bool initialize();
     void resetEngine(bool resetAuxiliary = true);
     void reset();
@@ -679,6 +805,12 @@ public:
         std::vector<SelectionProxyTarget> cachedLeadProxyTargets;
         bool selectionCacheValid = false;
         uint64_t cachedSelectionMappingGeneration = 0;
+        bool progressiveMaterials = false;
+        bool materialTopologyDirty = true;
+        bool stageRetargeting = false;
+        bool hasMaterialX = false;
+        size_t preparingMaterials = 0;
+        std::vector<uint64_t> preparedShaderFunctions;
         bool interactiveNavigation = false;
         QColor selectionColor = ui()->color(UI::ColorRole::Selection);
         QColor secondarySelectionColor = ui()->color(UI::ColorRole::SelectionAlt);
@@ -696,15 +828,19 @@ public:
         int captureVisibleGridSize = 4;
         SdfPathVector capturedVisiblePaths;
         UsdImagingGLRenderParams params;
-        HgiUniquePtr sharedDocumentHgi;
+        std::shared_ptr<RenderDevice> device;
+        HgiGLContextArenaHandle contextArena;
+        VtDictionary cachedRenderStats;
         std::unique_ptr<ImagingGLEngine> engine;
         std::unique_ptr<ImagingGLEngine> cachedEngine;
+        std::vector<std::unique_ptr<ImagingGLEngine>> retiredEngines;
         std::unique_ptr<ImagingGLEngine> auxiliaryEngine;
         std::unique_ptr<ImagingGLEngine> gizmoEngine;
         bool gizmoRendered = false;
         bool gizmoWarmed = false;
         std::unique_ptr<QOpenGLContext> offscreenContext;
         std::unique_ptr<QOffscreenSurface> offscreenSurface;
+        QOffscreenSurface* borrowedSurface = nullptr;
     } d;
 };
 
@@ -722,12 +858,15 @@ RenderEngine::Private::ensureCurrentContext()
         format.setAlphaBufferSize(8);
         format.setColorSpace(QColorSpace::SRgb);
 
-        d.offscreenSurface = std::make_unique<QOffscreenSurface>();
-        d.offscreenSurface->setFormat(format);
-        d.offscreenSurface->create();
-
-        if (!d.offscreenSurface->isValid())
+        if (!d.borrowedSurface) {
+            d.offscreenSurface = std::make_unique<QOffscreenSurface>();
+            d.offscreenSurface->setFormat(format);
+            d.offscreenSurface->create();
+        }
+        auto* surface = d.borrowedSurface ? d.borrowedSurface : d.offscreenSurface.get();
+        if (!surface || !surface->isValid())
             return false;
+        format = surface->format();
 
         d.offscreenContext = std::make_unique<QOpenGLContext>();
         d.offscreenContext->setFormat(format);
@@ -741,17 +880,21 @@ RenderEngine::Private::ensureCurrentContext()
         }
     }
 
-    return d.offscreenContext->makeCurrent(d.offscreenSurface.get());
+    return d.offscreenContext->makeCurrent(d.borrowedSurface ? d.borrowedSurface : d.offscreenSurface.get());
 }
 
 bool
 RenderEngine::Private::initialize()
 {
+    TfPyEnsureGILUnlockedObj allowPythonThreads;
     if (d.engine && (d.contextMode == ContextMode::Offscreen || (d.auxiliaryEngine && d.gizmoEngine)))
         return true;
 
     if (!ensureCurrentContext())
         return false;
+    if (!d.device)
+        d.device = deviceForContext(QOpenGLContext::currentContext());
+    auto access = deviceAccess();
 
     UsdImagingGLEngine::Parameters documentParams {};
     documentParams.displayUnloadedPrimsWithBounds = false;
@@ -760,20 +903,28 @@ RenderEngine::Private::initialize()
     // applied during PrepareBatch before dependent work such as selection mapping.
     documentParams.allowAsynchronousSceneProcessing = false;
 
-    // Full and isolated documents keep independent scene indices but share
-    // their Hgi so Storm can reuse shader and geometry resource registries.
-    if (!d.sharedDocumentHgi)
-        d.sharedDocumentHgi = Hgi::CreatePlatformDefaultHgi();
-    if (!d.sharedDocumentHgi)
+    // Viewports and previews in a Qt share group use one Storm resource domain.
+    // Submission is serialized; each GL context keeps its own container arena.
+    if (!d.device->d.hgi)
+        d.device->d.hgi = Hgi::CreatePlatformDefaultHgi();
+    if (!d.device->d.hgi)
         return false;
+    if (!d.device->d.shaderCache)
+        d.device->d.shaderCache = std::make_unique<ShaderCacheHgi>(d.device->d.hgi.get());
+    selectDeviceContext();
     documentParams.driver.name = HgiTokens->renderDriver;
-    documentParams.driver.driver = VtValue(d.sharedDocumentHgi.get());
+    documentParams.driver.driver = VtValue(static_cast<Hgi*>(d.device->d.shaderCache.get()));
     if (!d.engine)
         d.engine = std::make_unique<ImagingGLEngine>(documentParams);
+    d.engine->setPresentationDriver(d.device->d.hgi.get());
     if (!d.engine->hgi()) {
         d.engine.reset();
         return false;
     }
+    if (!d.device->d.registry)
+        d.device->d.registry = d.engine->renderIndex()->GetResourceRegistry();
+    // Retire old indices only after the replacement acquired the live registry.
+    d.retiredEngines.clear();
 
     // Transform handles remain a separate final presentation pass. Selection
     // is handled by the Stageviz RenderTask as a screen-space outline.
@@ -812,6 +963,7 @@ RenderEngine::Private::initialize()
 void
 RenderEngine::Private::resetEngine(bool resetAuxiliary)
 {
+    d.preparedShaderFunctions.clear();
     d.deferredDocumentWarmup.reset();
     d.deferredAuxiliaryWarmup.reset();
     if (!d.engine && !d.cachedEngine && !d.auxiliaryEngine && !d.gizmoEngine)
@@ -835,8 +987,10 @@ RenderEngine::Private::resetEngine(bool resetAuxiliary)
             d.gizmoEngine.reset();
             d.auxiliaryEngine.reset();
         }
-        d.cachedEngine.reset();
-        d.engine.reset();
+        if (d.cachedEngine)
+            d.retiredEngines.push_back(std::move(d.cachedEngine));
+        if (d.engine)
+            d.retiredEngines.push_back(std::move(d.engine));
         return;
     }
 
@@ -844,13 +998,17 @@ RenderEngine::Private::resetEngine(bool resetAuxiliary)
         d.gizmoEngine.reset();
         d.auxiliaryEngine.reset();
     }
-    d.cachedEngine.reset();
-    d.engine.reset();
+    if (d.cachedEngine)
+        d.retiredEngines.push_back(std::move(d.cachedEngine));
+    if (d.engine)
+        d.retiredEngines.push_back(std::move(d.engine));
 }
 
 void
 RenderEngine::Private::reset()
 {
+    d.preparedShaderFunctions.clear();
+    TfPyEnsureGILUnlockedObj allowPythonThreads;
     d.deferredDocumentWarmup.reset();
     d.deferredAuxiliaryWarmup.reset();
     d.gizmoRendered = false;
@@ -859,18 +1017,23 @@ RenderEngine::Private::reset()
         {
             OpenGLContextRestore contextRestore;
 
-            if ((d.engine || d.cachedEngine || d.auxiliaryEngine || d.gizmoEngine)
-                && (!d.offscreenContext || !d.offscreenSurface
-                    || !d.offscreenContext->makeCurrent(d.offscreenSurface.get()))) {
+            if ((d.device || d.engine || d.cachedEngine || d.auxiliaryEngine || d.gizmoEngine
+                 || !d.retiredEngines.empty())
+                && (!d.offscreenContext || (!d.borrowedSurface && !d.offscreenSurface)
+                    || !d.offscreenContext->makeCurrent(d.borrowedSurface ? d.borrowedSurface
+                                                                          : d.offscreenSurface.get()))) {
                 qWarning() << "could not make offscreen context current while releasing render engine";
                 return;
             }
+            auto access = deviceAccess();
 
             d.gizmoEngine.reset();
             d.auxiliaryEngine.reset();
             d.cachedEngine.reset();
             d.engine.reset();
-            d.sharedDocumentHgi.reset();
+            d.retiredEngines.clear();
+            releaseDeviceContext();
+            d.device.reset();
         }
 
         d.offscreenContext.reset();
@@ -878,11 +1041,45 @@ RenderEngine::Private::reset()
         return;
     }
 
+    auto access = deviceAccess();
     d.gizmoEngine.reset();
     d.auxiliaryEngine.reset();
     d.cachedEngine.reset();
     d.engine.reset();
-    d.sharedDocumentHgi.reset();
+    d.retiredEngines.clear();
+    releaseDeviceContext();
+    d.device.reset();
+}
+
+RenderDeviceAccess
+RenderEngine::Private::deviceAccess()
+{
+    RenderDeviceAccess access(d.device);
+    selectDeviceContext();
+    return access;
+}
+
+void
+RenderEngine::Private::selectDeviceContext()
+{
+    if (d.device && QOpenGLContext::currentContext()) {
+        if (auto* gl = dynamic_cast<HgiGL*>(d.device->d.hgi.get())) {
+            if (!d.contextArena)
+                d.contextArena = gl->CreateContextArena();
+            gl->SetContextArena(d.contextArena);
+        }
+    }
+}
+
+void
+RenderEngine::Private::releaseDeviceContext()
+{
+    if (d.device && d.contextArena) {
+        if (auto* gl = dynamic_cast<HgiGL*>(d.device->d.hgi.get())) {
+            gl->SetContextArena({});
+            gl->DestroyContextArena(&d.contextArena);
+        }
+    }
 }
 
 UsdStageRefPtr
@@ -968,7 +1165,14 @@ RenderEngine::Private::updateDocumentRenderSceneIndex()
 
     TfRefPtr<RenderSceneIndex> renderSceneIndex = sceneIndices.renderSceneIndex;
 
+    std::weak_ptr<RenderDevice> device = d.device;
+    renderSceneIndex->setTextureObserver([device](const SdfAssetPath& asset) {
+        if (const auto owner = device.lock())
+            owner->observeTexture(asset);
+    });
+
     renderSceneIndex->setSceneMaterialsEnabled(d.settings.sceneMaterialsEnabled);
+    renderSceneIndex->setProgressiveMaterialsEnabled(d.progressiveMaterials && d.hasMaterialX);
     renderSceneIndex->setMaterialPath(d.settings.overrideMaterial);
 
     RenderSceneIndex::Mode mode = RenderSceneIndex::None;
@@ -1374,6 +1578,10 @@ RenderEngine::Private::warmDocument(const UsdStageRefPtr& renderStage, const Sdf
                                     const UsdImagingGLRenderParams& documentParams,
                                     const RenderTaskParams& renderTaskParams, bool deferDisplayModeWarmup)
 {
+    // Preparing unseen representations can compile every MaterialX pipeline twice.
+    // MaterialX documents prepare only the representation actually requested.
+    if (d.hasMaterialX)
+        return;
     if (renderTaskParams.prepareSelection
         && (documentParams.drawMode == UsdImagingGLDrawMode::DRAW_SHADED_SMOOTH
             || documentParams.drawMode == UsdImagingGLDrawMode::DRAW_WIREFRAME_ON_SURFACE)) {
@@ -1561,10 +1769,25 @@ RenderEngine::Private::render(bool deferDisplayModeWarmup)
         && !initialize())
         return false;
 
+    const size_t preparingMaterials = d.preparingMaterials;
+    d.preparingMaterials = 0;
+    if (d.materialTopologyDirty) {
+        d.hasMaterialX = false;
+        for (const auto& prim : renderStage->Traverse()) {
+            TfToken id;
+            if (prim.GetAttribute(TfToken("info:id")).Get(&id) && id.GetString().rfind("ND_", 0) == 0) {
+                d.hasMaterialX = true;
+                break;
+            }
+        }
+        d.materialTopologyDirty = false;
+    }
     d.gizmoRendered = false;
     ensureAuxiliarySceneIndex();
     refreshAuxiliarySceneIndex();
     updateRenderParams();
+    if (d.device && d.settings.defaultDomeLightEnabled && !d.settings.domeLightTexture.isEmpty())
+        d.device->observeTexture(SdfAssetPath(d.settings.domeLightTexture.toStdString()));
     updateLighting();
 
     GfVec4d renderViewport = d.viewport;
@@ -1604,25 +1827,63 @@ RenderEngine::Private::render(bool deferDisplayModeWarmup)
     const RenderTaskParams renderTaskParams = makeRenderTaskParams(renderPaths, renderViewport);
     if (!deferDisplayModeWarmup)
         warmDocument(renderStage, renderPaths, documentParams, renderTaskParams, false);
-    {
-        PerfScope scope("hydra.document_draw");
+    QElapsedTimer materialTimer;
+    materialTimer.start();
+    for (size_t pass = 0;; ++pass) {
+        PerfScope scope(pass ? "hydra.material_restore_inline" : "hydra.document_draw");
         d.engine->renderBatchWithRenderTask(renderPaths, documentParams, renderTaskParams);
-    }
-    if (deferDisplayModeWarmup)
-        warmDocument(renderStage, renderPaths, documentParams, renderTaskParams, true);
+        if (deferDisplayModeWarmup)
+            warmDocument(renderStage, renderPaths, documentParams, renderTaskParams, true);
+        documentHgi->EndFrame();
+        if (d.device->d.shaderCache)
+            d.device->d.shaderCache->trim();
+        const auto filter = d.engine->sceneIndices().renderSceneIndex;
+        if (!filter)
+            break;
+        filter->rememberPresentedMaterials();
+        if (d.interactiveNavigation)
+            break;
 
+        // A short hidden buffer pass can finish one bounded batch in this
+        // paint, avoiding queued paints for already prepared material groups.
+        // Check the previous completed render's function identities without
+        // pinning resources or extending their normal bounded retention.
+        const bool finishWarmBatch = pass == 0 && filter->hasPreparedMeshRestoration()
+                                     && materialTimer.nsecsElapsed() / 1e6 < 8.0 && d.device->d.shaderCache
+                                     && d.device->d.shaderCache->containsFunctions(d.preparedShaderFunctions);
+        size_t batch = finishWarmBatch ? 2 : 1;
+        if (preparingMaterials) {
+            // Grow only after a short frame, and back off immediately after
+            // expensive compilation. A two-material cap limits overshoot
+            // when the next network costs more than the previous one.
+            constexpr double budgetMs = 150.0;
+            if (materialTimer.nsecsElapsed() / 1e6 < budgetMs)
+                batch = std::min(preparingMaterials + 1, size_t(2));
+        }
+        d.preparingMaterials = filter->advanceMaterialPreparation(batch);
+        if (!finishWarmBatch || !d.preparingMaterials)
+            break;
+        documentHgi->StartFrame();
+        if (!deferDisplayModeWarmup)
+            warmDocument(renderStage, renderPaths, documentParams, renderTaskParams, false);
+    }
     collectCaptures(renderTaskParams);
 
-    documentHgi->EndFrame();
+    if (const auto filter = d.engine->sceneIndices().renderSceneIndex;
+        filter && filter->materialCount() && !filter->pendingMaterialCount() && !d.preparingMaterials
+        && d.device->d.shaderCache)
+        d.preparedShaderFunctions = d.device->d.shaderCache->activeFunctions();
 
     d.deferredWarmupSourceVersion = d.isolation.sourceVersion();
     PerfScope overlayScope("hydra.overlays");
     return renderOverlays(documentParams, viewMatrix, deferDisplayModeWarmup);
 }
 
-RenderEngine::RenderEngine(ContextMode mode)
+RenderEngine::RenderEngine(ContextMode mode, QOffscreenSurface* surface)
     : p(std::make_unique<Private>(mode))
-{}
+{
+    p->d.borrowedSurface = surface;
+}
 
 RenderEngine::~RenderEngine()
 {
@@ -1639,6 +1900,22 @@ RenderEngine::initialize()
     }
 
     return p->initialize();
+}
+
+bool
+RenderEngine::tryWithRenderDevice(QOpenGLContext* context, const std::function<void()>& paint)
+{
+    TfPyEnsureGILUnlockedObj allowPythonThreads;
+    const auto device = p->d.device ? p->d.device : deviceForContext(context);
+    if (!device) {
+        paint();
+        return true;
+    }
+    const std::unique_lock access(device->d.mutex, std::try_to_lock);
+    if (!access.owns_lock())
+        return false;
+    paint();
+    return true;
 }
 
 void
@@ -1662,12 +1939,72 @@ RenderEngine::setStage(UsdStageRefPtr stage)
         return;
 
     p->d.stage = stage;
+    if (p->d.device)
+        ++p->d.device->d.assetEpoch;
+    p->d.materialTopologyDirty = true;
+    p->d.preparingMaterials = 0;
     p->d.pendingMaterialChanges.clear();
     p->d.isolation.setStage(stage);
     p->d.selectionCacheValid = false;
     // Grid and transform handles belong to the unchanged auxiliary stage.
     // Retain their GPU resources and warmup across document replacements.
     p->resetEngine(false);
+}
+
+void
+RenderEngine::beginStageRetarget()
+{
+    PerfScope scope("hydra.save_retarget_begin");
+    if (!p->d.engine || !p->d.imagingStage)
+        return;
+    p->d.isolation.beginEquivalentRetarget();
+    const auto prepare = [&](ImagingGLEngine* engine, const UsdStageWeakPtr& stage) {
+        if (!engine || !stage)
+            return;
+        // PrepareBatch applies USD edits to the scene indices, without drawing
+        // or compiling GPU resources. Earlier authoring must reach Hydra first.
+        engine->PrepareBatch(stage->GetPseudoRoot(), p->d.params);
+        if (const auto filter = engine->sceneIndices().renderSceneIndex)
+            filter->setEquivalentRetarget(true);
+    };
+    prepare(p->d.engine.get(), p->d.imagingStage);
+    prepare(p->d.cachedEngine.get(), p->d.cachedImagingStage);
+    p->d.stageRetargeting = true;
+}
+
+void
+RenderEngine::endStageRetarget(UsdStageRefPtr stage, bool equivalent)
+{
+    PerfScope scope("hydra.save_retarget_end");
+    if (!p->d.stageRetargeting)
+        return;
+    p->d.stageRetargeting = false;
+    const auto oldStage = p->d.stage;
+    const auto oldPopulation = p->d.isolation.populationStage();
+    equivalent = p->d.isolation.endEquivalentRetarget(stage) && equivalent;
+    const auto population = p->d.isolation.populationStage();
+    const auto prepare = [&](ImagingGLEngine* engine, UsdStageWeakPtr& input) {
+        if (!engine || !input)
+            return;
+        const UsdStageRefPtr replacement = input == oldStage
+                                               ? stage
+                                               : (input == oldPopulation ? population : UsdStageRefPtr(input));
+        if (replacement != input) {
+            engine->rebindStage();
+            input = replacement;
+        }
+        if (equivalent)
+            engine->PrepareBatch(replacement->GetPseudoRoot(), p->d.params);
+        if (const auto filter = engine->sceneIndices().renderSceneIndex)
+            filter->setEquivalentRetarget(false);
+    };
+    prepare(p->d.engine.get(), p->d.imagingStage);
+    prepare(p->d.cachedEngine.get(), p->d.cachedImagingStage);
+    p->d.stage = stage;
+    p->d.selectionCacheValid = false;
+    p->d.deferredDocumentWarmup.reset();
+    if (!equivalent)
+        p->resetEngine(false);
 }
 
 UsdStageRefPtr
@@ -1790,8 +2127,10 @@ RenderEngine::updatePrims(const NoticeBatch& batch)
     for (const auto& entry : batch.entries) {
         if (!entry.changedInfoOnly || entry.path.GetNameToken() == TfToken("info:id")
             || std::find(entry.changedFields.begin(), entry.changedFields.end(), TfToken("connectionPaths"))
-                   != entry.changedFields.end())
+                   != entry.changedFields.end()) {
             p->d.pendingMaterialChanges.insert(entry.path.GetPrimPath());
+            p->d.materialTopologyDirty = true;
+        }
     }
 }
 
@@ -1819,14 +2158,39 @@ RenderEngine::setSecondarySelectionColor(const QColor& color)
     p->d.secondarySelectionColor = color;
 }
 
+void
+RenderEngine::setProgressiveMaterialsEnabled(bool enabled)
+{
+    p->d.progressiveMaterials = enabled;
+    p->updateDocumentRenderSceneIndex();
+}
+
+size_t
+RenderEngine::pendingMaterialCount() const
+{
+    if (!p->d.engine)
+        return 0;
+    const auto filter = p->d.engine->sceneIndices().renderSceneIndex;
+    return filter ? filter->pendingMaterialCount() + p->d.preparingMaterials : 0;
+}
+
+size_t
+RenderEngine::materialCount() const
+{
+    const auto filter = p->d.engine ? p->d.engine->sceneIndices().renderSceneIndex : nullptr;
+    return filter ? filter->materialCount() : 0;
+}
+
 bool
 RenderEngine::renderToCurrentFramebuffer(bool deferDisplayModeWarmup)
 {
+    TfPyEnsureGILUnlockedObj allowPythonThreads;
     if (!QOpenGLContext::currentContext())
         return false;
 
     if (!p->d.engine && !p->initialize())
         return false;
+    auto access = p->deviceAccess();
 
     glClearColor(p->d.settings.clearColor.redF(), p->d.settings.clearColor.greenF(), p->d.settings.clearColor.blueF(),
                  p->d.settings.clearColor.alphaF());
@@ -1879,13 +2243,22 @@ RenderEngine::Private::warmDeferredDisplayModes()
 void
 RenderEngine::warmDeferredDisplayModes()
 {
+    TfPyEnsureGILUnlockedObj allowPythonThreads;
+    if (p->d.device) {
+        const std::unique_lock available(p->d.device->d.mutex, std::try_to_lock);
+        if (!available.owns_lock())
+            return;
+        auto access = p->deviceAccess();
+        p->warmDeferredDisplayModes();
+        return;
+    }
     p->warmDeferredDisplayModes();
 }
 
 bool
 RenderEngine::isConverged() const
 {
-    return (!p->d.engine || p->d.engine->IsConverged())
+    return pendingMaterialCount() == 0 && (!p->d.engine || p->d.engine->IsConverged())
            && (!p->d.auxiliaryEngine || p->d.auxiliaryEngine->IsConverged())
            && (!p->d.gizmoEngine || !p->d.gizmoRendered || p->d.gizmoEngine->IsConverged());
 }
@@ -1931,6 +2304,12 @@ RenderEngine::inspectPrim(const SdfPath& path, QString& error)
 ViewportCapture
 RenderEngine::captureViewport(QString& error)
 {
+    if (p->d.engine) {
+        if (const auto filter = p->d.engine->sceneIndices().renderSceneIndex)
+            filter->finishMaterialPreparation();
+        p->d.preparingMaterials = 0;
+    }
+
     ViewportCapture result;
     if (p->d.contextMode != ContextMode::Current || !QOpenGLContext::currentContext() || !p->d.stage) {
         error = QStringLiteral("An active viewport GL context and USD stage are required");
@@ -2070,6 +2449,7 @@ RenderEngine::renderLinearImage()
 QImage
 RenderEngine::renderImageInternal(bool linear)
 {
+    TfPyEnsureGILUnlockedObj allowPythonThreads;
     if (p->d.contextMode != ContextMode::Offscreen)
         return {};
 
@@ -2080,6 +2460,7 @@ RenderEngine::renderImageInternal(bool linear)
 
     if (!p->d.engine && !p->initialize())
         return {};
+    auto access = p->deviceAccess();
 
     QOpenGLFramebufferObjectFormat format;
     format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
@@ -2123,6 +2504,7 @@ RenderEngine::testIntersection(const UsdImagingGLEngine::PickParams& pickParams,
                                const GfMatrix4d& projectionMatrix, const UsdPrim& root,
                                UsdImagingGLEngine::IntersectionResultVector* results)
 {
+    TfPyEnsureGILUnlockedObj allowPythonThreads;
     if (!results)
         return false;
 
@@ -2133,6 +2515,7 @@ RenderEngine::testIntersection(const UsdImagingGLEngine::PickParams& pickParams,
         return false;
     if (!p->d.engine && !p->initialize())
         return false;
+    auto access = p->deviceAccess();
 
     p->updateRenderParams();
 
@@ -2184,7 +2567,27 @@ RenderEngine::rendererAovs() const
 VtDictionary
 RenderEngine::renderStats() const
 {
-    return p->d.engine ? p->d.engine->GetRenderStats() : VtDictionary();
+    TfPyEnsureGILUnlockedObj allowPythonThreads;
+    if (!p->d.engine)
+        return {};
+    if (p->d.device) {
+        const std::unique_lock access(p->d.device->d.mutex, std::try_to_lock);
+        if (!access.owns_lock())
+            return p->d.cachedRenderStats;
+        p->d.cachedRenderStats = p->d.engine->GetRenderStats();
+        if (p->d.device->d.shaderCache) {
+            for (const auto& entry : p->d.device->d.shaderCache->statistics())
+                p->d.cachedRenderStats[entry.first] = entry.second;
+        }
+        if (PerfScope::enabled()) {
+            p->d.cachedRenderStats["stagevizResourceDomain"] = VtValue(
+                QString::number(reinterpret_cast<quintptr>(p->d.device.get()), 16).toStdString());
+            p->d.cachedRenderStats["stagevizResourceRegistry"] = VtValue(
+                QString::number(reinterpret_cast<quintptr>(p->d.device->d.registry.get()), 16).toStdString());
+        }
+        return p->d.cachedRenderStats;
+    }
+    return p->d.engine->GetRenderStats();
 }
 
 QString

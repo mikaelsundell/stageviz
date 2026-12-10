@@ -73,33 +73,35 @@ LayerTreePrivate::LayerTreePrivate(LayerTree* tree)
 {
     d.tree = tree;
     if (session()) {
-        connect(session(), &Session::stageChanged, this,
-                [this](UsdStageRefPtr stage, Session::LoadPolicy, Session::StageStatus) {
-                    d.rootChanged = false;
-                    const QString rootIdentifier = stage && stage->GetRootLayer()
-                                                       ? QString::fromStdString(stage->GetRootLayer()->GetIdentifier())
-                                                       : QString();
-                    if (!rootIdentifier.isEmpty() && !d.retainedRootIdentifier.isEmpty()
-                        && rootIdentifier != d.retainedRootIdentifier && d.tree) {
-                        // Saving an anonymous root replaces the stage with a
-                        // file-backed stage. Keep the root item itself so Qt
-                        // retains its expanded/current state, just as the
-                        // StageTree retains its prim rows across stage swaps.
-                        QTreeWidgetItemIterator itemIt(d.tree);
-                        while (*itemIt) {
-                            LayerItem* item = layerItem(*itemIt);
-                            if (item->identifier() == d.retainedRootIdentifier) {
-                                item->setIdentifier(rootIdentifier);
-                                break;
-                            }
-                            ++itemIt;
-                        }
+        const auto updateRoot = [this](UsdStageRefPtr stage) {
+            d.rootChanged = false;
+            const QString rootIdentifier = stage && stage->GetRootLayer()
+                                               ? QString::fromStdString(stage->GetRootLayer()->GetIdentifier())
+                                               : QString();
+            if (!rootIdentifier.isEmpty() && !d.retainedRootIdentifier.isEmpty()
+                && rootIdentifier != d.retainedRootIdentifier && d.tree) {
+                // Saving an anonymous root gives it a file-backed
+                // identifier. Keep the root item itself so Qt
+                // retains its expanded/current state, just as the
+                // StageTree retains its prim rows across stage swaps.
+                QTreeWidgetItemIterator itemIt(d.tree);
+                while (*itemIt) {
+                    LayerItem* item = layerItem(*itemIt);
+                    if (item->identifier() == d.retainedRootIdentifier) {
+                        item->setIdentifier(rootIdentifier);
+                        break;
                     }
-                    if (rootIdentifier != d.retainedRootIdentifier)
-                        d.retainedLayerHandles.clear();
-                    d.retainedRootIdentifier = rootIdentifier;
-                    refresh();
-                });
+                    ++itemIt;
+                }
+            }
+            if (rootIdentifier != d.retainedRootIdentifier)
+                d.retainedLayerHandles.clear();
+            d.retainedRootIdentifier = rootIdentifier;
+            refresh();
+        };
+        connect(session(), &Session::stageChanged, this,
+                [updateRoot](UsdStageRefPtr stage, Session::LoadPolicy, Session::StageStatus) { updateRoot(stage); });
+        connect(session(), &Session::stageRetargeted, this, updateRoot);
         connect(session(), &Session::editLayerChanged, this, [this](SdfLayerHandle) { refresh(); });
         connect(session(), &Session::layerPermissionsChanged, this, [this]() { refresh(); });
         connect(session(), &Session::layerMutingChanged, this,

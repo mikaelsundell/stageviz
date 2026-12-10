@@ -17,11 +17,12 @@ class MaterialRendererPrivate;
 
 /**
  * @class MaterialRenderer
- * @brief Persistent renderer for material swatches and interactive previews.
+ * @brief
+ * Persistent renderer for material swatches and interactive previews.
  *
  * MaterialRenderer keeps warm Hydra/Storm render contexts for complete
  * UsdShade and MaterialX networks. Browser swatches are scheduled progressively
- * so only one expensive Storm render runs per event-loop turn. Interactive edits
+ * on an owned graphics worker using a GUI-created offscreen surface. Interactive edits
  * are prioritized ahead of background swatches. Non-structural edits are mirrored
  * through lightweight attribute overrides so the contexts can remain alive.
  */
@@ -102,6 +103,14 @@ public:
      * @param retainCompositions Keep content-keyed images for repeated layer composition switches.
      */
     void invalidateNetwork(const SdfPath& materialPath, bool retainCompositions = false);
+
+    /**
+     * @brief
+     * Discards queued browser work that is no longer visible or selected.
+     *
+     * An already running render may finish; it never blocks the GUI thread.
+     */
+    void retainRequests(const QList<SdfPath>& materialPaths);
 
     /**
      * @brief Clears renderer state and cached material results.

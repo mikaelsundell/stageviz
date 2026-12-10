@@ -467,8 +467,14 @@ Use `merge_stage`, `merge_flattened_stage`, `add_sublayer`, `add_reference`, and
 
 `saveToFile(filename) -> bool`
 : Alias of `save`. Save the root and modified file-backed local sublayers.
-  A new filename performs Save As and retains asset anchors. Anonymous sublayers
-  need backing files first. A failure can occur after earlier layers were saved;
+  A new filename performs Save As and retains asset anchors.
+  First save and root Save As preserve selection, camera, editor tabs and graph
+  layout. Compatible native USD roots retain the stage and root layer objects;
+  incompatible file formats or resolver contexts use an equivalent replacement
+  stage. Native retargets with equivalent composition reuse prepared render
+  objects without save-only material preparation. Unsupported formats or changed
+  resolver contexts use normal rendering invalidation.
+  Anonymous sublayers need backing files first. A failure can occur after earlier layers were saved;
   this is not a transactional multi-file save. With Remember state enabled,
   this root-document save also writes its `.session` companion. An unchanged
   root USD file is not rewritten for state-only changes.
@@ -495,7 +501,7 @@ Use `merge_stage`, `merge_flattened_stage`, `add_sublayer`, `add_reference`, and
 `flatten(filename) -> bool`
 
 `flattenToFile(filename) -> bool`
-: Alias of `flatten`. Export the composed stage as a flattened USD file.
+: Alias of `flatten`. Export the composed stage as a flattened USD file. A USDZ destination creates a self-contained package with resolved texture and asset dependencies; missing dependencies are skipped with a warning while available assets are packaged. The active document stays unchanged.
 
 `snapshot() -> Usd.Stage | None`
 : Return an isolated, anonymous snapshot of the composed stage entirely in memory,
@@ -510,7 +516,7 @@ Use `merge_stage`, `merge_flattened_stage`, `add_sublayer`, `add_reference`, and
 `flattenPaths(paths, filename) -> bool`
 
 `flattenPathsToFile(paths, filename) -> bool`
-: Alias of `flattenPaths`. Export selected hierarchies and dependencies, preserving session-layer opinions, load rules and muted-layer composition. Clear an omitted default prim and filter missing root-order names in the output without changing the source stage. Empty paths fail.
+: Alias of `flattenPaths`. USDZ destinations package the selected snapshot and its texture/asset dependencies. Export selected hierarchies and dependencies, preserving session-layer opinions, load rules and muted-layer composition. Clear an omitted default prim and filter missing root-order names in the output without changing the source stage. Empty paths fail.
 
 `loadState(filename) -> bool`
 : Restore companion Stageviz state, including camera projection/orthographic scale, view and ambient-occlusion settings, payload load rules, muted layers, layer locks, the active local edit layer and layer colors. An unavailable, muted or locked saved edit layer falls back to the root. This does not author USD layer files.

@@ -82,6 +82,19 @@
 
 namespace stageviz {
 
+namespace {
+    constexpr int kRenderStatusDelayMs = 200;
+    constexpr qint64 kRenderElapsedThresholdMs = 500;
+    constexpr int kRenderStatusTimeoutMs = 2000;
+    constexpr int kStatusMessageTimeoutMs = 4000;
+    constexpr int kErrorMessageTimeoutMs = 8000;
+    constexpr int kToolOpacityAnimationDurationMs = 140;
+
+    constexpr int kDefaultSidePanelWidth = 280;
+    constexpr int kMinimumCenterPanelWidth = 400;
+    constexpr int kMinimumLocationDialogWidth = 440;
+}  // namespace
+
 class ViewerPrivate : public QObject, public SignalGuard {
     Q_OBJECT
 public:
@@ -216,7 +229,10 @@ public Q_SLOTS:
     void updatePreserveState(bool enabled);
     void updateMaterialMode(ViewState::MaterialMode mode);
     void captureReady(qint64 elapsed);
-    void renderReady(qint64 elapsed);
+    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed);
+    void showRenderStatus(const QString& message, int timeout = 0);
+    void updateRenderStatus();
+    void resetRenderStatus();
     void statusMessage(const QString& message);
     void statusReady();
     void notifyStatusChanged(Session::Notify::Status status, const QString& message, const QString& details);
@@ -252,6 +268,14 @@ public:
         bool stageChanged;
         bool rootChanged;
         quint64 statusRevision = 0;
+        QTimer renderStatusDelay;
+        QElapsedTimer renderStatusClock;
+        qint64 renderFirstFrameMs = 0;
+        quint64 renderStatusRevision = 0;
+        qulonglong pendingMaterials = 0;
+        qulonglong totalMaterials = 0;
+        bool renderCompiling = false;
+        bool statusPriority = false;
         QStringList arguments;
         QStringList recentFiles;
         QList<int> panelSplitterSizes;
@@ -287,6 +311,9 @@ ViewerPrivate::init()
 {
     d.ui.reset(new Ui_Viewer());
     d.ui->setupUi(d.viewer.data());
+    d.renderStatusDelay.setSingleShot(true);
+    d.renderStatusDelay.setInterval(kRenderStatusDelayMs);
+    connect(&d.renderStatusDelay, &QTimer::timeout, this, &ViewerPrivate::updateRenderStatus);
 
 #ifdef Q_OS_MAC
     d.ui->fileRevealInFolder->setText("Reveal in Finder");
@@ -612,6 +639,12 @@ ViewerPrivate::init()
     connect(session(), &Session::maskChanged, this, &ViewerPrivate::updateMask);
     connect(session(), &Session::primsChanged, this, &ViewerPrivate::updatePrims);
     connect(session(), &Session::stageChanged, this, &ViewerPrivate::updateStage);
+    connect(session(), &Session::stageRetargeted, this, [this](UsdStageRefPtr) {
+        d.rootChanged = false;
+        refreshModifiedFromLayers();
+        updateWindowTitle();
+        updateSaveActions();
+    });
     connect(session(), &Session::editLayerChanged, this, &ViewerPrivate::updateEditLayer);
     connect(session(), &Session::layerMutingChanged, this, &ViewerPrivate::updateLayerState);
     connect(session(), &Session::colorsChanged, this, &ViewerPrivate::updateLayerState);
@@ -622,7 +655,7 @@ ViewerPrivate::init()
     connect(session(), &Session::preserveStateChanged, this, &ViewerPrivate::updatePreserveState);
     connect(session(), &Session::notifyStatusChanged, this, &ViewerPrivate::notifyStatusChanged);
     connect(renderView(), &RenderView::captureReady, this, &ViewerPrivate::captureReady);
-    connect(renderView(), &RenderView::renderReady, this, &ViewerPrivate::renderReady);
+    connect(renderView(), &RenderView::renderProgress, this, &ViewerPrivate::renderProgress);
     connect(renderView(), &RenderView::statusMessage, this, &ViewerPrivate::statusMessage);
     connect(renderView(), &RenderView::statusReady, this, &ViewerPrivate::statusReady);
     connect(session()->selectionList(), &SelectionList::selectionChanged, this, &ViewerPrivate::updateSelection);
@@ -780,10 +813,10 @@ ViewerPrivate::initDocks()
     d.ui->splitter->setStretchFactor(1, 1);
     d.ui->splitter->setStretchFactor(2, 0);
 
-    const int left = 280;
-    const int right = 280;
+    const int left = kDefaultSidePanelWidth;
+    const int right = kDefaultSidePanelWidth;
     const int total = d.ui->splitter->width() > 0 ? d.ui->splitter->width() : d.viewer->width();
-    const int center = std::max(400, total - left - right);
+    const int center = std::max(kMinimumCenterPanelWidth, total - left - right);
     d.ui->splitter->setSizes({ left, center, right });
     d.panelSplitterSizes = { left, center, right };
     d.panelsHidden = false;
@@ -1012,7 +1045,7 @@ ViewerPrivate::loadFile(const QString& fileName)
 bool
 ViewerPrivate::exportFile(const QString& filename, const QList<SdfPath>* paths)
 {
-    if (fileformats::isNative(filename)) {
+    if (fileformats::isNative(filename) && !fileformats::isPackageExport(filename)) {
         if (!fileformats::supports(filename, true)) {
             session()->notifyStatus(Session::Notify::Status::Error, "USD file format does not support writing");
             return false;
@@ -1125,7 +1158,7 @@ QString
 ViewerPrivate::selectExportFile(const QString& title, const QString& path)
 {
     QString selectedFilter;
-    QString filename = QFileDialog::getSaveFileName(d.viewer.data(), title, path, fileformats::filters(true),
+    QString filename = QFileDialog::getSaveFileName(d.viewer.data(), title, path, fileformats::exportFilters(),
                                                     &selectedFilter);
     if (!filename.isEmpty() && QFileInfo(filename).suffix().isEmpty()) {
         const qsizetype start = selectedFilter.indexOf("*.");
@@ -1432,7 +1465,10 @@ ViewerPrivate::openLocation()
     public:
         using QInputDialog::QInputDialog;
 
-        QSize sizeHint() const override { return QInputDialog::sizeHint().expandedTo(QSize(440, 0)); }
+        QSize sizeHint() const override
+        {
+            return QInputDialog::sizeHint().expandedTo(QSize(kMinimumLocationDialogWidth, 0));
+        }
     };
 
     LocationDialog dialog(d.viewer.data());
@@ -1764,7 +1800,7 @@ ViewerPrivate::exportAll()
             Session::Notify::Status::Success,
             QString("Exported all to %1 in %2 seconds").arg(fileName).arg(QString::number(elapsedSec, 'f', 2)));
     }
-    else if (fileformats::isNative(fileName)) {
+    else if (fileformats::isNative(fileName) && !fileformats::isPackageExport(fileName)) {
         session()->notifyStatus(Session::Notify::Status::Error, QString("Failed to export all: %1").arg(fileName));
     }
 }
@@ -1809,7 +1845,7 @@ ViewerPrivate::exportSelected()
             Session::Notify::Status::Success,
             QString("Exported selected to %1 in %2 seconds").arg(fileName).arg(QString::number(elapsedSec, 'f', 2)));
     }
-    else if (fileformats::isNative(fileName)) {
+    else if (fileformats::isNative(fileName) && !fileformats::isPackageExport(fileName)) {
         session()->notifyStatus(Session::Notify::Status::Error, QString("Failed to export selected: %1").arg(fileName));
     }
 }
@@ -1860,7 +1896,7 @@ ViewerPrivate::exportVisible()
             Session::Notify::Status::Success,
             QString("Exported visible to %1 in %2 seconds").arg(fileName).arg(QString::number(elapsedSec, 'f', 2)));
     }
-    else if (fileformats::isNative(fileName)) {
+    else if (fileformats::isNative(fileName) && !fileformats::isPackageExport(fileName)) {
         session()->notifyStatus(Session::Notify::Status::Error, QString("Failed to export visible: %1").arg(fileName));
     }
 }
@@ -2000,9 +2036,8 @@ ViewerPrivate::populateSelectionTypes(QMenu* menu, bool invert)
         QAction* action = menu->addAction(label);
         action->setData(true);
         action->setObjectName(prefix + name);
-        connect(action, &QAction::triggered, this, [this, invert, type]() {
-            selectInDomain({ SelectionDomain::Kind::PrimType, type }, invert);
-        });
+        connect(action, &QAction::triggered, this,
+                [this, invert, type]() { selectInDomain({ SelectionDomain::Kind::PrimType, type }, invert); });
     };
     for (const QString& type : types)
         addType(type, QStringLiteral("Type_") + type, TfToken(type.toStdString()));
@@ -2525,10 +2560,10 @@ ViewerPrivate::togglePanels()
     else {
         QList<int> sizes = d.panelSplitterSizes;
         if (sizes.size() != 3 || (sizes[0] <= 0 && sizes[2] <= 0)) {
-            const int left = 280;
-            const int right = 280;
+            const int left = kDefaultSidePanelWidth;
+            const int right = kDefaultSidePanelWidth;
             const int total = std::max(1, d.ui->splitter->width());
-            sizes = { left, std::max(400, total - left - right), right };
+            sizes = { left, std::max(kMinimumCenterPanelWidth, total - left - right), right };
         }
 
         d.ui->splitter->setSizes(sizes);
@@ -3084,6 +3119,8 @@ ViewerPrivate::updatePrims(const NoticeBatch& batch)
 void
 ViewerPrivate::updateStage(UsdStageRefPtr stage, Session::LoadPolicy policy, Session::StageStatus status)
 {
+    if (!stage || status == Session::StageStatus::Loaded)
+        resetRenderStatus();
     d.ui->menuPayloads->setProperty("selectionMenuDirty", true);
     if (!stage || status == Session::StageStatus::Loaded)
         d.rootChanged = false;
@@ -3128,13 +3165,80 @@ ViewerPrivate::captureReady(qint64 elapsed)
 }
 
 void
-ViewerPrivate::renderReady(qint64 elapsed)
+ViewerPrivate::renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed)
 {
-    constexpr qint64 thresholdMs = 500;
-    if (elapsed <= thresholdMs)
+    if (!session()->stage()) {
+        resetRenderStatus();
         return;
+    }
+    if (pending) {
+        if (!d.renderCompiling) {
+            if (d.renderStatusRevision && d.renderStatusRevision == d.statusRevision)
+                statusReady();
+            d.renderCompiling = true;
+            d.renderStatusClock.start();
+            d.renderFirstFrameMs = elapsed;
+            d.totalMaterials = 0;
+            d.renderStatusDelay.start();
+        }
+        d.pendingMaterials = pending;
+        d.totalMaterials = std::max({ d.totalMaterials, total, pending });
+        if (!d.renderStatusDelay.isActive())
+            updateRenderStatus();
+    }
+    else if (ready) {
+        const bool preparing = d.renderCompiling;
+        const qint64 duration = preparing ? d.renderStatusClock.elapsed() + d.renderFirstFrameMs : elapsed;
+        d.renderStatusDelay.stop();
+        d.renderCompiling = false;
+        if (duration >= kRenderElapsedThresholdMs)
+            showRenderStatus(QStringLiteral("Render elapsed: %1 ms").arg(duration), kRenderStatusTimeoutMs);
+        else if (preparing && d.renderStatusRevision && d.renderStatusRevision == d.statusRevision)
+            statusReady();
+    }
+    else if (d.renderCompiling) {
+        d.pendingMaterials = 0;
+        if (!d.renderStatusDelay.isActive())
+            updateRenderStatus();
+    }
+}
 
-    session()->notifyStatus(Session::Notify::Status::Success, QStringLiteral("Render finished in %1 ms").arg(elapsed));
+void
+ViewerPrivate::showRenderStatus(const QString& message, int timeout)
+{
+    if (d.statusPriority)
+        return;
+    const quint64 revision = ++d.statusRevision;
+    d.renderStatusRevision = revision;
+    d.ui->statusbar->setStyleSheet(QString());
+    d.ui->statusbar->showMessage(QStringLiteral(" %1").arg(message));
+    if (timeout) {
+        QTimer::singleShot(timeout, this, [this, revision]() {
+            if (revision == d.statusRevision)
+                statusReady();
+        });
+    }
+}
+
+void
+ViewerPrivate::updateRenderStatus()
+{
+    if (d.renderCompiling)
+        showRenderStatus(QStringLiteral("Preparing materials %1 / %2")
+                             .arg(d.totalMaterials - d.pendingMaterials)
+                             .arg(d.totalMaterials));
+}
+
+void
+ViewerPrivate::resetRenderStatus()
+{
+    d.renderStatusDelay.stop();
+    d.renderCompiling = false;
+    d.pendingMaterials = 0;
+    d.totalMaterials = 0;
+    if (d.renderStatusRevision && d.renderStatusRevision == d.statusRevision)
+        statusReady();
+    d.renderStatusRevision = 0;
 }
 
 void
@@ -3144,6 +3248,7 @@ ViewerPrivate::statusMessage(const QString& message)
     if (!bar || message.isEmpty())
         return;
 
+    d.statusPriority = true;
     ++d.statusRevision;
     bar->setStyleSheet(QString());
     bar->showMessage(QStringLiteral(" %1").arg(message));
@@ -3158,7 +3263,10 @@ ViewerPrivate::statusReady()
 
     ++d.statusRevision;
     bar->setStyleSheet(QString());
+    d.statusPriority = false;
     bar->showMessage(QStringLiteral(" Ready"));
+    if (d.renderCompiling && !d.renderStatusDelay.isActive())
+        updateRenderStatus();
 }
 
 void
@@ -3170,6 +3278,7 @@ ViewerPrivate::notifyStatusChanged(Session::Notify::Status status, const QString
 
     const bool hasError = (status == Session::Notify::Status::Error);
     const bool hasWarning = (status == Session::Notify::Status::Warning);
+    d.statusPriority = hasError || hasWarning;
 
     const char* level = hasError ? "Error" : hasWarning ? "Warning" : "Info";
 
@@ -3189,7 +3298,7 @@ ViewerPrivate::notifyStatusChanged(Session::Notify::Status status, const QString
     const QString text = hasError     ? QString(" Error: %1").arg(message)
                          : hasWarning ? QString(" Warning: %1").arg(message)
                                       : QString(" %1").arg(message);
-    const int timeoutMs = hasError ? 8000 : 4000;
+    const int timeoutMs = hasError ? kErrorMessageTimeoutMs : kStatusMessageTimeoutMs;
 
     if (hasError || hasWarning) {
         const UI::ColorRole role = hasError ? UI::ColorRole::Error : UI::ColorRole::Warning;
@@ -3270,7 +3379,7 @@ ViewerPrivate::updateToolsSuppressed(bool suppressed, bool animated)
                     continue;
 
                 auto* animation = new QPropertyAnimation(state.widget, "windowOpacity", &group);
-                animation->setDuration(140);
+                animation->setDuration(kToolOpacityAnimationDurationMs);
                 animation->setStartValue(state.widget->windowOpacity());
                 animation->setEndValue(0.0);
                 animation->setEasingCurve(QEasingCurve::InOutQuad);
@@ -3323,7 +3432,7 @@ ViewerPrivate::updateToolsSuppressed(bool suppressed, bool animated)
                 continue;
 
             auto* animation = new QPropertyAnimation(state.widget, "windowOpacity", &group);
-            animation->setDuration(140);
+            animation->setDuration(kToolOpacityAnimationDurationMs);
             animation->setStartValue(0.0);
             animation->setEndValue(state.opacity);
             animation->setEasingCurve(QEasingCurve::InOutQuad);

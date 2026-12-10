@@ -241,6 +241,12 @@ Q_SIGNALS:
     void renderReady(qint64 elapsed);
 
     /**
+     * @brief
+     * Forwards remaining material preparation and viewport convergence.
+     */
+    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed);
+
+    /**
      * @brief Forwarded when a visible-prim capture has finished.
      */
     void captureReady(qint64 elapsed);

@@ -105,6 +105,13 @@ class NumericEditorTest(_base["ViewportTest"]):
                 continue
         raise AssertionError("visible propertyTree")
 
+    def property_row(self, name):
+        QtCore = tb.qt()[0]
+        tree = self.tree()
+        rows = tree.findItems(name, QtCore.Qt.MatchFlag.MatchExactly | QtCore.Qt.MatchFlag.MatchRecursive, 0)
+        assert rows, name
+        return tree, rows[0]
+
     def editor(self):
         QtCore, _, _, QtWidgets = tb.qt()
         # Selection can be visible in Session before the queued property-tree
@@ -120,6 +127,7 @@ class NumericEditorTest(_base["ViewportTest"]):
         if tree.itemWidget(row, 1) is None:
             tree.editItem(row, 1)
         tb.process_events(50)
+        tree, row = self.property_row('inputs:specular')
         spin = tree.itemWidget(row, 1)
         if spin is None:
             spin = next(w for w in tree.findChildren(QtWidgets.QDoubleSpinBox) if w.isVisible()
@@ -156,16 +164,22 @@ class NumericEditorTest(_base["ViewportTest"]):
                 tree.scrollToItem(unrelated)
                 row_position = QtCore.QPoint(tree.columnWidth(0) - 6, tree.visualItemRect(unrelated).center().y())
                 QtTest.QTest.mouseClick(tree.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=row_position)
-                assert tree.selectedItems() == [unrelated], 'clicking row background selects the row'
+                assert [item.text(0) for item in self.tree().selectedItems()] == [selected_name], (
+                    'clicking row background selects the row')
+                # Mouse events can deliver a queued property-tree refresh.
+                # Reacquire rows after event delivery, never retain deleted items.
+                tree, row = self.property_row(name)
                 tree.scrollToItem(row)
                 assert tree.itemWidget(row, 1) is not None, 'scalar value exposes its numeric control immediately'
                 tb.process_events(50)
+                tree, row = self.property_row(name)
                 spin = next(widget for widget in tree.findChildren(QtWidgets.QAbstractSpinBox)
                             if widget.isVisible() and tree.itemAt(tree.viewport().mapFromGlobal(
                                 widget.mapToGlobal(widget.rect().center()))) is row)
                 line = spin.findChild(QtWidgets.QLineEdit)
                 QtTest.QTest.mouseDClick(line, QtCore.Qt.MouseButton.LeftButton, pos=line.rect().center())
-                assert tree.selectedItems() == [unrelated], 'numeric entry preserves explicit row selection'
+                assert [item.text(0) for item in self.tree().selectedItems()] == [selected_name], (
+                    'numeric entry preserves explicit row selection')
                 line.selectAll()
                 assert not line.isReadOnly()
                 stageviz.command.clear()

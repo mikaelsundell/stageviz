@@ -38,6 +38,19 @@ public:
     void setStage(const pxr::UsdStageRefPtr& stage);
 
     /**
+     * @brief
+     * Begins a save-only transaction without changing the population generation.
+     */
+    void beginEquivalentRetarget();
+
+    /**
+     * @brief
+     * Rebinds an equivalent source and its private population after saving.
+     */
+    bool endEquivalentRetarget(const pxr::UsdStageRefPtr& stage);
+
+
+    /**
      * @brief Sets isolation roots; an empty list restores the complete population.
      */
     void setMask(const QList<pxr::SdfPath>& paths);
@@ -48,6 +61,12 @@ public:
      * The caller must hold the source stage's read lock.
      */
     pxr::UsdStageRefPtr stage();
+
+    /**
+     * @brief
+     * Returns the retained private population even while isolation is inactive.
+     */
+    pxr::UsdStageRefPtr populationStage() const;
 
     /**
      * @brief Returns whether isolation is applied through a private population.

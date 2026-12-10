@@ -31,6 +31,7 @@ public:
     ApplicationPrivate();
     ~ApplicationPrivate();
     void init();
+    static int& initAttributes(int& argc);
 
 public:
     struct Data {
@@ -47,6 +48,13 @@ public:
 ApplicationPrivate::ApplicationPrivate() {}
 
 ApplicationPrivate::~ApplicationPrivate() {}
+
+int&
+ApplicationPrivate::initAttributes(int& argc)
+{
+    QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+    return argc;
+}
 
 void
 ApplicationPrivate::init()
@@ -124,7 +132,7 @@ ApplicationPrivate::init()
 }
 
 Application::Application(int& argc, char** argv)
-    : QApplication(argc, argv)
+    : QApplication(ApplicationPrivate::initAttributes(argc), argv)
     , p(new ApplicationPrivate())
 {
     p->init();

@@ -140,6 +140,20 @@ QString
 filters(bool writing = false, bool nativeOnly = false);
 
 /**
+ * @brief
+ * Identifies package destinations handled by the built-in USDZ exporter.
+ */
+bool
+isPackageExport(const QString& filename);
+
+/**
+ * @brief
+ * Builds export filters, including package exporters alongside writable plugins.
+ */
+QString
+exportFilters();
+
+/**
  * @brief Returns an isolated anonymous snapshot of the composed stage, entirely in memory.
  *
  * Includes session opinions and anchors resolved asset paths. Throws for an invalid stage.

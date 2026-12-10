@@ -67,6 +67,7 @@ public:
         QPointer<PythonInterpreter> interpreter;
         PyObject* globals = nullptr;
         PyObject* locals = nullptr;
+        PyThreadState* mainThreadState = nullptr;
         bool initialized = false;
     };
     Data d;
@@ -201,6 +202,9 @@ PythonInterpreterPrivate::init()
     Py_DECREF(module);
 
     d.initialized = true;
+    // Native Qt work and USD plugin loading on workers must be able to acquire
+    // the GIL while the interpreter is idle. Script entry points acquire it.
+    d.mainThreadState = PyEval_SaveThread();
 }
 
 void
@@ -239,7 +243,8 @@ PythonInterpreterPrivate::release()
     if (!d.initialized)
         return;
 
-    PyGILState_STATE gil = PyGILState_Ensure();
+    PyEval_RestoreThread(d.mainThreadState);
+    d.mainThreadState = nullptr;
 
     python::releasePyPlugins();
     Py_XDECREF(d.globals);
@@ -247,8 +252,6 @@ PythonInterpreterPrivate::release()
 
     d.globals = nullptr;
     d.locals = nullptr;
-
-    PyGILState_Release(gil);
 
     Py_Finalize();
 

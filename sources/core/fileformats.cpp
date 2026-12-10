@@ -4,6 +4,7 @@
 #include "settings.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -15,10 +16,14 @@
 #include <QThread>
 #include <QUrl>
 #include <pxr/usd/ar/resolver.h>
+#include <pxr/usd/ar/resolverContextBinder.h>
 #include <pxr/usd/sdf/fileFormat.h>
 #include <pxr/usd/sdf/usdFileFormat.h>
 #include <pxr/usd/sdf/usdaFileFormat.h>
+#include <pxr/usd/sdf/usdzFileFormat.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdUtils/dependencies.h>
+#include <pxr/usd/usdUtils/usdzPackage.h>
 #include <stdexcept>
 
 namespace stageviz::fileformats {
@@ -65,6 +70,57 @@ namespace {
         if (isRemoteIdentifier(path) && (extension.contains('?') || extension.contains('#')))
             extension = QFileInfo(QUrl(path).path()).suffix();
         return extension.toLower();
+    }
+
+    Format packageFormat()
+    {
+        Format format;
+        format.name = QStringLiteral("USDZ Package");
+        const auto usd = pxr::SdfFileFormat::FindById(pxr::SdfUsdzFileFormatTokens->Id);
+
+        if (usd)
+            for (const auto& extension : usd->GetFileExtensions())
+                format.extensions.append(QString::fromStdString(extension));
+
+        format.saver = [](const pxr::UsdStageRefPtr& stage, const QString& destination, const Format::Options&) {
+            pxr::ArResolverContextBinder binder(stage->GetPathResolverContext());
+            QTemporaryDir working;
+            if (!working.isValid())
+                throw std::runtime_error("Could not create USDZ staging directory");
+            const auto root = working.filePath(QStringLiteral("scene.") + defaultExtension()).toStdString();
+            if (!stage->GetRootLayer()->Export(root))
+                throw std::runtime_error("Could not prepare USDZ root layer");
+
+            std::vector<pxr::SdfLayerRefPtr> layers;
+            std::vector<std::string> assets, unresolved;
+            const pxr::SdfAssetPath source(root);
+            if (!pxr::UsdUtilsComputeAllDependencies(source, &layers, &assets, &unresolved))
+                throw std::runtime_error("Could not inspect USDZ export dependencies");
+
+            if (!unresolved.empty()) {
+                QStringList missing;
+                for (const auto& path : unresolved)
+                    missing.append(QString::fromStdString(path));
+
+                missing.removeDuplicates();
+                qWarning().noquote() << "[USDZ] Skipping missing or unresolvable assets:\n" + missing.join('\n');
+                // Only edit the serialized export copy. Leaving unresolved
+                // references in it makes the package builder attempt to add
+                // nonexistent files and fail the whole archive.
+                const auto staging = pxr::SdfLayer::FindOrOpen(root);
+                if (!staging)
+                    throw std::runtime_error("Could not open USDZ staging layer");
+
+                pxr::UsdUtilsModifyAssetPaths(staging, [&](const std::string& path) {
+                    return missing.contains(QString::fromStdString(path)) ? std::string() : path;
+                });
+                if (!staging->Save())
+                    throw std::runtime_error("Could not save USDZ staging layer");
+            }
+            if (!pxr::UsdUtilsCreateNewUsdzPackage(source, destination.toStdString()))
+                throw std::runtime_error("Could not package USDZ assets");
+        };
+        return format;
     }
 
     Format find(const QString& path, bool writing)
@@ -322,6 +378,29 @@ filters(bool writing, bool nativeOnly)
     return result.join(";;");
 }
 
+bool
+isPackageExport(const QString& filename)
+{
+    const auto format = pxr::SdfFileFormat::FindByExtension(extensionFor(filename).toStdString());
+    return format && format->GetFormatId() == pxr::SdfUsdzFileFormatTokens->Id;
+}
+
+QString
+exportFilters()
+{
+    QString result = filters(true);
+    const auto package = packageFormat();
+    if (!package.extensions.isEmpty()) {
+        QStringList patterns;
+        for (const auto& extension : package.extensions)
+            patterns.append("*." + extension);
+        if (!result.isEmpty())
+            result += ";;";
+        result += QString("%1 (%2)").arg(package.name, patterns.join(' '));
+    }
+    return result;
+}
+
 pxr::UsdStageRefPtr
 snapshot(const pxr::UsdStageRefPtr& source)
 {
@@ -382,7 +461,7 @@ write(const std::function<pxr::UsdStageRefPtr()>& prepareSnapshot, const QString
         throw std::invalid_argument("Saving requires a local file destination");
 
     const QString destination = absolutePath(filename);
-    const Format format = find(destination, true);
+    const Format format = isPackageExport(destination) ? packageFormat() : find(destination, true);
     QScopedValueRollback<bool> busy(registry().busy, true);
     const auto options = settings(format, destination, "export", interactive);
     if (!options)

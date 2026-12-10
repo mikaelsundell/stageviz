@@ -23,6 +23,11 @@ def run(disposable=False):
     stage = Usd.Stage.CreateNew(str(fixture))
     UsdGeom.Scope.Define(stage, '/Materials')
     material = UsdShade.Material.Define(stage, path)
+    thumbnail = directory / 'thumbnail.png'
+    thumbnail_image = QtGui.QImage(64, 64, QtGui.QImage.Format.Format_RGBA8888)
+    thumbnail_image.fill(QtGui.QColor(255, 0, 255))
+    assert thumbnail_image.save(str(thumbnail))
+    material.GetPrim().SetAssetInfoByKey('thumbnail', Sdf.AssetPath(str(thumbnail)))
     shader = UsdShade.Shader.Define(stage, path + '/carpaint')
     shader.CreateIdAttr('ND_UsdPreviewSurface_surfaceshader')
     shader.CreateInput('diffuseColor', Sdf.ValueTypeNames.Color3f).Set((.562, .355, .402))
@@ -75,7 +80,7 @@ def run(disposable=False):
     try:
         assert tb.wait_until(ready, timeout=60)
         icons.item(0).setSelected(True)
-        tb.process_events(500)
+        assert tb.wait_until(shaded, timeout=60)
         capture('initial')
         assert shaded(), 'MaterialX USD Preview Surface must render its network rather than a flat placeholder'
         tree = editor.findChild(QtWidgets.QTreeWidget, 'tree')
@@ -115,7 +120,7 @@ def run(disposable=False):
         assert session.stage().GetRootLayer().ExportToString() == before, 'transient preview must not author USD'
         mouse(QtCore.QEvent.Type.MouseButtonRelease, 30, QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.MouseButton.NoButton)
         assert tb.wait_for_commands()
-        tb.process_events(700)
+        assert tb.wait_until(shaded, timeout=60)
         capture('committed')
         assert shaded(), 'committed swatch must not revert to the placeholder'
         changed = session.stage().GetAttributeAtPath(input_path).Get()

@@ -153,6 +153,13 @@ Q_SIGNALS:
      * @brief Requests rendering for the supplied source-entry row.
      */
     void swatchRequested(int row);
+
+    /**
+     * @brief
+     * Identifies current live-preview demand so obsolete queued renders can be discarded.
+     */
+    void swatchRequestsChanged(const QList<int>& rows);
+
     /**
      * @brief Legacy assignment request signal.
      *

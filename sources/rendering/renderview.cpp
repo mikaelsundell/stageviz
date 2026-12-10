@@ -66,6 +66,7 @@ RenderViewPrivate::init()
     // connect
     connect(viewportWidget(), &ViewportWidget::captureReady, d.view, &RenderView::captureReady);
     connect(viewportWidget(), &ViewportWidget::renderReady, d.view, &RenderView::renderReady);
+    connect(viewportWidget(), &ViewportWidget::renderProgress, d.view, &RenderView::renderProgress);
     connect(viewportWidget(), &ViewportWidget::statusMessage, d.view, &RenderView::statusMessage);
     connect(viewportWidget(), &ViewportWidget::statusReady, d.view, &RenderView::statusReady);
     connect(timelineWidget, &TimelineWidget::timeCodeChanged, d.view, &RenderView::setTimeCode);
@@ -82,6 +83,11 @@ RenderViewPrivate::init()
     connect(session(), &Session::primsChanged, this, &RenderViewPrivate::updatePrims);
     connect(session(), &Session::redrawRequested, viewportWidget(), QOverload<>::of(&QWidget::update));
     connect(session(), &Session::stageChanged, this, &RenderViewPrivate::updateStage);
+    connect(session(), &Session::stageRetargeting, viewportWidget(), &ViewportWidget::retargetStage);
+    connect(session(), &Session::stageRetargeted, this, [this](const UsdStageRefPtr& stage) {
+        if (stage == session()->stage())
+            viewportWidget()->updateStage(stage);
+    });
     connect(session(), &Session::stageUpChanged, this, &RenderViewPrivate::updateStageUp);
     d.ui->panelWidget->setCurrentIndex(d.gizmoWidget->isActive() ? 1 : 0);
 }

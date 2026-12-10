@@ -14,6 +14,7 @@
 #include "usdedit.h"
 #include "usdutils.h"
 #include <QHash>
+#include <QScopeGuard>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
@@ -61,6 +62,34 @@ namespace {
     using command::restoreDependencyProperty;
     using command::snapshotDependencyProperty;
     using command::summarizeErrors;
+
+    void restoreOrderAfterEdit(Session* session, const UsdStageRefPtr& stage, const SdfPath& parent,
+                               const TfTokenVector& order)
+    {
+        if (!parent.IsAbsoluteRootPath()) {
+            stage::restoreChildOrder(stage, parent, order);
+            return;
+        }
+        TfTokenVector current;
+        if (stage::captureChildOrder(stage, parent, current) && current == order)
+            return;
+
+        const auto target = stage->GetEditTarget();
+        command::queueToSession(session, [session, stage, target, parent, order]() {
+            WRITE_LOCKER(locker, session->stageLock(), "stageLock");
+            if (session->stageUnsafe() != stage || !target.GetLayer()->PermissionToEdit())
+                return;
+
+            TfTokenVector current;
+            if (stage::captureChildOrder(stage, parent, current) && current == order)
+                return;
+
+            Q_EMIT session->stageRetargeting(stage, true, true);
+            const auto finish = qScopeGuard([&]() { Q_EMIT session->stageRetargeting(stage, false, true); });
+            UsdEditContext context(stage, target);
+            stage::restoreChildOrder(stage, parent, order);
+        });
+    }
 
     bool remapDuplicatedMaterialConnections(UsdStageRefPtr stage, const SdfPath& sourceRoot,
                                             const SdfPath& destinationRoot, QString& error)
@@ -648,7 +677,7 @@ deletePaths(const QList<SdfPath>& inPaths)
                             }
 
                             for (auto it = state->parentOrders.cbegin(); it != state->parentOrders.cend(); ++it) {
-                                stage::restoreChildOrder(stage, it.key(), it.value());
+                                restoreOrderAfterEdit(session, stage, it.key(), it.value());
                                 changedSet.insert(it.key());
                             }
 
@@ -971,7 +1000,7 @@ command::copyPathsCommand(const QList<SdfPath>& inPaths, bool selectCopies, std:
                             }
 
                             for (auto it = state->oldParentOrders.cbegin(); it != state->oldParentOrders.cend(); ++it)
-                                stage::restoreChildOrder(stage, it.key(), it.value());
+                                restoreOrderAfterEdit(session, stage, it.key(), it.value());
 
                             QList<SdfPath> createdParents = state->createdParentSpecs.values();
                             std::sort(createdParents.begin(), createdParents.end(),
@@ -1227,7 +1256,7 @@ instancePaths(const QList<SdfPath>& inPaths)
                             }
 
                             for (auto it = state->oldParentOrders.cbegin(); it != state->oldParentOrders.cend(); ++it)
-                                stage::restoreChildOrder(stage, it.key(), it.value());
+                                restoreOrderAfterEdit(session, stage, it.key(), it.value());
 
                             QList<SdfPath> createdParents = state->createdParentSpecs.values();
                             std::sort(createdParents.begin(), createdParents.end(),
@@ -1419,6 +1448,18 @@ namespace {
     }
 
 
+    void restoreOrderAfterCreation(const UsdStageRefPtr& stage, const SdfPath& parentPath, const TfTokenVector& order)
+    {
+        if (parentPath.IsAbsoluteRootPath()) {
+            TfTokenVector composedOrder;
+            if (stage::captureChildOrder(stage, parentPath, composedOrder) && composedOrder == order)
+                return;
+        }
+        // Root primOrder changes resync the entire USD stage. Appending a
+        // prim normally already has the desired order, so avoid that write.
+        stage::restoreChildOrder(stage, parentPath, order);
+    }
+
     using PrimAuthor = std::function<bool(const UsdStageRefPtr&, const SdfPath&, QString&)>;
 
     Command newAuthoredPrimPath(const SdfPath& parentPath, const QString& nameInput, const QString& label,
@@ -1496,7 +1537,7 @@ namespace {
                                     if (success) {
                                         TfTokenVector order = state->oldParentOrder;
                                         order.push_back(newPath.GetNameToken());
-                                        stage::restoreChildOrder(stage, parentPath, order);
+                                        restoreOrderAfterCreation(stage, parentPath, order);
 
                                         changedCollector.append(parentPath);
                                         changedCollector.append(newPath);
@@ -1675,7 +1716,7 @@ command::createPrimCommand(const SdfPath& parentPath, const QString& nameInput, 
                                 else {
                                     TfTokenVector order = state->oldParentOrder;
                                     order.push_back(newPath.GetNameToken());
-                                    stage::restoreChildOrder(stage, parentPath, order);
+                                    restoreOrderAfterCreation(stage, parentPath, order);
 
                                     changedCollector.append(newPath);
                                     success = true;
@@ -2678,7 +2719,7 @@ movePath(const QList<SdfPath>& paths, const SdfPath& newParentPath, int insertIn
                                         }
                                     }
 
-                                    if (error.isEmpty() && preserveTransform) {
+                                    if (error.isEmpty() && preserveTransform && !moves.isEmpty()) {
                                         for (const MoveItem& item : state->items) {
                                             if (!item.hasWorldTransform)
                                                 continue;
@@ -2711,7 +2752,7 @@ movePath(const QList<SdfPath>& paths, const SdfPath& newParentPath, int insertIn
                                                 newOrder = path::insertTokens(newOrder, movedNames, insertIndex);
 
                                             state->newParentOrders.insert(parentPath, newOrder);
-                                            stage::restoreChildOrder(stage, parentPath, newOrder);
+                                            restoreOrderAfterEdit(session, stage, parentPath, newOrder);
                                         }
 
                                         moved = state->newParentOrders != state->oldParentOrders;
@@ -2843,7 +2884,7 @@ movePath(const QList<SdfPath>& paths, const SdfPath& newParentPath, int insertIn
                                 restored = namespaceEditor.reparentPrims(reverseMoves, error);
                             }
 
-                            if (restored && preserveTransform) {
+                            if (restored && preserveTransform && !reverseMoves.isEmpty()) {
                                 for (const MoveItem& item : state->items) {
                                     if (!item.hasWorldTransform)
                                         continue;
@@ -2864,7 +2905,7 @@ movePath(const QList<SdfPath>& paths, const SdfPath& newParentPath, int insertIn
                             if (restored) {
                                 for (auto it = state->oldParentOrders.cbegin(); it != state->oldParentOrders.cend();
                                      ++it) {
-                                    stage::restoreChildOrder(stage, it.key(), it.value());
+                                    restoreOrderAfterEdit(session, stage, it.key(), it.value());
                                 }
 
                                 QSet<SdfPath> changedSet;

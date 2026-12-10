@@ -124,7 +124,11 @@
        </property>
       </column>
      </widget>
-     <widget class="stageviz::MaterialList" name="icons"/>
+     <widget class="stageviz::MaterialList" name="icons">
+      <property name="toolTip">
+       <string>Scroll with the mouse wheel or trackpad. Hold Shift while scrolling to resize swatches. Middle-drag to pan.</string>
+      </property>
+     </widget>
      <widget class="stageviz::MaterialList" name="list"/>
     </widget>
    </item>
