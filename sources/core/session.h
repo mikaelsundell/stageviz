@@ -640,9 +640,29 @@ Q_SIGNALS:
     void primsChanged(const NoticeBatch& batch);
 
     /**
-     * @brief Emitted when the stage changes.
+     * @brief
+     * Emitted when the stage changes.
      */
     void stageChanged(UsdStageRefPtr stage, LoadPolicy policy, StageStatus status);
+
+    /**
+     * @brief
+     * Replaces stageChanged after first save or Save As to preserve UI state.
+     */
+    void stageRetargeted(UsdStageRefPtr stage);
+
+    /**
+     * @brief
+     * Brackets a USD update while retaining render resources.
+     *
+     * Runs on the session thread with the stage locked; listeners must not
+     * acquire that lock or process Qt events.
+     *
+     * @param stage Source on begin; committed on end.
+     * @param begin Starts or ends the update.
+     * @param equivalent Whether rendered composition is unchanged.
+     */
+    void stageRetargeting(UsdStageRefPtr stage, bool begin, bool equivalent);
 
     /**
      * @brief Emitted when the active Stageviz edit layer changes.

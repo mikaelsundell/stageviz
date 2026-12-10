@@ -64,8 +64,20 @@
 #include <pxr/base/gf/rotation.h>
 #include <pxr/base/plug/registry.h>
 #include <pxr/base/tf/errorMark.h>
+#include <pxr/imaging/hd/materialBindingSchema.h>
+#include <pxr/imaging/hd/materialBindingsSchema.h>
+// Windows COM defines interface as a macro, but Hydra uses it as a schema token.
+#ifdef interface
+#    undef interface
+#endif
+#include <pxr/imaging/hd/materialNetworkSchema.h>
+#include <pxr/imaging/hd/materialNodeParameterSchema.h>
+#include <pxr/imaging/hd/materialNodeSchema.h>
+#include <pxr/imaging/hd/materialSchema.h>
+#include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hdx/selectionSceneIndexObserver.h>
 #include <pxr/usd/ar/asset.h>
 #include <pxr/usd/ar/resolver.h>
@@ -258,11 +270,21 @@ saveTwice(const QString& extension)
     require(dir.isValid(), "temporary directory");
     Session session;
     session.setPreserveState(false);
+    int retargets = 0;
+    QObject::connect(&session, &Session::stageRetargeted, [&session, &retargets](const UsdStageRefPtr& replacement) {
+        require(replacement == session.stage(), "retarget notification exposes the committed replacement");
+        ++retargets;
+    });
     require(session.newStage(), "new stage");
     const QString path = dir.filePath("scene." + extension);
 
+    const auto original = session.stage();
+    const auto originalRoot = original->GetRootLayer();
     session.stage()->DefinePrim(SdfPath("/World/First"));
     require(session.saveToFile(path), "first save");
+    require(session.stage() == original && session.stage()->GetRootLayer() == originalRoot,
+            "native first save preserves stage and root identity");
+    require(retargets == 1, "first save announces presentation-preserving retargeting");
     require(!session.stage()->GetRootLayer()->IsAnonymous(), "first save retargets anonymous root layer");
     require(QDir::fromNativeSeparators(QString::fromStdString(session.stage()->GetRootLayer()->GetRealPath()))
                 == QDir::fromNativeSeparators(path),
@@ -272,11 +294,151 @@ saveTwice(const QString& extension)
     session.stage()->RemovePrim(SdfPath("/World/First"));
     session.stage()->DefinePrim(SdfPath("/World/Second"));
     require(session.saveToFile(path), "second save");
+    require(retargets == 1, "ordinary saves do not request stage handoff");
     require(!session.stage()->GetRootLayer()->IsDirty(), "second save clears root dirty state");
 
     const auto reopened = diskStage(path);
     require(!reopened->GetPrimAtPath(SdfPath("/World/First")), "deleted prim remains deleted on disk");
     require(bool(reopened->GetPrimAtPath(SdfPath("/World/Second"))), "second edit saved");
+}
+
+void
+saveRetargetIdentity()
+{
+    QTemporaryDir dir;
+    require(dir.isValid(), "retarget fixture directory");
+    for (const QString& extension : { QString("usda"), QString("usdc"), QString("usd") }) {
+        const QString source = dir.filePath("source." + extension);
+        {
+            auto fixture = UsdStage::CreateNew(source.toStdString());
+            auto prim = fixture->DefinePrim(SdfPath("/Data"));
+            VtFloatArray values(8192);
+            for (size_t i = 0; i < values.size(); ++i)
+                values[i] = static_cast<float>(i) * 0.125f;
+            auto attr = prim.CreateAttribute(TfToken("values"), SdfValueTypeNames->FloatArray);
+            attr.Set(values);
+            attr.Set(values, UsdTimeCode(3));
+            require(fixture->GetRootLayer()->Save(), "save array fixture");
+        }
+        Session session;
+        session.setPreserveState(false);
+        require(session.loadFromFile(source), "load native fixture");
+        const auto stage = session.stage();
+        const auto root = stage->GetRootLayer();
+        stage->DefinePrim(SdfPath("/Edited"));
+        int loads = 0;
+        QObject::connect(&session, &Session::stageChanged,
+                         [&loads](UsdStageRefPtr, Session::LoadPolicy, Session::StageStatus) { ++loads; });
+        const QString destination = dir.filePath("saved." + extension);
+        require(session.saveToFile(destination), "same-codec Save As");
+        require(session.stage() == stage && stage->GetRootLayer() == root, "compatible Save As retains identity");
+        require(loads == 0, "Save As never announces a new document");
+        require(!root->IsDirty(), "retargeted layer is clean");
+        stage->DefinePrim(SdfPath("/SecondEdit"));
+        require(session.saveToFile(destination), "save after retarget");
+        const auto reopened = diskStage(destination);
+        require(bool(reopened->GetPrimAtPath(SdfPath("/SecondEdit"))), "second edit persists");
+        for (const auto time : { UsdTimeCode::Default(), UsdTimeCode(3) }) {
+            VtFloatArray values;
+            require(reopened->GetPrimAtPath(SdfPath("/Data")).GetAttribute(TfToken("values")).Get(&values, time),
+                    "reopen array and time sample");
+            require(values.size() == 8192, "Crate backing array size survives retarget");
+            for (size_t i = 0; i < values.size(); ++i)
+                require(values[i] == static_cast<float>(i) * 0.125f, "Crate backing values survive retarget");
+        }
+        require(!diskStage(source)->GetPrimAtPath(SdfPath("/Edited")), "Save As leaves source unchanged");
+        if (extension != "usd") {
+            const QString converted = dir.filePath(QString("converted.") + (extension == "usda" ? "usdc" : "usda"));
+            require(session.saveToFile(converted), "typed codec conversion");
+            require(session.stage() != stage, "typed codec conversion replaces incompatible root");
+            require(loads == 0, "conversion still preserves logical document notifications");
+            require(bool(diskStage(converted)->GetPrimAtPath(SdfPath("/SecondEdit"))), "converted output is readable");
+        }
+    }
+    // A material library repeats layer-anchored textures across many inputs.
+    // These absolute paths are context independent and must not force a flush.
+    const QString texture = dir.filePath("texture.dat");
+    writeFile(texture, "synthetic texture");
+    const QString anchoredLibrary = dir.filePath("anchored.usda");
+    {
+        const auto library = UsdStage::CreateNew(anchoredLibrary.toStdString());
+        for (int i = 0; i < 1500; ++i)
+            library->DefinePrim(SdfPath("/Look" + std::to_string(i)))
+                .CreateAttribute(TfToken("texture"), SdfValueTypeNames->Asset)
+                .Set(SdfAssetPath(texture.toStdString()));
+        require(library->GetRootLayer()->Save(), "save large anchored library");
+    }
+    Session anchored;
+    anchored.setPreserveState(false);
+    require(anchored.newStage(), "new stage with anchored library");
+    anchored.stage()->GetRootLayer()->SetSubLayerPaths({ anchoredLibrary.toStdString() });
+    int equivalentRetargets = 0;
+    QObject::connect(&anchored, &Session::stageRetargeting,
+                     [&](UsdStageRefPtr, bool begin, bool equivalent) { equivalentRetargets += begin && equivalent; });
+    require(anchored.saveToFile(dir.filePath("first.usd")), "first save with large anchored library");
+    require(equivalentRetargets == 1, "anchored library retains rendering across resolver context changes");
+    require(QDir().mkpath(dir.filePath("old")) && QDir().mkpath(dir.filePath("new")), "resolver directories");
+    writeFile(dir.filePath("old/lookup.png"), "old asset");
+    writeFile(dir.filePath("new/lookup.png"), "new asset");
+    const QString libraryPath = dir.filePath("library.usda");
+    {
+        auto library = UsdStage::CreateNew(libraryPath.toStdString());
+        library->DefinePrim(SdfPath("/Look"))
+            .CreateAttribute(TfToken("texture"), SdfValueTypeNames->Asset)
+            .Set(SdfAssetPath("lookup.png"));
+        require(library->GetRootLayer()->Save(), "save contextual asset library");
+        auto source = UsdStage::CreateNew(dir.filePath("old/context.usda").toStdString());
+        source->GetRootLayer()->SetSubLayerPaths({ libraryPath.toStdString() });
+        require(source->GetRootLayer()->Save(), "save contextual root");
+    }
+    Session contextual;
+    contextual.setPreserveState(false);
+    require(contextual.loadFromFile(dir.filePath("old/context.usda")), "load contextual assets");
+    const auto original = contextual.stage();
+    SdfAssetPath asset;
+    require(original->GetPrimAtPath(SdfPath("/Look")).GetAttribute(TfToken("texture")).Get(&asset),
+            "read original asset");
+    require(QDir::fromNativeSeparators(QString::fromStdString(asset.GetResolvedPath()))
+                == dir.filePath("old/lookup.png"),
+            "original search path");
+    int retained = 0;
+    QObject::connect(&contextual, &Session::stageRetargeting,
+                     [&retained](UsdStageRefPtr, bool begin, bool) { retained += begin; });
+    require(contextual.saveToFile(dir.filePath("new/context.usda")), "save with changed asset resolution");
+    require(contextual.stage() != original && retained == 0, "changed asset context takes the real invalidation path");
+    require(contextual.stage()->GetPrimAtPath(SdfPath("/Look")).GetAttribute(TfToken("texture")).Get(&asset),
+            "read new asset");
+    require(QDir::fromNativeSeparators(QString::fromStdString(asset.GetResolvedPath()))
+                == dir.filePath("new/lookup.png"),
+            "destination context resolves new asset");
+    for (int kind = 0; kind < 3; ++kind) {
+        const QString dependency = dir.filePath(QString("nested%1.usda").arg(kind));
+        {
+            const auto library = UsdStage::CreateNew(dependency.toStdString());
+            const auto prim = library->DefinePrim(SdfPath("/Look"));
+            const SdfAssetPath search("lookup.png");
+            if (kind == 0)
+                prim.CreateAttribute(TfToken("files"), SdfValueTypeNames->AssetArray)
+                    .Set(VtArray<SdfAssetPath> { search });
+            else if (kind == 1)
+                prim.CreateAttribute(TfToken("file"), SdfValueTypeNames->Asset).Set(search, UsdTimeCode(2));
+            else
+                prim.SetCustomData(
+                    VtDictionary { { "nested", VtValue(VtDictionary { { "file", VtValue(search) } }) } });
+            require(library->GetRootLayer()->Save(), "save nested contextual asset library");
+            const auto source = UsdStage::CreateNew(dir.filePath(QString("old/nested%1.usda").arg(kind)).toStdString());
+            source->GetRootLayer()->SetSubLayerPaths({ dependency.toStdString() });
+            require(source->GetRootLayer()->Save(), "save nested contextual root");
+        }
+        Session nested;
+        nested.setPreserveState(false);
+        require(nested.loadFromFile(dir.filePath(QString("old/nested%1.usda").arg(kind))), "load nested assets");
+        int preserved = 0;
+        QObject::connect(&nested, &Session::stageRetargeting,
+                         [&](UsdStageRefPtr, bool begin, bool) { preserved += begin; });
+        require(nested.saveToFile(dir.filePath(QString("new/nested%1.usda").arg(kind))), "save nested asset context");
+        require(preserved == 0, "arrays, time samples and dictionaries detect changed asset resolution");
+    }
 }
 
 void
@@ -1123,6 +1285,222 @@ reparentBatch()
     stage->GetRootLayer()->ExportToString(&after);
     require(before == after, "failed multi-move restores all layers");
 }
+void
+renderMaterialColorSpacesApi()
+{
+    struct CountedNodes final : HdContainerDataSource {
+        HdContainerDataSourceHandle input;
+        int enumerations = 0;
+        TfTokenVector GetNames() override
+        {
+            ++enumerations;
+            return input->GetNames();
+        }
+        HdDataSourceBaseHandle Get(const TfToken& name) override { return input->Get(name); }
+    };
+    const auto parameter = [](const TfToken& colorSpace) {
+        return HdMaterialNodeParameterSchema::Builder()
+            .SetColorSpace(HdRetainedTypedSampledDataSource<TfToken>::New(colorSpace))
+            .SetValue(HdRetainedTypedSampledDataSource<SdfAssetPath>::New(SdfAssetPath("synthetic.png")))
+            .Build();
+    };
+    const auto parameters = HdRetainedContainerDataSource::New(TfToken("file"), parameter(TfToken("raw")),
+                                                               TfToken("managed"), parameter(TfToken("srgb_texture")));
+    const auto node = [&](const TfToken& identifier) {
+        return HdMaterialNodeSchema::Builder()
+            .SetNodeIdentifier(HdRetainedTypedSampledDataSource<TfToken>::New(identifier))
+            .SetParameters(parameters)
+            .Build();
+    };
+    const auto nodes = std::make_shared<CountedNodes>();
+    nodes->input = HdRetainedContainerDataSource::New(TfToken("Image"), node(TfToken("ND_image_color3")),
+                                                      TfToken("Preview"), node(TfToken("UsdPreviewSurface")));
+    const auto network = HdMaterialNetworkSchema::Builder().SetNodes(nodes).Build();
+    const auto data = HdRetainedContainerDataSource::New(HdMaterialSchemaTokens->material,
+                                                         HdRetainedContainerDataSource::New(TfToken("mtlx"), network));
+    const SdfPath path("/Material");
+    const auto input = HdRetainedSceneIndex::New();
+    input->AddPrims({ { path, HdPrimTypeTokens->material, data } });
+    const auto filter = stageviz::RenderSceneIndex::New(input);
+    const auto result = filter->GetPrim(path).dataSource;
+    require(nodes->enumerations == 0, "querying a material does not eagerly traverse its network");
+    const auto renderedNodes = HdMaterialSchema::GetFromParent(result).GetMaterialNetwork(TfToken("mtlx")).GetNodes();
+    const auto image = renderedNodes.Get(TfToken("Image")).GetParameters();
+    require(image.Get(TfToken("file")).GetColorSpace()->GetTypedValue(0) == TfToken("none"),
+            "MaterialX raw alias becomes no-conversion render metadata");
+    require(image.Get(TfToken("managed")).GetColorSpace()->GetTypedValue(0) == TfToken("srgb_texture"),
+            "managed color spaces remain unchanged");
+    require(image.Get(TfToken("file")).GetValue()->GetValue(0) == VtValue(SdfAssetPath("synthetic.png")),
+            "normalization preserves texture assets and parameter values");
+    require(renderedNodes.Get(TfToken("Preview")).GetParameters().Get(TfToken("file")).GetColorSpace()->GetTypedValue(0)
+                == TfToken("raw"),
+            "non-MaterialX node metadata is unchanged");
+    require(HdMaterialNodeParameterSchema(parameters->Get(TfToken("file"))
+                                              ? HdContainerDataSource::Cast(parameters->Get(TfToken("file")))
+                                              : nullptr)
+                    .GetColorSpace()
+                    ->GetTypedValue(0)
+                == TfToken("raw"),
+            "source metadata is never rewritten");
+    require(nodes->enumerations == 0, "reading one parameter does not enumerate unrelated nodes");
+}
+
+void
+progressiveMaterialBindingsApi()
+{
+    const auto input = HdRetainedSceneIndex::New();
+    const SdfPath a("/Materials/A"), b("/Materials/B"), left("/Left"), right("/Right");
+    const auto data = [](const SdfPath& path) {
+        const TfToken purpose = HdMaterialBindingsSchemaTokens->allPurpose;
+        const HdDataSourceBaseHandle binding
+            = HdMaterialBindingSchema::Builder().SetPath(HdRetainedTypedSampledDataSource<SdfPath>::New(path)).Build();
+        return HdRetainedContainerDataSource::New(HdMaterialBindingsSchemaTokens->materialBindings,
+                                                  HdMaterialBindingsSchema::BuildRetained(1, &purpose, &binding));
+    };
+    const auto bound = [](const HdSceneIndexBaseRefPtr& index, const SdfPath& path) {
+        const auto bindings = HdMaterialBindingsSchema::GetFromParent(index->GetPrim(path).dataSource);
+        const auto value = bindings.GetMaterialBinding().GetPath();
+        return value ? value->GetTypedValue(0) : SdfPath();
+    };
+    const auto network = HdRetainedContainerDataSource::New(HdMaterialSchema::GetSchemaToken(),
+                                                            HdRetainedContainerDataSource::New());
+    input->AddPrims({ { a, HdPrimTypeTokens->material, network },
+                      { b, HdPrimTypeTokens->material, network },
+                      { left, HdPrimTypeTokens->mesh, data(a) },
+                      { right, HdPrimTypeTokens->mesh, data(b) } });
+    const auto filter = stageviz::RenderSceneIndex::New(input);
+    require(bound(filter, left) == a && bound(filter, right) == b, "default presentation keeps authored bindings");
+    filter->setProgressiveMaterialsEnabled(true);
+    require(filter->pendingMaterialCount() == 2 && filter->materialCount() == 2, "distinct material demand is counted");
+    require(bound(filter, left).IsEmpty() && bound(filter, right).IsEmpty(),
+            "first presentation uses temporary fallback");
+    require(!HdMaterialSchema::GetFromParent(filter->GetPrim(a).dataSource),
+            "unprepared networks remain lazy during Storm sync");
+    require(filter->advanceMaterialPreparation(), "advance first material");
+    require(bound(filter, left) == a && bound(filter, right).IsEmpty() && filter->pendingMaterialCount() == 1,
+            "one material advances independently");
+    require(HdMaterialSchema::GetFromParent(filter->GetPrim(a).dataSource)
+                && !HdMaterialSchema::GetFromParent(filter->GetPrim(b).dataSource),
+            "only the prepared network becomes available");
+    require(bound(input, left) == a && bound(input, right) == b, "progressive presentation never changes input data");
+    input->DirtyPrims({ { left, HdDataSourceLocatorSet(HdMaterialBindingsSchema::GetDefaultLocator()) } });
+    require(filter->pendingMaterialCount() == 1, "ordinary notices retain prepared materials");
+    input->AddPrims({ { right, HdPrimTypeTokens->mesh, data(a) } });
+    require(filter->pendingMaterialCount() == 0 && filter->materialCount() == 1, "reassignment drops obsolete demand");
+    filter->refreshMaterials({ a });
+    require(filter->pendingMaterialCount() == 1 && bound(filter, left).IsEmpty(),
+            "topology invalidation requeues one material");
+    filter->finishMaterialPreparation();
+    require(bound(filter, left) == a && bound(filter, right) == a && !filter->pendingMaterialCount(),
+            "explicit capture can complete all preparation");
+    input->RemovePrims({ { a } });
+    input->AddPrims({ { a, HdPrimTypeTokens->material, network } });
+    require(filter->pendingMaterialCount() == 1 && bound(filter, left).IsEmpty(),
+            "reintroduced material prepares surviving bindings again");
+    filter->finishMaterialPreparation();
+    input->RemovePrims({ { left }, { right } });
+    require(filter->materialCount() == 0 && filter->pendingMaterialCount() == 0, "removal releases binding demand");
+    input->AddPrims({ { left, HdPrimTypeTokens->mesh, data(b) } });
+    require(filter->pendingMaterialCount() == 1, "new binding queues only its material");
+    filter->setSceneMaterialsEnabled(false);
+    require(filter->pendingMaterialCount() == 0 && bound(filter, left).IsEmpty(),
+            "Scene Materials Off pauses preparation");
+    filter->setSceneMaterialsEnabled(true);
+    filter->setMode(stageviz::RenderSceneIndex::Clay);
+    require(filter->pendingMaterialCount() == 0, "explicit presentation overrides pause preparation");
+    filter->setMode(stageviz::RenderSceneIndex::None);
+    require(filter->pendingMaterialCount() == 1, "restoring scene presentation resumes pending work");
+    filter->setProgressiveMaterialsEnabled(false);
+    require(bound(filter, left) == b && !filter->pendingMaterialCount(),
+            "synchronous consumers retain complete bindings");
+    input->AddPrims({ { right, HdPrimTypeTokens->mesh, data(a) } });
+    filter->setProgressiveMaterialsEnabled(true);
+    filter->refreshMaterials({ a, b });
+    require(filter->advanceMaterialPreparation(0) == 0 && filter->pendingMaterialCount() == 2,
+            "zero preparation budget leaves both networks pending");
+    require(filter->advanceMaterialPreparation(8) == 2 && !filter->pendingMaterialCount() && bound(filter, left) == b
+                && bound(filter, right) == a,
+            "bounded preparation completes only actual demand and exposes the whole batch");
+
+    filter->rememberPresentedMaterials();
+    const SdfPath c("/Materials/C");
+    input->AddPrims({ { c, HdPrimTypeTokens->material, network }, { left, HdPrimTypeTokens->mesh, data(c) } });
+    require(bound(input, left) == c && bound(filter, left) == b && filter->pendingMaterialCount() == 1,
+            "reassignment retains the presented material while the authored replacement prepares");
+    filter->rememberPresentedMaterials();
+    require(bound(filter, left) == b, "a fallback frame does not replace the remembered material");
+    filter->advanceMaterialPreparation();
+    require(bound(filter, left) == c, "prepared replacement becomes visible without an unbound frame");
+    filter->rememberPresentedMaterials();
+    input->AddPrims({ { left, HdPrimTypeTokens->mesh, data(a) } });
+    require(bound(filter, left) == a, "returning to an already prepared material is immediate");
+    input->AddPrims({ { left, HdPrimTypeTokens->mesh, data(SdfPath()) } });
+    require(bound(filter, left).IsEmpty(), "intentional unbinding immediately clears the presented material");
+    input->AddPrims({ { left, HdPrimTypeTokens->mesh, data(c) } });
+    filter->rememberPresentedMaterials();
+    filter->refreshMaterials({ a });
+    input->AddPrims({ { left, HdPrimTypeTokens->mesh, data(a) } });
+    input->RemovePrims({ { c } });
+    require(bound(filter, left).IsEmpty(), "a deleted previous material is never resurrected for a handoff");
+
+    const auto population = HdRetainedSceneIndex::New();
+    population->AddPrims({ { a, HdPrimTypeTokens->material, network },
+                           { left, HdPrimTypeTokens->mesh, data(a) },
+                           { right, HdPrimTypeTokens->mesh, data(a) } });
+    const auto restored = stageviz::RenderSceneIndex::New(population);
+    restored->setProgressiveMaterialsEnabled(true);
+    restored->finishMaterialPreparation();
+    const auto visible = [](const HdSceneIndexBaseRefPtr& index, const SdfPath& path) {
+        const auto value = HdVisibilitySchema::GetFromParent(index->GetPrim(path).dataSource).GetVisibility();
+        return !value || value->GetTypedValue(0);
+    };
+    population->RemovePrims({ { left } });
+    population->AddPrims({ { left, HdPrimTypeTokens->mesh, data(a) } });
+    require(bound(restored, left) == a && visible(restored, left) && !restored->pendingMaterialCount(),
+            "partial reactivation reuses the live mesh layout immediately");
+    population->RemovePrims({ { left }, { right } });
+    population->AddPrims({ { left, HdPrimTypeTokens->mesh, data(a) } });
+    require(bound(population, left) == a && bound(restored, left).IsEmpty() && !visible(restored, left)
+                && restored->pendingMaterialCount() == 1,
+            "restoring an empty mesh population prepares the initial buffer layout without a visible fallback");
+    require(restored->hasPreparedMeshRestoration(), "prepared restoration is eligible for a short in-paint batch");
+    require(restored->advanceMaterialPreparation(0) == 0 && !visible(restored, left),
+            "zero preparation budget preserves the hidden bootstrap pass");
+    require(restored->advanceMaterialPreparation(1) == 1 && visible(restored, left) && bound(restored, left) == a,
+            "prepared mesh restores its authored material and visibility together");
+    require(!restored->hasPreparedMeshRestoration(), "completed restoration never requests another in-paint batch");
+    population->RemovePrims({ { left } });
+    population->AddPrims({ { left, HdPrimTypeTokens->mesh, data(a) } });
+    population->AddPrims({ { left, HdPrimTypeTokens->mesh, data(SdfPath()) } });
+    require(visible(restored, left) && !restored->pendingMaterialCount(),
+            "clearing a binding during restoration never leaves a mesh hidden");
+    population->RemovePrims({ { left } });
+    population->AddPrims({ { b, HdPrimTypeTokens->material, network },
+                           { left, HdPrimTypeTokens->mesh, data(a) },
+                           { right, HdPrimTypeTokens->mesh, data(b) } });
+    require(!restored->hasPreparedMeshRestoration(), "new material demand keeps restoration on the yielding path");
+    require(restored->advanceMaterialPreparation(1) == 1 && restored->pendingMaterialCount() == 1,
+            "restored materials obey the per-frame preparation budget");
+    require(restored->advanceMaterialPreparation(1) == 1 && visible(restored, left) && visible(restored, right),
+            "later preparation frames finish the restored population");
+    population->RemovePrims({ { left }, { right } });
+    population->AddPrims({ { left, HdPrimTypeTokens->mesh, data(a) } });
+    require(!visible(restored, left), "restored mesh begins hidden preparation");
+    restored->setSceneMaterialsEnabled(false);
+    require(visible(restored, left) && !restored->pendingMaterialCount(),
+            "disabling scene materials cancels hidden preparation safely");
+    restored->setSceneMaterialsEnabled(true);
+    require(visible(restored, left) && bound(restored, left) == a,
+            "reenabling materials does not resurrect stale hidden preparation");
+    population->RemovePrims({ { left } });
+    restored->setProgressiveMaterialsEnabled(false);
+    population->AddPrims({ { left, HdPrimTypeTokens->mesh, data(a) } });
+    restored->setProgressiveMaterialsEnabled(true);
+    require(!visible(restored, left), "empty-population hint survives temporary MaterialX detection changes");
+    restored->finishMaterialPreparation();
+    require(visible(restored, left) && bound(restored, left) == a, "complete capture finishes restored geometry");
+}
+
 void
 renderMaterialContextInvalidationApi()
 {
@@ -2338,6 +2716,109 @@ uriIdentifierApi()
     require(!session.saveToFile("https://example.invalid/world.usda"), "URI stage save rejected");
     require(!session.copyToFile("https://example.invalid/world.usda"), "URI copy rejected");
     require(!session.flattenToFile("https://example.invalid/world.usda"), "URI flatten rejected");
+}
+
+void
+usdzPackageExportApi()
+{
+    namespace formats = stageviz::fileformats;
+    QTemporaryDir directory;
+    require(directory.isValid(), "USDZ export fixture");
+    const QString assets = directory.filePath("source");
+    require(QDir().mkpath(assets), "create source assets");
+    const QByteArray texture = QByteArray::fromBase64(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aUVcAAAAASUVORK5CYII=");
+    require(QDir().mkpath(assets + "/RenderTextures"), "nested relative texture directory");
+    writeFile(assets + "/RenderTextures/texture.png", texture);
+    writeFile(assets + "/lookup.dat", "additional dependency");
+    const auto library = UsdStage::CreateNew((assets + "/geometry.usda").toStdString());
+    const auto cube = UsdGeomCube::Define(library, SdfPath("/Cube"));
+    UsdGeomCube::Define(library, SdfPath("/Other"));
+    const auto material = UsdShadeMaterial::Define(library, SdfPath("/Materials/Paint"));
+    auto shader = UsdShadeShader::Define(library, SdfPath("/Materials/Paint/Texture"));
+    shader.CreateIdAttr(VtValue(TfToken("UsdUVTexture")));
+    shader.CreateInput(TfToken("file"), SdfValueTypeNames->Asset).Set(SdfAssetPath("RenderTextures/texture.png"));
+    shader.GetPrim().CreateAttribute(TfToken("lookup"), SdfValueTypeNames->Asset).Set(SdfAssetPath("lookup.dat"));
+    UsdShadeMaterialBindingAPI::Apply(cube.GetPrim()).Bind(material);
+    require(library->GetRootLayer()->Save(), "save material library");
+    const QString rootPath = assets + "/root.usda";
+    {
+        const auto root = UsdStage::CreateNew(rootPath.toStdString());
+        root->GetRootLayer()->SetSubLayerPaths({ "geometry.usda" });
+        require(root->GetRootLayer()->Save(), "save composition");
+    }
+    Session session;
+    session.setPreserveState(false);
+    require(session.loadFromFile(rootPath), "load package source");
+    const auto stage = session.stage();
+    stage->GetPrimAtPath(SdfPath("/Cube")).CreateAttribute(TfToken("unsaved"), SdfValueTypeNames->Int).Set(42);
+    std::string before;
+    stage->GetRootLayer()->ExportToString(&before);
+    const auto selection = session.selectionList()->paths();
+    const QString all = directory.filePath(QString::fromUtf8("all-å.usdz"));
+    const QString selected = directory.filePath("selected.usdz");
+    require(formats::exportFilters().contains("USDZ Package (*.usdz)"), "USDZ is an explicit export option");
+    require(!formats::filters(true, true).contains("*.usdz"), "USDZ does not become an ordinary layer Save As");
+    const QString anonymous = directory.filePath("anonymous-root.usdz");
+    Session unsaved;
+    unsaved.setPreserveState(false);
+    require(unsaved.newStage(), "new anonymous package source");
+    unsaved.stage()->GetRootLayer()->SetSubLayerPaths({ rootPath.toStdString() });
+    require(unsaved.flattenToFile(anonymous), "anonymous root resolves textures through nested sublayers");
+    require(session.flattenToFile(all), "export composed package with textures");
+    require(session.flattenPathsToFile({ SdfPath("/Cube") }, selected),
+            "export selected package with material dependency");
+    require(session.stage() == stage && session.filename() == rootPath && session.selectionList()->paths() == selection,
+            "package export preserves active document and selection");
+    std::string after;
+    stage->GetRootLayer()->ExportToString(&after);
+    require(before == after && stage->GetRootLayer()->IsDirty(), "package export does not save or modify source");
+    const auto bytes = [](const QString& file) {
+        QFile input(file);
+        require(input.open(QIODevice::ReadOnly), "read package bytes");
+        return input.readAll();
+    };
+    const auto originalPackage = bytes(all);
+    shader.GetInput(TfToken("file")).Set(SdfAssetPath("missing.png"));
+    const QString partial = directory.filePath("missing-texture.usdz");
+    require(session.flattenToFile(partial), "missing texture is skipped without failing package export");
+    const auto partialStage = UsdStage::Open(partial.toStdString());
+    require(partialStage && partialStage->GetPrimAtPath(SdfPath("/Cube")), "partial package remains readable");
+    SdfAssetPath lookup;
+    require(
+        partialStage->GetPrimAtPath(SdfPath("/Materials/Paint/Texture")).GetAttribute(TfToken("lookup")).Get(&lookup),
+        "other dependencies remain present");
+    require(lookup.GetResolvedPath().find(".usdz[") != std::string::npos, "available dependency is still packaged");
+    SdfAssetPath omitted;
+    partialStage->GetPrimAtPath(SdfPath("/Materials/Paint/Texture")).GetAttribute(TfToken("inputs:file")).Get(&omitted);
+    require(omitted.GetAssetPath().empty(), "missing asset reference is cleared only in the package");
+    SdfAssetPath authored;
+    shader.GetInput(TfToken("file")).Get(&authored);
+    require(authored.GetAssetPath() == "missing.png", "source missing path remains repairable");
+    require(bytes(all) == originalPackage, "partial export does not modify another package");
+    require(QDir().rename(assets, directory.filePath("moved-source")), "move original dependencies away");
+    for (const QString& filename : { all, selected, anonymous }) {
+        const auto packaged = UsdStage::Open(filename.toStdString());
+        require(packaged && packaged->GetPrimAtPath(SdfPath("/Cube")), "package reopens without source files");
+        int value = 0;
+        if (filename != anonymous)
+            require(packaged->GetPrimAtPath(SdfPath("/Cube")).GetAttribute(TfToken("unsaved")).Get(&value)
+                        && value == 42,
+                    "package includes unsaved opinions");
+        SdfAssetPath file;
+        require(UsdShadeShader(packaged->GetPrimAtPath(SdfPath("/Materials/Paint/Texture")))
+                    .GetInput(TfToken("file"))
+                    .Get(&file),
+                "packaged texture input");
+        require(file.GetResolvedPath().find(".usdz[") != std::string::npos, "texture resolves inside package");
+        const auto asset = ArGetResolver().OpenAsset(ArResolvedPath(file.GetResolvedPath()));
+        require(asset && QByteArray(asset->GetBuffer().get(), static_cast<int>(asset->GetSize())) == texture,
+                "packaged texture bytes preserved");
+        require(bool(UsdShadeMaterialBindingAPI(packaged->GetPrimAtPath(SdfPath("/Cube"))).ComputeBoundMaterial()),
+                "packaged material binding preserved");
+        if (filename == selected)
+            require(!packaged->GetPrimAtPath(SdfPath("/Other")), "selected export omits unrelated geometry");
+    }
 }
 
 void
@@ -5907,6 +6388,108 @@ crossLayerChildCreationApi()
 }
 
 void
+rootPrimEditingOrder()
+{
+    for (bool explicitOrder : { false, true }) {
+        for (int operation = 0; operation < 4; ++operation) {
+            Session session;
+            require(session.newStage(), "root editing fixture");
+            const auto stage = session.stage();
+            const auto root = stage->GetRootLayer();
+            for (const auto name : { "/Root0", "/Root1", "/Root2" }) {
+                UsdGeomXform::Define(stage, SdfPath(name));
+                UsdGeomCube::Define(stage, SdfPath(std::string(name) + "/Mesh"));
+            }
+            if (explicitOrder)
+                root->SetRootPrimOrder({ TfToken("Root2"), TfToken("Root0"), TfToken("Root1") });
+            const auto order = [&]() {
+                TfTokenVector result;
+                stageviz::stage::captureChildOrder(stage, SdfPath::AbsoluteRootPath(), result);
+                return result;
+            };
+            const auto before = order();
+            session.viewState()->camera()->setCameraUp(ViewCamera::Y);
+            const auto opinion = root->GetField(SdfPath::AbsoluteRootPath(), SdfFieldKeys->PrimOrder);
+            int begins = 0, ends = 0;
+            QObject::connect(&session, &Session::stageRetargeting,
+                             [&](UsdStageRefPtr value, bool begin, bool equivalent) {
+                                 require(QThread::currentThread() == session.thread(),
+                                         "ordering runs on session thread");
+                                 require(value == stage && equivalent, "ordering preserves rendered stage");
+                                 if (begin)
+                                     ++begins;
+                                 else
+                                     ++ends;
+                             });
+            auto command = operation == 0   ? stageviz::deletePaths({ SdfPath("/Root1") })
+                           : operation == 1 ? stageviz::copyPaths({ SdfPath("/Root1") })
+                           : operation == 2 ? stageviz::instancePaths({ SdfPath("/Root1") })
+                                            : stageviz::movePath({ SdfPath("/Root1") }, SdfPath::AbsoluteRootPath(), 0);
+            executeCommand(command, session);
+            const auto after = order();
+            require(after != before, "root edit changes hierarchy or order");
+            if (operation == 3)
+                require(after.front() == TfToken("Root1"), "reorder moves to requested index");
+            undoCommand(command, session);
+            require(order() == before, "undo restores composed root order");
+            if (operation == 1 || operation == 2)
+                require(root->GetField(SdfPath::AbsoluteRootPath(), SdfFieldKeys->PrimOrder) == opinion,
+                        "duplicate undo does not introduce redundant root metadata");
+            executeCommand(command, session);
+            require(order() == after, "redo restores edited root order");
+            undoCommand(command, session);
+            require(order() == before && begins == ends, "root order transactions remain paired");
+            require(session.viewState()->camera()->cameraUp() == ViewCamera::Y,
+                    "root metadata preserves the independent camera up axis");
+            if (operation == 3)
+                require(begins == 4, "each genuine root reorder retains renderer resources");
+        }
+    }
+}
+
+void
+rootPrimCreationOrder()
+{
+    for (bool explicitOrder : { false, true }) {
+        Session session;
+        require(session.newStage(), "create root-order fixture");
+        const auto stage = session.stage();
+        const auto root = stage->GetRootLayer();
+        const auto library = SdfLayer::CreateAnonymous("root-order-library.usda");
+        UsdShadeMaterial::Define(UsdStage::Open(library), SdfPath("/Materials/Paint"));
+        root->SetSubLayerPaths({ library->GetIdentifier() });
+        if (explicitOrder)
+            root->SetRootPrimOrder({ TfToken("Materials"), TfToken("World") });
+        const VtValue opinion = root->GetField(SdfPath::AbsoluteRootPath(), SdfFieldKeys->PrimOrder);
+        TfTokenVector before;
+        stageviz::stage::captureChildOrder(stage, SdfPath::AbsoluteRootPath(), before);
+        for (const auto& shape : { TfToken("Plane"), TfToken("Sphere"), TfToken("Cube"), TfToken("Mesh") }) {
+            auto command = shape == TfToken("Mesh")
+                               ? stageviz::newMeshPath(SdfPath::AbsoluteRootPath(), "Added")
+                               : stageviz::newPrimPath(SdfPath::AbsoluteRootPath(), "Added", shape);
+            executeCommand(command, session);
+            require(bool(stage->GetPrimAtPath(SdfPath("/Added"))), "root primitive created");
+            TfTokenVector expected = before;
+            expected.push_back(TfToken("Added"));
+            TfTokenVector actual;
+            stageviz::stage::captureChildOrder(stage, SdfPath::AbsoluteRootPath(), actual);
+            require(actual == expected, "new primitive appends after existing composed roots");
+            require(root->GetField(SdfPath::AbsoluteRootPath(), SdfFieldKeys->PrimOrder) == opinion,
+                    "creation does not rewrite an already-correct root order opinion");
+            undoCommand(command, session);
+            require(!stage->GetPrimAtPath(SdfPath("/Added")), "root primitive undo removes only the addition");
+            require(root->GetField(SdfPath::AbsoluteRootPath(), SdfFieldKeys->PrimOrder) == opinion,
+                    "undo preserves the exact original order opinion");
+            executeCommand(command, session);
+            require(bool(stage->GetPrimAtPath(SdfPath("/Added"))), "root primitive redo");
+            require(root->GetField(SdfPath::AbsoluteRootPath(), SdfFieldKeys->PrimOrder) == opinion,
+                    "redo avoids the same root-order resync");
+            undoCommand(command, session);
+        }
+    }
+}
+
+void
 commandAuthoringApi()
 {
     Session session;
@@ -7978,10 +8561,13 @@ main(int argc, char** argv)
         { "perf_scope_empty", [] { perfScopeLog(1); } },
         { "perf_scope_enabled", [] { perfScopeLog(2); } },
         { "render_material_context_invalidation_api", renderMaterialContextInvalidationApi },
+        { "progressive_material_bindings_api", progressiveMaterialBindingsApi },
+        { "render_material_color_spaces_api", renderMaterialColorSpacesApi },
         { "render_scene_index_removal", renderSceneIndexRemoval },
         { "save_twice_usda", [] { saveTwice("usda"); } },
         { "save_twice_usdc", [] { saveTwice("usdc"); } },
         { "save_failure", saveFailure },
+        { "save_retarget_identity", saveRetargetIdentity },
         { "console_output_file_api", consoleOutputFileApi },
         { "console_utf8_api", consoleUtf8Api },
         { "viewport_color_query_api", viewportColorQueryApi },
@@ -8031,6 +8617,7 @@ main(int argc, char** argv)
         { "file_format_registry_api", fileFormatRegistryApi },
         { "file_input_paths_api", fileInputPathsApi },
         { "usd_file_format_discovery_api", usdFileFormatDiscoveryApi },
+        { "usdz_package_export_api", usdzPackageExportApi },
         { "uri_identifier_api", uriIdentifierApi },
         { "http_resolver_api", httpResolverApi },
         { "http_cache_api", httpCacheApi },
@@ -8078,6 +8665,8 @@ main(int argc, char** argv)
         { "render_isolation_instances", renderIsolationInstances },
         { "render_isolation_ordinary_prims", renderIsolationOrdinaryPrims },
         { "command_authoring_api", commandAuthoringApi },
+        { "root_prim_creation_order", rootPrimCreationOrder },
+        { "root_prim_editing_order", rootPrimEditingOrder },
         { "cross_layer_child_creation_api", crossLayerChildCreationApi },
         { "new_xform_grouping_api", newXformGroupingApi },
         { "command_generated_geometry_api", commandGeneratedGeometryApi },

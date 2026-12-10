@@ -65,7 +65,7 @@ assert not session.save(URI)
 assert not session.copy(URI)
 assert not session.flatten(URI)
 assert session.save(LOCAL)
-assert session.filename() == LOCAL
+assert Path(session.filename()) == Path(LOCAL), session.filename()
 assert session.stage().GetPrimAtPath('/World/Shape'), str(session.stage().GetCompositionErrors())
 assert session.save(LOCAL)
 assert session.close()

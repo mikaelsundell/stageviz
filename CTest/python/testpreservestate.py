@@ -112,7 +112,7 @@ class PreserveStateTest(_base['ViewportTest']):
         # View state belongs to root even with a sublayer as edit target.
         stageviz.command.set_edit_layer(self.layer.as_posix())
         self.settled()
-        assert session.editLayer() == self.layer.as_posix()
+        assert Path(session.editLayer()) == self.layer
         camera.setAxisYaw(camera.axisYaw() + 13)
         self.settled()
         assert not self.action('fileLayerSave').isEnabled(), 'state-only changes cannot enable a clean sublayer save'
@@ -120,7 +120,7 @@ class PreserveStateTest(_base['ViewportTest']):
         assert not session.isStateDirty()
         self.assert_usd_unchanged()
         assert not Path(self.layer.as_posix() + '.session').exists()
-        assert json.loads(self.sidecar.read_text())['stageFile'] == self.fixture.as_posix()
+        assert Path(json.loads(self.sidecar.read_text())['stageFile']) == self.fixture
         self.snapshot('state_camera_sublayer')
 
     def views(self):
@@ -195,7 +195,9 @@ class PreserveStateTest(_base['ViewportTest']):
         self.settled()
         session.viewState().camera().setAxisPitch(23)
         self.save()
-        assert json.loads(self.sidecar.read_text())['layerColors'] == state['layerColors']
+        colors = json.loads(self.sidecar.read_text())['layerColors']
+        assert colors.pop('$root') == '#ffdf3f80'
+        assert {Path(path): color for path, color in colors.items()} == {self.layer: '#ff5840d0'}
         assert session.reload()
         self.settled()
         assert not session.isStateDirty()
@@ -261,7 +263,7 @@ class PreserveStateTest(_base['ViewportTest']):
         self.save()
         assert session.reload()
         self.settled()
-        assert session.stage().GetEditTarget().GetLayer().identifier == self.layer.as_posix()
+        assert Path(session.stage().GetEditTarget().GetLayer().identifier) == self.layer
         assert not session.isStateDirty()
         stageviz.command.set_edit_layer(self.fixture.as_posix())
         self.settled()
@@ -279,7 +281,7 @@ class PreserveStateTest(_base['ViewportTest']):
         stageviz.command.set_layer_muted(self.layer.as_posix(), True)
         self.settled()
         self.save()
-        assert json.loads(self.sidecar.read_text())['lockedLayers'] == [self.layer.as_posix()]
+        assert [Path(path) for path in json.loads(self.sidecar.read_text())['lockedLayers']] == [self.layer]
         assert session.reload()
         self.settled()
         assert not session.isStateDirty()
@@ -447,7 +449,7 @@ class PreserveStateTest(_base['ViewportTest']):
         self.settled()
         stageviz.command.set_edit_layer(self.layer.as_posix())
         self.settled()
-        assert session.stage().GetEditTarget().GetLayer().identifier == self.layer.as_posix()
+        assert Path(session.stage().GetEditTarget().GetLayer().identifier) == self.layer
         renamed = self.directory / 'renamed-root.usda'
         assert session.saveToFile(str(renamed))
         self.settled()
@@ -553,7 +555,7 @@ class PreserveStateTest(_base['ViewportTest']):
         assert not session.isStateDirty()
         companion = Path(str(named) + '.session')
         assert companion.is_file() and Path(json.loads(companion.read_text())['stageFile']) == named
-        assert session.stage().GetEditTarget().GetLayer().identifier == self.layer.as_posix()
+        assert Path(session.stage().GetEditTarget().GetLayer().identifier) == self.layer
         assert not Path(self.layer.as_posix() + '.session').exists()
         self.snapshot('state_anonymous_named_root')
 

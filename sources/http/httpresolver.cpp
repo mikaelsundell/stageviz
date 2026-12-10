@@ -176,17 +176,27 @@ trimCache(bool clear = false)
     const quint64 limit = store.maxBytes.load();
     if (!clear && limit == 0)
         return true;
-    auto files = cacheFiles(directory);
+    struct Candidate {
+        QFileInfo file;
+        QDateTime modified;
+    };
+    const auto bodies = cacheFiles(directory);
+    QList<Candidate> files;
+    files.reserve(bodies.size());
     quint64 total = 0;
-    for (const auto& file : files)
+    for (const auto& file : bodies) {
         total += file.size();
-    std::sort(files.begin(), files.end(), [](const QFileInfo& a, const QFileInfo& b) {
-        const QFileInfo am(a.filePath() + ".json"), bm(b.filePath() + ".json");
-        return (am.exists() ? am.lastModified() : a.lastModified())
-               < (bm.exists() ? bm.lastModified() : b.lastModified());
+        const QFileInfo metadata(file.filePath() + ".json");
+        files.append({ file, metadata.exists() ? metadata.lastModified() : file.lastModified() });
+    }
+    // Downloads can update metadata while eviction runs. Read timestamps once:
+    // filesystem queries inside the comparator can change its ordering mid-sort.
+    std::sort(files.begin(), files.end(), [](const Candidate& a, const Candidate& b) {
+        return a.modified == b.modified ? a.file.filePath() < b.file.filePath() : a.modified < b.modified;
     });
     bool success = true;
-    for (const auto& file : files) {
+    for (const auto& candidate : files) {
+        const auto& file = candidate.file;
         if (!clear && total <= limit)
             break;
         // Never block on an entry while holding the map lock. Downloads take

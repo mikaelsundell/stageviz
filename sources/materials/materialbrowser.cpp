@@ -1474,11 +1474,16 @@ void
 MaterialBrowser::refreshVisibleSwatches()
 {
     QAbstractItemView* view = p->currentView();
-    if (!view || !view->isVisible())
+    if (!view || !view->isVisible()) {
+        p->d.requestedRows.clear();
+        Q_EMIT swatchRequestsChanged({});
         return;
-
-    const QRect viewportRect = view->viewport()->rect().adjusted(0, -view->viewport()->height(), 0,
-                                                                 view->viewport()->height());
+    }
+    const QRect viewportRect = view->viewport()->rect();
+    QList<int> rows = selectedRows();
+    QSet<int> wanted;
+    for (const int row : rows)
+        wanted.insert(row);
 
     for (int row = 0; row < p->d.entries.size(); ++row) {
         QModelIndex index;
@@ -1493,6 +1498,14 @@ MaterialBrowser::refreshVisibleSwatches()
         if (!rect.isValid() || !rect.intersects(viewportRect))
             continue;
 
+        if (!wanted.contains(row)) {
+            wanted.insert(row);
+            rows.append(row);
+        }
+    }
+    p->d.requestedRows.intersect(wanted);
+    Q_EMIT swatchRequestsChanged(rows);
+    for (const int row : rows) {
         if (!p->d.swatchValid.value(row, false) && !p->d.requestedRows.contains(row)) {
             p->d.requestedRows.insert(row);
             Q_EMIT swatchRequested(row);
@@ -1508,7 +1521,8 @@ MaterialBrowser::eventFilter(QObject* object, QEvent* event)
                                  || object == p->d.ui->details->viewport();
     const bool iconView = object == p->d.ui->icons || object == p->d.ui->icons->viewport();
 
-    // Match graph/viewport controls: pinch or wheel zoom, trackpad pan, Shift+trackpad zoom, middle-drag pan.
+    // Keep ordinary wheel/trackpad scrolling native; Shift+wheel resizes swatches.
+    // Pinch zoom and middle-drag panning remain available.
 #ifdef Q_OS_MAC
     if (iconView && event && event->type() == QEvent::NativeGesture) {
         auto* gesture = static_cast<QNativeGestureEvent*>(event);
@@ -1522,19 +1536,13 @@ MaterialBrowser::eventFilter(QObject* object, QEvent* event)
     }
 #endif
 
-    if (iconView && event && event->type() == QEvent::Wheel) {
+    if (iconView && event && event->type() == QEvent::Wheel
+        && (static_cast<QWheelEvent*>(event)->modifiers() & Qt::ShiftModifier)) {
         auto* wheel = static_cast<QWheelEvent*>(event);
         const QPoint pixelDelta = wheel->pixelDelta();
         const QPoint angleDelta = wheel->angleDelta();
         const QPointingDevice* device = wheel->pointingDevice();
         const bool isTrackpad = device && device->type() == QInputDevice::DeviceType::TouchPad;
-
-        if (isTrackpad && !pixelDelta.isNull() && !(wheel->modifiers() & Qt::ShiftModifier)) {
-            p->panView(p->d.ui->icons, pixelDelta);
-            p->d.visibleTimer->start();
-            wheel->accept();
-            return true;
-        }
 
         QPoint zoomDelta = angleDelta;
         qreal divisor = 1000.0;
@@ -1544,7 +1552,10 @@ MaterialBrowser::eventFilter(QObject* object, QEvent* event)
         }
 
         if (!zoomDelta.isNull()) {
-            const qreal delta = std::clamp<qreal>(static_cast<qreal>(zoomDelta.y()) / divisor, -0.5, 0.5);
+            // Some platforms translate Shift+wheel into horizontal scrolling.
+            // Accept that axis as well as an ordinary vertical wheel delta.
+            const int amount = zoomDelta.y() ? zoomDelta.y() : zoomDelta.x();
+            const qreal delta = std::clamp<qreal>(static_cast<qreal>(amount) / divisor, -0.5, 0.5);
             const int target = qRound(static_cast<qreal>(p->d.swatchSize) * std::exp(delta));
             setSwatchSize(target);
             wheel->accept();
@@ -1835,7 +1846,7 @@ MaterialBrowser::eventFilter(QObject* object, QEvent* event)
 
     if (browserViewport
         && (event->type() == QEvent::Paint || event->type() == QEvent::Resize || event->type() == QEvent::Wheel
-            || event->type() == QEvent::Show)) {
+            || event->type() == QEvent::Show || event->type() == QEvent::Hide)) {
         p->d.visibleTimer->start();
     }
 

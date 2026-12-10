@@ -55,6 +55,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <optional>
 #include <pxr/base/tf/error.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/camera.h>
@@ -72,6 +73,7 @@ namespace stageviz {
 struct ViewportSceneCounts {
     size_t prims = 0;
     size_t meshes = 0;
+    size_t materials = 0;
     size_t xforms = 0;
     size_t payloads = 0;
     size_t instances = 0;
@@ -205,11 +207,13 @@ public:
         float defaultShininess;
         bool drag;
         bool navigating;
+        std::optional<GfCamera> lastCamera;
         bool suppressContextMenu;
         QPoint mousepos;
         QTimer navigationTimer;
         QTimer displayModeWarmupTimer;
         bool warmupWaitingForSwap = false;
+        bool renderDeviceRetryScheduled = false;
         ViewportSceneCounts cachedSceneTotals;
         ViewportSceneCounts cachedSelectedTotals;
         bool selectedTotalsDirty = true;
@@ -561,6 +565,7 @@ ViewportWidgetPrivate::paintGL(bool viewportPaint)
     d.renderEngine->setAuxiliaryStage(d.auxiliary->stage());
     d.renderEngine->setCamera(viewCamera()->camera());
     d.renderEngine->setInteractiveNavigation(d.navigating);
+    d.renderEngine->setProgressiveMaterialsEnabled(true);
     d.renderEngine->setSize(widgetSize());
     d.renderEngine->setDevicePixelRatio(d.glwidget->devicePixelRatioF());
     d.renderEngine->setViewport(renderViewport());
@@ -590,6 +595,9 @@ ViewportWidgetPrivate::paintGL(bool viewportPaint)
     d.renderPerformanceMs = renderTimer.nsecsElapsed() / 1e6;
     const bool converged = d.renderEngine->isConverged();
     d.glwidget->setProperty("renderConverged", converged);
+    d.glwidget->setProperty("pendingMaterials", qulonglong(d.renderEngine->pendingMaterialCount()));
+    Q_EMIT d.glwidget->renderProgress(qulonglong(d.renderEngine->pendingMaterialCount()),
+                                      qulonglong(d.renderEngine->materialCount()), converged, timer.elapsed());
     if (!converged)
         d.glwidget->update();
     d.count++;
@@ -650,6 +658,8 @@ ViewportWidgetPrivate::warmDisplayModes()
     TfErrorMark mark;
     READ_LOCKER(locker, d.context->stageLock(), "stageLock");
     d.renderEngine->warmDeferredDisplayModes();
+    if (d.renderEngine->hasDeferredDisplayModeWarmup())
+        d.displayModeWarmupTimer.start();
     mark.Clear();
 }
 
@@ -1320,16 +1330,26 @@ void
 ViewportWidgetPrivate::navigationIdle()
 {
     d.navigating = false;
-    if (d.glwidget)
+    if (d.glwidget) {
+        d.glwidget->setProperty("interactiveNavigation", false);
         d.glwidget->update();
+    }
 }
 
 void
 ViewportWidgetPrivate::updateCamera(const GfCamera& camera)
 {
-    Q_UNUSED(camera);
-    d.navigating = true;
-    d.navigationTimer.start();
+    // Scene population changes update automatic clipping without moving the
+    // camera. Do not pause material preparation for the navigation debounce
+    // when only that clipping range changed.
+    if (d.lastCamera)
+        d.lastCamera->SetClippingRange(camera.GetClippingRange());
+    if (!d.lastCamera || *d.lastCamera != camera) {
+        d.navigating = true;
+        d.navigationTimer.start();
+    }
+    d.lastCamera = camera;
+    d.glwidget->setProperty("interactiveNavigation", d.navigating);
     d.selectionTool->resetPickCycle();
     d.glwidget->update();
     updateAxis();
@@ -1601,6 +1621,8 @@ ViewportWidgetPrivate::updateSceneStats()
 
         if (prim.IsA<UsdGeomXform>())
             s.xforms++;
+        if (prim.IsA<UsdShadeMaterial>())
+            s.materials++;
 
         if (prim.IsA<UsdGeomMesh>()) {
             s.meshes++;
@@ -1675,6 +1697,7 @@ ViewportWidgetPrivate::updateSceneStats()
     };
     QVector<Row> rows { { "Prims", fmtPair(total.prims, selected.prims) },
                         { "Meshes", fmtPair(total.meshes, selected.meshes) },
+                        { "Materials", fmtPair(total.materials, selected.materials) },
                         { "Xforms", fmtPair(total.xforms, selected.xforms) },
                         { "Payloads", fmtPair(total.payloads, selected.payloads) },
                         { "Instances", fmtPair(total.instances, selected.instances) },
@@ -2123,6 +2146,17 @@ ViewportWidget::visibleCapturePaths() const
 }
 
 void
+ViewportWidget::retargetStage(UsdStageRefPtr stage, bool begin, bool equivalent)
+{
+    if (!p->d.renderEngine)
+        return;
+    if (begin)
+        p->d.renderEngine->beginStageRetarget();
+    else
+        p->d.renderEngine->endStageRetarget(stage, equivalent);
+}
+
+void
 ViewportWidget::updateStage(UsdStageRefPtr stage)
 {
     p->updateStage(stage);
@@ -2223,7 +2257,19 @@ ViewportWidget::paintGL()
 void
 ViewportWidget::paintEvent(QPaintEvent* event)
 {
-    QOpenGLWidget::paintEvent(event);
+    if (!p->d.renderEngine || p->d.renderEngine->tryWithRenderDevice(QOpenGLWidget::context(), [this, event]() {
+            QOpenGLWidget::paintEvent(event);
+        }))
+        return;
+    // Keep the existing FBO while a preview compiles. Skipping before Qt begins
+    // painting avoids invalidating the old image or waiting on the UI thread.
+    if (!p->d.renderDeviceRetryScheduled) {
+        p->d.renderDeviceRetryScheduled = true;
+        QTimer::singleShot(16, this, [this]() {
+            p->d.renderDeviceRetryScheduled = false;
+            update();
+        });
+    }
 }
 
 void

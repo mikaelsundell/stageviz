@@ -75,17 +75,6 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace stageviz {
 
-namespace {
-
-    bool usesNativeSurfacePreview(const QString& shaderId)
-    {
-        return shaderId == QStringLiteral("UsdPreviewSurface")
-               || shaderId == QStringLiteral("ND_UsdPreviewSurface_surfaceshader")
-               || shaderId == QStringLiteral("ND_standard_surface_surfaceshader")
-               || shaderId == QStringLiteral("ND_open_pbr_surface_surfaceshader");
-    }
-
-}  // namespace
 
 class MaterialDialogPrivate : public QObject {
 public:
@@ -95,7 +84,7 @@ public:
     ~MaterialDialogPrivate() override;
 
     void init();
-    void refresh();
+    void refresh(bool followSelection = true);
     void updatePrims(const NoticeBatch& batch);
     void updateSelection();
     void updatePropertySwatch();
@@ -136,6 +125,7 @@ public:
     void setStatus(const QString& text);
     bool eventFilter(QObject* object, QEvent* event) override;
 
+    static bool usesNativeSurfacePreview(const QString& shaderId);
     static QString oiioColorSpace(const OIIO::ImageSpec& spec);
     static QString automaticTextureColorSpace(const OIIO::ImageSpec& spec);
     static bool isDisplayEncodedColorSpace(const QString& colorSpace);
@@ -147,6 +137,9 @@ public:
         QHash<QString, QPointer<MaterialGraph>> graphs;
         QHash<QString, SdfLayerRefPtr> swatchNetworks;
         bool graphTopologyDirty = true;
+        bool documentRetargeted = false;
+        bool layoutInitialized = false;
+        bool followSelectionPending = false;
         SdfPath previewNode;
         MaterialNodeInfo previewNodeInfo;
         QHash<QString, QImage> texturePreviewCache;
@@ -210,6 +203,15 @@ MaterialDialogPrivate::GridGraphScene::drawBackground(QPainter* painter, const Q
         painter->drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y));
 
     painter->restore();
+}
+
+bool
+MaterialDialogPrivate::usesNativeSurfacePreview(const QString& shaderId)
+{
+    return shaderId == QStringLiteral("UsdPreviewSurface")
+           || shaderId == QStringLiteral("ND_UsdPreviewSurface_surfaceshader")
+           || shaderId == QStringLiteral("ND_standard_surface_surfaceshader")
+           || shaderId == QStringLiteral("ND_open_pbr_surface_surfaceshader");
 }
 
 QString
@@ -479,12 +481,20 @@ MaterialDialogPrivate::init()
     connect(d.refreshTimer, &QTimer::timeout, this, [this]() { refresh(); });
     connect(d.ui->browserWidget, &MaterialBrowser::selectionChanged, this, [this]() { updateSelection(); });
     connect(d.ui->browserWidget, &MaterialBrowser::followChanged, this, [this](bool enabled) {
-        if (enabled && d.dialog->isVisible())
-            selectFromStage(true);
+        if (enabled) {
+            if (d.dialog->isVisible())
+                selectFromStage(true);
+            else
+                d.followSelectionPending = true;
+        }
     });
     connect(session()->selectionList(), &SelectionList::selectionChanged, this, [this](const QList<SdfPath>&) {
-        if (d.dialog->isVisible() && d.ui->browserWidget->followEnabled())
-            selectFromStage(true);
+        if (d.ui->browserWidget->followEnabled()) {
+            if (d.dialog->isVisible())
+                selectFromStage(true);
+            else
+                d.followSelectionPending = true;
+        }
     });
 
     connect(d.ui->browserWidget, &MaterialBrowser::materialActivated, this,
@@ -503,6 +513,14 @@ MaterialDialogPrivate::init()
                                                                  : graph->selectedNodePath();
         if (!path.IsEmpty())
             d.ui->tree->navigateToNode(path);
+    });
+    connect(d.ui->browserWidget, &MaterialBrowser::swatchRequestsChanged, this, [this](const QList<int>& rows) {
+        QList<SdfPath> paths;
+        for (const int row : rows) {
+            if (const auto* entry = d.ui->browserWidget->entry(row))
+                paths.append(entry->materialPath);
+        }
+        d.renderer->retainRequests(paths);
     });
     connect(d.ui->browserWidget, &MaterialBrowser::swatchRequested, this, [this](int row) { requestSwatch(row); });
     connect(d.ui->browserWidget, &MaterialBrowser::assignRequested, this, [this]() { applyToSelection(); });
@@ -606,6 +624,11 @@ MaterialDialogPrivate::init()
         d.ui->browserWidget->setEntries({});
         d.refreshTimer->start(0);
     });
+    connect(session(), &Session::stageRetargeted, this, [this](UsdStageRefPtr) {
+        d.documentRetargeted = true;
+        d.graphTopologyDirty = true;
+        d.refreshTimer->start(0);
+    });
     connect(session(), &Session::primsChanged, this, [this](const NoticeBatch& batch) {
         if (d.dialog->isVisible())
             updatePrims(batch);
@@ -617,9 +640,15 @@ bool
 MaterialDialogPrivate::eventFilter(QObject* object, QEvent* event)
 {
     if (object == d.dialog && event && event->type() == QEvent::Show) {
-        refresh();
+        const bool firstShow = !d.layoutInitialized;
+        d.layoutInitialized = true;
+        // Modal file dialogs temporarily hide tool windows. Showing the same
+        // editor again must preserve collapsed panes and the browsing position.
+        const bool followSelection = firstShow || d.followSelectionPending;
+        d.followSelectionPending = false;
+        refresh(followSelection);
 
-        if (d.dialog && d.ui) {
+        if (firstShow && d.dialog && d.ui) {
             if (d.dialog->layout())
                 d.dialog->layout()->activate();
 
@@ -645,10 +674,12 @@ MaterialDialogPrivate::eventFilter(QObject* object, QEvent* event)
             }
         }
         // Scroll after the dialog and browser splitters have their visible geometry.
-        QTimer::singleShot(0, this, [this]() {
-            if (d.dialog->isVisible() && d.ui->browserWidget->followEnabled())
-                selectFromStage(true);
-        });
+        if (followSelection) {
+            QTimer::singleShot(0, this, [this]() {
+                if (d.dialog->isVisible() && d.ui->browserWidget->followEnabled())
+                    selectFromStage(true);
+            });
+        }
     }
 
     const bool graphDropTarget = object == d.tabs || object == d.ui->graphWidget || object == d.graphView
@@ -716,9 +747,12 @@ MaterialDialogPrivate::showNewMaterialMenu(QWidget* anchor, const QPoint& global
 }
 
 void
-MaterialDialogPrivate::refresh()
+MaterialDialogPrivate::refresh(bool followSelection)
 {
     PerfScope perfScope("ui.material_refresh");
+    // A synchronous show refresh also services any pending save/notice refresh.
+    // Do not run it again later with the default Follow behavior.
+    d.refreshTimer->stop();
     QList<MaterialEntry> entries;
     {
         READ_LOCKER(locker, session()->stageLock(), "stageLock");
@@ -777,7 +811,9 @@ MaterialDialogPrivate::refresh()
         }
     }
 
-    if (d.dialog->isVisible() && d.ui->browserWidget->followEnabled())
+    const bool retargeted = d.documentRetargeted;
+    d.documentRetargeted = false;
+    if (followSelection && !retargeted && d.dialog->isVisible() && d.ui->browserWidget->followEnabled())
         selectFromStage(true);
     else
         updateSelection();

@@ -103,6 +103,7 @@ GizmoWidgetPrivate::init()
         d.ui->valueZ->setValue(values[2]);
     });
     connect(session(), &Session::stageChanged, this, [this]() { update(); });
+    connect(session(), &Session::stageRetargeted, this, [this]() { update(); });
     update();
 }
 

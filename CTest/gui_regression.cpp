@@ -44,6 +44,7 @@
 #include "renderview.h"
 #include "session.h"
 #include "settings.h"
+#include "shadercachehgi.h"
 #include "spinbox.h"
 #include "treewidget.h"
 #include "ui.h"
@@ -104,11 +105,14 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScrollBar>
+#include <QSemaphore>
 #include <QSet>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QStatusBar>
 #include <QStyle>
 #include <QStyleOptionSpinBox>
 #include <QSurfaceFormat>
@@ -120,6 +124,7 @@
 #include <QToolButton>
 #include <QTreeWidgetItem>
 #include <QTreeWidgetItemIterator>
+#include <QWheelEvent>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -153,6 +158,7 @@
 #include <pxr/usd/usdShade/materialBindingAPI.h>
 #include <pxr/usd/usdShade/shader.h>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -437,6 +443,248 @@ renderEngineApi()
         viewport.reset();
     }
     context.doneCurrent();
+}
+
+void
+renderResourceSharingApi()
+{
+    require(QCoreApplication::testAttribute(Qt::AA_ShareOpenGLContexts), "application enables shared GL contexts");
+    const auto stage = UsdStage::CreateInMemory();
+    UsdGeomCube::Define(stage, SdfPath("/Cube"));
+    stageviz::RenderEngine first(stageviz::RenderEngine::ContextMode::Offscreen);
+    stageviz::RenderEngine second(stageviz::RenderEngine::ContextMode::Offscreen);
+    const auto draw = [&](stageviz::RenderEngine& engine) {
+        engine.setStage(stage);
+        engine.setSize(GfVec2i(64, 64));
+        engine.setViewport(GfVec4d(0, 0, 64, 64));
+        require(!engine.renderImage().isNull(), "render with a shared resource device");
+        return engine.renderStats();
+    };
+    const auto a = draw(first);
+    const auto b = draw(second);
+    require(a.count("stagevizResourceDomain") && a.count("stagevizResourceRegistry"),
+            "resource identities are observable");
+    require(a.find("stagevizResourceDomain")->second == b.find("stagevizResourceDomain")->second
+                && a.find("stagevizResourceRegistry")->second == b.find("stagevizResourceRegistry")->second,
+            "independent render indices share one Hgi and Storm registry");
+    first.reset();
+    const auto replacement = draw(first);
+    require(replacement.find("stagevizResourceRegistry")->second == b.find("stagevizResourceRegistry")->second,
+            "replacing an index preserves the live shared registry");
+
+    QSemaphore entered, release;
+    auto* worker = QThread::create([&]() {
+        require(first.tryWithRenderDevice(nullptr,
+                                          [&]() {
+                                              entered.release();
+                                              release.acquire();
+                                          }),
+                "worker acquires resource ownership");
+    });
+    worker->start();
+    require(entered.tryAcquire(1, 10000), "worker holds shared resource ownership");
+    bool painted = false;
+    QElapsedTimer timer;
+    timer.start();
+    const bool acquired = second.tryWithRenderDevice(nullptr, [&]() { painted = true; });
+    const qint64 elapsed = timer.elapsed();
+    release.release();
+    require(worker->wait(10000), "resource worker exits");
+    delete worker;
+    require(!acquired && !painted && elapsed < 100, "busy preview leaves the viewport paint unblocked");
+    require(second.tryWithRenderDevice(nullptr, [&]() { painted = true; }) && painted,
+            "viewport retries successfully after preview completion");
+}
+
+void
+materialHandoffApi()
+{
+    QOpenGLContext context;
+    require(context.create(), "create material handoff GL context");
+    QOffscreenSurface surface;
+    surface.setFormat(context.format());
+    surface.create();
+    require(surface.isValid() && context.makeCurrent(&surface), "activate material handoff context");
+    const auto stage = UsdStage::CreateInMemory();
+    auto cube = UsdGeomMesh::Define(stage, SdfPath("/Model/Cube"));
+    cube.CreatePointsAttr(
+        VtValue(VtVec3fArray { GfVec3f(-1, -1, -1), GfVec3f(1, -1, -1), GfVec3f(1, 1, -1), GfVec3f(-1, 1, -1),
+                               GfVec3f(-1, -1, 1), GfVec3f(1, -1, 1), GfVec3f(1, 1, 1), GfVec3f(-1, 1, 1) }));
+    cube.CreateFaceVertexCountsAttr(VtValue(VtIntArray(6, 4)));
+    cube.CreateFaceVertexIndicesAttr(
+        VtValue(VtIntArray { 0, 3, 2, 1, 4, 5, 6, 7, 0, 4, 7, 3, 1, 2, 6, 5, 3, 7, 6, 2, 0, 1, 5, 4 }));
+    cube.CreateSubdivisionSchemeAttr(VtValue(UsdGeomTokens->none));
+    cube.CreateExtentAttr(VtValue(VtVec3fArray { GfVec3f(-1), GfVec3f(1) }));
+    const auto paint = [&](const char* name, const GfVec3f& color) {
+        const SdfPath path(std::string("/Model/Materials/") + name);
+        auto material = UsdShadeMaterial::Define(stage, path);
+        auto shader = UsdShadeShader::Define(stage, path.AppendChild(TfToken("Surface")));
+        shader.CreateIdAttr(VtValue(TfToken("ND_standard_surface_surfaceshader")));
+        shader.CreateInput(TfToken("base"), SdfValueTypeNames->Float).Set(0.f);
+        shader.CreateInput(TfToken("specular"), SdfValueTypeNames->Float).Set(0.f);
+        shader.CreateInput(TfToken("emission"), SdfValueTypeNames->Float).Set(1.f);
+        shader.CreateInput(TfToken("emission_color"), SdfValueTypeNames->Color3f).Set(color);
+        material.CreateSurfaceOutput(TfToken("mtlx"))
+            .ConnectToSource(shader.CreateOutput(TfToken("out"), SdfValueTypeNames->Token));
+        return material;
+    };
+    const auto red = paint("Red", GfVec3f(1, 0, 0));
+    const auto blue = paint("Blue", GfVec3f(0, 0, 1));
+    auto binding = UsdShadeMaterialBindingAPI::Apply(cube.GetPrim());
+    binding.Bind(red);
+    GfCamera camera;
+    GfMatrix4d view(1);
+    view.SetLookAt(GfVec3d(0, 0, 5), GfVec3d(0), GfVec3d(0, 1, 0));
+    camera.SetTransform(view.GetInverse());
+    camera.SetPerspectiveFromAspectRatioAndFieldOfView(1, 45, GfCamera::FOVVertical);
+    stageviz::RenderEngine engine(stageviz::RenderEngine::ContextMode::Current);
+    engine.setStage(stage);
+    engine.setCamera(camera);
+    engine.setSize(GfVec2i(64, 64));
+    engine.setViewport(GfVec4d(0, 0, 64, 64));
+    engine.setProgressiveMaterialsEnabled(true);
+    stageviz::RenderEngine::Settings settings;
+    settings.sceneLightsEnabled = false;
+    settings.defaultDomeLightEnabled = false;
+    engine.setSettings(settings);
+    QOpenGLFramebufferObjectFormat format;
+    format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+    QOpenGLFramebufferObject framebuffer(64, 64, format);
+    const auto draw = [&]() {
+        require(framebuffer.bind() && engine.renderToCurrentFramebuffer(true), "render material handoff frame");
+        const QImage result = framebuffer.toImage();
+        framebuffer.release();
+        return result.pixelColor(32, 32);
+    };
+    for (int i = 0; i < 8; ++i)
+        draw();
+    const QColor before = draw();
+    require(before.red() > before.blue() + 100, "initial material is visibly red");
+    binding.Bind(blue);
+    require(binding.ComputeBoundMaterial().GetPath() == blue.GetPath(), "USD already contains the new binding");
+    const QColor handoff = draw();
+    require(handoff == before, "first reassignment frame retains old shading without a blank pass");
+    for (int i = 0; i < 8; ++i)
+        draw();
+    const QColor after = draw();
+    require(after.blue() > after.red() + 100 && engine.pendingMaterialCount() == 0,
+            "new blue material completes the handoff");
+    require(stage->GetPrimAtPath(SdfPath("/Model")).SetActive(false), "deactivate model and its own materials");
+    const QColor hidden = draw();
+    engine.setProgressiveMaterialsEnabled(false);
+    require(stage->GetPrimAtPath(SdfPath("/Model")).SetActive(true), "reactivate model and its own materials");
+    engine.setProgressiveMaterialsEnabled(true);
+    require(draw() == hidden, "reactivation stays hidden instead of showing an unshaded fallback");
+    for (int i = 0; i < 8; ++i)
+        draw();
+    require(draw() == after && engine.pendingMaterialCount() == 0,
+            "model-owned materials restore without stale shading");
+    // Keep material definitions live while the complete mesh population is
+    // removed. This exercises the prepared restoration batch rather than
+    // conflating it with material-network reconstruction.
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        require(stage->GetPrimAtPath(SdfPath("/Model/Cube")).SetActive(false),
+                "deactivate complete warm mesh population");
+        draw();
+        require(stage->GetPrimAtPath(SdfPath("/Model/Cube")).SetActive(true),
+                "reactivate complete warm mesh population");
+        for (int frame = 0; frame < 4; ++frame) {
+            const QColor restored = draw();
+            require(restored == hidden || restored == after, "warm restoration never presents fallback shading");
+        }
+        require(draw() == after && !engine.pendingMaterialCount(), "warm restoration converges to the same material");
+    }
+    engine.reset();
+}
+
+void
+shaderFunctionCacheApi()
+{
+    HgiShaderFunctionDesc desc;
+    desc.shaderStage = HgiShaderStageCompute;
+    desc.computeDescriptor.localSize = GfVec3i(1);
+    desc.shaderCode = "void main() {}";
+    auto other = desc;
+    other.debugName = "another label";
+    require(stageviz::ShaderCacheHgi::equivalent(desc, other), "labels do not change compiled shader identity");
+    HgiShaderFunctionAddBuffer(&other, "data", "float", 0, HgiBindingTypePointer);
+    require(!stageviz::ShaderCacheHgi::equivalent(desc, other), "buffer declarations affect shader identity");
+    other = desc;
+    HgiShaderFunctionAddTexture(&desc, "image", 0);
+    HgiShaderFunctionAddTexture(&other, "image", 1);
+    require(!stageviz::ShaderCacheHgi::equivalent(desc, other), "texture binding slots affect shader identity");
+    desc.textures.clear();
+    other = desc;
+    other.shaderCodeDeclarations = "#define VARIANT 1";
+    require(!stageviz::ShaderCacheHgi::equivalent(desc, other), "source declarations affect shader identity");
+    other = desc;
+    other.shaderCode = "void main() { uint variant = 1; }";
+    require(!stageviz::ShaderCacheHgi::equivalent(desc, other), "source content affects shader identity");
+
+    QOpenGLContext context;
+    require(context.create(), "create shader cache GL context");
+    QOffscreenSurface surface;
+    surface.setFormat(context.format());
+    surface.create();
+    require(surface.isValid() && context.makeCurrent(&surface), "activate shader cache context");
+    auto backend = Hgi::CreatePlatformDefaultHgi();
+    require(bool(backend), "create shader cache backend");
+    const auto count = [](const VtDictionary& stats, const char* key) {
+        return stats.find(key)->second.Get<uint64_t>();
+    };
+    {
+        stageviz::ShaderCacheHgi cache(backend.get(), { 2, 16 * 1024 * 1024, 120 });
+        auto first = cache.CreateShaderFunction(desc);
+        require(first && first->IsValid(), "compile cache fixture shader");
+        auto second = cache.CreateShaderFunction(desc);
+        require(second == first, "identical live shaders share their immutable compiled function");
+        const auto readiness = cache.activeFunctions();
+        require(readiness.size() == 1 && cache.containsFunctions(readiness),
+                "readiness records identify shared live functions without duplicate leases");
+        const auto retained = first;
+        cache.DestroyShaderFunction(&first);
+        require(!first && second->IsValid(), "one client cannot destroy another client's shader");
+        cache.DestroyShaderFunction(&second);
+        require(count(cache.statistics(), "shaderCacheIdleFunctions") == 1, "last release retains an idle shader");
+        require(cache.containsFunctions(readiness), "idle retained functions remain ready without pinning");
+        first = cache.CreateShaderFunction(desc);
+        require(first == retained && count(cache.statistics(), "shaderCacheCompilations") == 1,
+                "reuse after release bypasses backend compilation");
+        cache.DestroyShaderFunction(&first);
+        for (int i = 0; i < 4; ++i) {
+            const std::string source = "void main() { uint variant = " + std::to_string(i) + "; }";
+            other = desc;
+            other.shaderCode = source.c_str();
+            auto handle = cache.CreateShaderFunction(other);
+            require(handle && handle->IsValid(), "compile distinct eviction fixture shader");
+            cache.DestroyShaderFunction(&handle);
+        }
+        require(count(cache.statistics(), "shaderCacheIdleFunctions") == 2
+                    && count(cache.statistics(), "shaderCacheEvictions") >= 3,
+                "least recently used idle functions obey the entry limit");
+        require(!cache.containsFunctions(readiness), "eviction invalidates recorded shader readiness");
+        first = cache.CreateShaderFunction(desc);
+        require(!cache.containsFunctions(readiness), "recompilation never revives an expired function identity");
+        const auto renewed = cache.activeFunctions();
+        require(cache.containsFunctions(renewed), "readiness can recover after earlier unrelated evictions");
+        cache.DestroyShaderFunction(&first);
+        require(count(cache.statistics(), "shaderCacheIdleFunctions") == 2,
+                "readiness records do not extend the bounded idle cache");
+    }
+    for (const auto limits :
+         { stageviz::ShaderCacheHgi::Limits { 8, 1, 120 }, stageviz::ShaderCacheHgi::Limits { 8, 1024 * 1024, 0 } }) {
+        stageviz::ShaderCacheHgi cache(backend.get(), limits);
+        auto handle = cache.CreateShaderFunction(desc);
+        require(handle && handle->IsValid(), "compile byte/age eviction fixture");
+        cache.trim();
+        require(handle->IsValid() && !count(cache.statistics(), "shaderCacheEvictions"),
+                "retention limits never evict a leased shader");
+        cache.DestroyShaderFunction(&handle);
+        require(!count(cache.statistics(), "shaderCacheIdleFunctions")
+                    && count(cache.statistics(), "shaderCacheEvictions") == 1,
+                "idle retention obeys byte and age limits");
+    }
+    backend->GarbageCollect();
 }
 
 void
@@ -2234,6 +2482,146 @@ materialSwatchColorViewApi()
 }
 
 void
+materialRawColorSpaceApi()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "create synthetic raw texture fixture");
+    const QString texture = directory.filePath("data.png");
+    QImage pixels(8, 8, QImage::Format_RGBA8888);
+    pixels.fill(QColor(128, 128, 128));
+    require(pixels.save(texture), "save synthetic data texture");
+    const auto stage = UsdStage::CreateInMemory();
+    for (const char* space : { "raw", "none", "srgb_texture" }) {
+        const SdfPath path(std::string("/Materials/") + space);
+        const auto material = UsdShadeMaterial::Define(stage, path);
+        auto image = UsdShadeShader::Define(stage, path.AppendChild(TfToken("Image")));
+        image.CreateIdAttr(VtValue(TfToken("ND_image_color3")));
+        const auto file = image.CreateInput(TfToken("file"), SdfValueTypeNames->Asset);
+        file.Set(SdfAssetPath(texture.toStdString()));
+        file.GetAttr().SetColorSpace(TfToken(space));
+        auto surface = UsdShadeShader::Define(stage, path.AppendChild(TfToken("Surface")));
+        surface.CreateIdAttr(VtValue(TfToken("ND_standard_surface_surfaceshader")));
+        surface.CreateInput(TfToken("base"), SdfValueTypeNames->Float).Set(0.0f);
+        surface.CreateInput(TfToken("specular"), SdfValueTypeNames->Float).Set(0.0f);
+        surface.CreateInput(TfToken("emission"), SdfValueTypeNames->Float).Set(1.0f);
+        surface.CreateInput(TfToken("emission_color"), SdfValueTypeNames->Color3f)
+            .ConnectToSource(image.CreateOutput(TfToken("out"), SdfValueTypeNames->Color3f));
+        material.CreateSurfaceOutput(TfToken("mtlx"))
+            .ConnectToSource(surface.CreateOutput(TfToken("out"), SdfValueTypeNames->Token));
+    }
+    std::string authored;
+    stage->GetRootLayer()->ExportToString(&authored);
+    auto* state = stageviz::session()->viewState();
+    const QString originalView = state->colorView();
+    state->setColorView(QStringLiteral("Raw"));
+    std::ostringstream warnings;
+    auto* previous = std::cerr.rdbuf(warnings.rdbuf());
+    const auto restore = qScopeGuard([&]() {
+        std::cerr.rdbuf(previous);
+        state->setColorView(originalView);
+    });
+    stageviz::MaterialRenderer renderer;
+    QImage rendered;
+    QString error;
+    QObject::connect(&renderer, &stageviz::MaterialRenderer::rendered, &renderer,
+                     [&](const QString&, const QImage& image) { rendered = image; });
+    QObject::connect(&renderer, &stageviz::MaterialRenderer::error, &renderer,
+                     [&](const QString&, const QString& message) { error = message; });
+    const auto render = [&](const char* space, bool force = false) {
+        rendered = {};
+        error.clear();
+        renderer.request(SdfPath(std::string("/Materials/") + space), stage->GetRootLayer(), force);
+        QElapsedTimer timer;
+        timer.start();
+        while (rendered.isNull() && error.isEmpty() && timer.elapsed() < 60000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(1);
+        }
+        require(error.isEmpty() && !rendered.isNull(), "render the synthetic color-space network");
+        return rendered.pixelColor(rendered.width() / 2, rendered.height() / 2);
+    };
+    const QColor raw = render("raw");
+    const QColor none = render("none");
+    const QColor srgb = render("srgb_texture");
+    require(raw == none && raw.alpha() == 255, "raw data is identical to MaterialX none without gamma conversion");
+    require(raw.red() > srgb.red() + 40, "sRGB textures still receive their authored decode");
+    pixels = QImage(16, 16, QImage::Format_RGBA8888);
+    pixels.fill(QColor(0, 0, 240));
+    require(pixels.save(texture), "replace texture data at its existing asset path");
+    const QColor reloaded = render("raw", true);
+    require(reloaded.blue() > reloaded.red() + 100 && reloaded.blue() > raw.blue() + 40,
+            "shared texture cache reloads changed files instead of retaining stale pixels");
+    require(warnings.str().find("Unsupported color space transform") == std::string::npos,
+            "supported raw/none/sRGB inputs generate no unsupported-transform warning");
+    std::string after;
+    stage->GetRootLayer()->ExportToString(&after);
+    require(after == authored, "render-only normalization preserves all authored color-space metadata");
+}
+
+void
+materialPreviewWorkerApi()
+{
+    const auto stage = UsdStage::CreateInMemory();
+    for (const char* name : { "A", "B", "C" }) {
+        const SdfPath path(std::string("/Materials/") + name);
+        const auto material = UsdShadeMaterial::Define(stage, path);
+        auto shader = UsdShadeShader::Define(stage, path.AppendChild(TfToken("Surface")));
+        shader.CreateIdAttr(VtValue(TfToken("ND_standard_surface_surfaceshader")));
+        shader.CreateInput(TfToken("base_color"), SdfValueTypeNames->Color3f).Set(GfVec3f(.7f, .1f, .2f));
+        material.CreateSurfaceOutput(TfToken("mtlx"))
+            .ConnectToSource(shader.CreateOutput(TfToken("out"), SdfValueTypeNames->Token));
+    }
+    stageviz::MaterialRenderer renderer;
+    QString error;
+    QStringList delivered;
+    bool guiDelivery = true;
+    QObject::connect(&renderer, &stageviz::MaterialRenderer::rendered, &renderer,
+                     [&](const QString& path, const QImage& image) {
+                         guiDelivery = guiDelivery && QThread::currentThread() == qApp->thread();
+                         require(!image.isNull(), "live MaterialX worker returns a real image");
+                         delivered.append(path);
+                     });
+    QObject::connect(&renderer, &stageviz::MaterialRenderer::error, &renderer,
+                     [&](const QString&, const QString& message) { error = message; });
+    renderer.request(SdfPath("/Materials/A"), stage->GetRootLayer());
+    renderer.request(SdfPath("/Materials/B"), stage->GetRootLayer());
+    renderer.request(SdfPath("/Materials/C"), stage->GetRootLayer());
+    renderer.retainRequests({ SdfPath("/Materials/B") });
+    const auto wait = [&]() {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (delivered.isEmpty() && error.isEmpty() && elapsed.elapsed() < 60000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(1);
+        }
+        require(error.isEmpty() && !delivered.isEmpty(), "graphics worker completes live previews");
+    };
+    wait();
+    require(delivered == QStringList { "/Materials/B" }, "obsolete queued browser renders are canceled");
+    require(guiDelivery, "worker results are delivered on the GUI thread");
+    QFile trace(qEnvironmentVariable("STAGEVIZ_PERF_LOG"));
+    require(trace.open(QIODevice::ReadOnly), "worker render trace exists");
+    const QString guiThread = QString::number(reinterpret_cast<quintptr>(QThread::currentThreadId()), 16);
+    bool workerRender = false;
+    for (const auto& line : trace.readAll().split('\n')) {
+        const auto row = QJsonDocument::fromJson(line).object();
+        if (row.value("phase").toString() == "material.swatch.linear_render") {
+            require(row.value("thread").toString() != guiThread, "expensive render never executes on the GUI thread");
+            workerRender = true;
+        }
+    }
+    require(workerRender, "live MaterialX rendering is measured on its worker");
+    delivered.clear();
+    renderer.request(SdfPath("/Materials/A"), stage->GetRootLayer(), true);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+    renderer.clear();
+    delivered.clear();
+    renderer.request(SdfPath("/Materials/C"), stage->GetRootLayer(), true);
+    wait();
+    require(delivered == QStringList { "/Materials/C" }, "clearing a document discards stale in-flight results");
+}
+
+void
 materialSwatchAlphaApi()
 {
     stageviz::MaterialRenderer renderer;
@@ -2369,6 +2757,55 @@ materialBrowserApi()
     require(browser.entry(0) && browser.entry(0)->name == QStringLiteral("Updated"),
             "material browser exposes updated row");
     require(!browser.updateEntry(10, updated), "material browser rejects invalid row update");
+
+    QList<stageviz::MaterialEntry> entries;
+    for (int index = 0; index < 200; ++index) {
+        auto entry = first;
+        entry.materialPath = SdfPath("/Materials/Paint" + std::to_string(index));
+        entry.name = QString::number(index);
+        entries.append(entry);
+    }
+    browser.setEntries(entries);
+    browser.resize(500, 400);
+    QList<int> demand;
+    QObject::connect(&browser, &stageviz::MaterialBrowser::swatchRequestsChanged, &browser,
+                     [&](const QList<int>& rows) { demand = rows; });
+    browser.show();
+    QCoreApplication::processEvents();
+    browser.refreshVisibleSwatches();
+    auto* icons = browser.findChild<QListWidget*>("icons");
+    require(icons && !demand.isEmpty() && demand.size() < 200, "browser requests a bounded visible set");
+    for (int row : demand)
+        require(icons->visualItemRect(icons->item(row)).intersects(icons->viewport()->rect()),
+                "browser does not prefetch offscreen material networks");
+    auto* scroll = icons->verticalScrollBar();
+    scroll->setValue(0);
+    const int size = browser.swatchSize();
+    const QPointF position = icons->viewport()->rect().center();
+    const QPointF globalPosition = icons->viewport()->mapToGlobal(position.toPoint());
+    QWheelEvent wheel(position, globalPosition, QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+    QApplication::sendEvent(icons->viewport(), &wheel);
+    require(scroll->value() > 0 && browser.swatchSize() == size,
+            "ordinary mouse wheel scrolls swatches without resizing");
+    QWheelEvent shifted(position, globalPosition, QPoint(), QPoint(0, 120), Qt::NoButton, Qt::ShiftModifier,
+                        Qt::NoScrollPhase, false);
+    QApplication::sendEvent(icons->viewport(), &shifted);
+    require(browser.swatchSize() > size, "Shift plus mouse wheel resizes swatches");
+    const int verticalSize = browser.swatchSize();
+    QWheelEvent horizontalShift(position, globalPosition, QPoint(), QPoint(120, 0), Qt::NoButton, Qt::ShiftModifier,
+                                Qt::NoScrollPhase, false);
+    QApplication::sendEvent(icons->viewport(), &horizontalShift);
+    require(browser.swatchSize() > verticalSize, "Shift plus horizontal wheel input also resizes swatches");
+    const int horizontalSize = browser.swatchSize();
+    QWheelEvent pixelShift(position, globalPosition, QPoint(-30, 0), QPoint(), Qt::NoButton, Qt::ShiftModifier,
+                           Qt::ScrollUpdate, false);
+    QApplication::sendEvent(icons->viewport(), &pixelShift);
+    require(browser.swatchSize() < horizontalSize, "Shift plus pixel-only horizontal scrolling resizes downward");
+    browser.hide();
+    QCoreApplication::processEvents();
+    browser.refreshVisibleSwatches();
+    require(demand.isEmpty(), "hidden browser cancels obsolete preview requests");
 }
 
 void
@@ -2828,6 +3265,27 @@ materialFollowSelectionApi()
                     "Follow scrolls icon and list views");
         }
     }
+    browser->setViewMode(stageviz::MaterialBrowser::Icons);
+    auto* splitter = dialog.findChild<QSplitter*>("splitter");
+    auto* browserSplitter = dialog.findChild<QSplitter*>("browserSplitter");
+    auto* icons = browser->findChild<QListWidget*>("icons");
+    require(splitter && browserSplitter && icons, "material editor layout controls exist");
+    splitter->setSizes({ splitter->width(), 0 });
+    browserSplitter->setSizes({ browserSplitter->height(), 0 });
+    drain();
+    require(icons->verticalScrollBar()->maximum() > 0, "material library can be scrolled");
+    icons->verticalScrollBar()->setValue(icons->verticalScrollBar()->maximum() / 2);
+    const auto panelSizes = splitter->sizes();
+    const auto graphSizes = browserSplitter->sizes();
+    const int scroll = icons->verticalScrollBar()->value();
+    require(panelSizes.last() == 0 && graphSizes.last() == 0 && scroll > 0,
+            "browser-only layout and manual scrolling are established");
+    dialog.hide();
+    dialog.show();
+    drain();
+    require(splitter->sizes() == panelSizes && browserSplitter->sizes() == graphSizes,
+            "reshowing the editor preserves collapsed panels");
+    require(icons->verticalScrollBar()->value() == scroll, "reshowing does not follow unchanged selection again");
     dialog.hide();
     current->selectionList()->updatePaths({ first });
     dialog.show();
@@ -5046,6 +5504,189 @@ viewerToolsPanelApi()
 }
 
 void
+saveMaterialHandoffApi()
+{
+    QTemporaryDir directory;
+    stageviz::Viewer viewer;
+    viewer.resize(1000, 700);
+    viewer.show();
+    QCoreApplication::processEvents();
+    auto* view = viewer.findChild<stageviz::RenderView*>();
+    require(view, "viewer owns the save handoff viewport");
+    auto* current = stageviz::session();
+    current->setPreserveState(false);
+    require(current->newStage(), "create first-save material stage");
+    current->viewState()->setMaterialMode(stageviz::ViewState::All);
+    current->viewState()->setSceneMaterialsEnabled(true);
+    current->viewState()->setRenderMode(stageviz::ViewState::Shaded);
+    current->viewState()->setGridEnabled(false);
+    const auto stage = current->stage();
+    for (int i = 0; i < 2; ++i) {
+        const SdfPath materialPath("/Materials/Paint" + std::to_string(i));
+        auto material = UsdShadeMaterial::Define(stage, materialPath);
+        auto shader = UsdShadeShader::Define(stage, materialPath.AppendChild(TfToken("Surface")));
+        shader.CreateIdAttr(VtValue(TfToken("ND_standard_surface_surfaceshader")));
+        shader.CreateInput(TfToken("base"), SdfValueTypeNames->Float).Set(0.f);
+        shader.CreateInput(TfToken("specular"), SdfValueTypeNames->Float).Set(0.f);
+        shader.CreateInput(TfToken("emission"), SdfValueTypeNames->Float).Set(1.f);
+        shader.CreateInput(TfToken("emission_color"), SdfValueTypeNames->Color3f)
+            .Set(i ? GfVec3f(0, 0, 1) : GfVec3f(1, 0, 0));
+        material.CreateSurfaceOutput(TfToken("mtlx"))
+            .ConnectToSource(shader.CreateOutput(TfToken("out"), SdfValueTypeNames->Token));
+        auto cube = UsdGeomCube::Define(stage, SdfPath("/World/Cube" + std::to_string(i)));
+        cube.AddTranslateOp().Set(GfVec3d(i ? 1.5 : -1.5, 0, 0));
+        UsdShadeMaterialBindingAPI::Apply(cube.GetPrim()).Bind(material);
+    }
+    auto* camera = current->viewState()->camera();
+    camera->setCameraUp(stageviz::ViewCamera::Y);
+    camera->setAxisYaw(0);
+    camera->setAxisPitch(0);
+    camera->setAxisRoll(0);
+    camera->frame(GfBBox3d(GfRange3d(GfVec3d(-3, -1, -1), GfVec3d(3, 1, 1))));
+    auto* viewport = view->findChild<stageviz::ViewportWidget*>();
+    int checkpoint = 0;
+    const auto settle = [&]() {
+        ++checkpoint;
+        QElapsedTimer timer;
+        timer.start();
+        do {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+            viewport->repaint();
+            QThread::msleep(5);
+        } while ((!viewport->isValid() || !viewport->property("renderConverged").toBool()
+                  || viewport->property("stageHandoffPending").toBool())
+                 && timer.elapsed() < 30000);
+        if (!viewport->property("renderConverged").toBool() || viewport->property("stageHandoffPending").toBool())
+            std::cerr << "save checkpoint " << checkpoint << " valid=" << viewport->isValid()
+                      << " converged=" << viewport->property("renderConverged").toBool()
+                      << " pending=" << viewport->property("pendingMaterials").toULongLong()
+                      << " handoff=" << viewport->property("stageHandoffPending").toBool()
+                      << " navigating=" << viewport->property("interactiveNavigation").toBool() << std::endl;
+        require(viewport->property("renderConverged").toBool() && !viewport->property("stageHandoffPending").toBool(),
+                "saved viewport converges");
+    };
+    settle();
+    const QImage reference = viewport->grabFramebuffer();
+    int redPixels = 0, bluePixels = 0;
+    for (int y = 0; y < reference.height(); ++y)
+        for (int x = 0; x < reference.width(); ++x) {
+            const auto color = reference.pixelColor(x, y);
+            redPixels += color.red() > color.blue() + 80;
+            bluePixels += color.blue() > color.red() + 80;
+        }
+    if (redPixels <= 50 || bluePixels <= 50) {
+        directory.setAutoRemove(false);
+        reference.save(directory.filePath("reference.png"));
+        std::cerr << "save reference red=" << redPixels << " blue=" << bluePixels
+                  << " image=" << directory.filePath("reference.png").toStdString() << std::endl;
+    }
+    require(redPixels > 50 && bluePixels > 50, "reference contains both visibly shaded MaterialX materials");
+    const auto behavior = viewport->updateBehavior();
+    bool recording = false, reading = false;
+    int frames = 0;
+    QObject::connect(viewport, &stageviz::ViewportWidget::renderReady, view, [&](qint64) {
+        if (recording && !reading) {
+            reading = true;
+            require(viewport->property("pendingMaterials").toULongLong() == 0,
+                    "equivalent saves do not prepare materials again");
+            require(viewport->grabFramebuffer() == reference, "every save frame keeps existing shading");
+            ++frames;
+            reading = false;
+        }
+    });
+    for (const auto& file : { directory.filePath("first.usda"), directory.filePath("second.usdc") }) {
+        const int before = frames;
+        recording = true;
+        const auto root = current->stage()->GetRootLayer();
+        const bool saved = root->IsAnonymous()
+                               ? current->saveToFile(file)
+                               : current->saveLayerAs(QString::fromStdString(root->GetIdentifier()), file);
+        require(saved, "first save or root-layer Save As succeeds");
+        require(camera->cameraUp() == stageviz::ViewCamera::Y, "saving preserves camera orientation");
+        require(!viewport->property("stageHandoffPending").isValid(), "save has no temporary framebuffer handoff");
+        require(viewport->grabFramebuffer() == reference, "existing shading survives stage replacement immediately");
+        settle();
+        require(frames > before, "normal presentation frames were exercised");
+        recording = false;
+        require(viewport->grabFramebuffer() == reference, "replacement presents identical material shading");
+        require(viewport->updateBehavior() == behavior, "handoff restores Qt update behavior");
+        require(current->saveToFile(file) && !viewport->property("stageHandoffPending").toBool(),
+                "ordinary save leaves presentation live");
+    }
+    require(!current->saveToFile(QString()) && !viewport->property("stageHandoffPending").toBool(),
+            "failed save never starts a handoff");
+    current->viewState()->setRenderMode(stageviz::ViewState::Wireframe);
+    settle();
+    require(viewport->capturePaths(false).contains(SdfPath("/World/Cube0")),
+            "post-save representation and capture pulls use the rebound scene data");
+    current->viewState()->setRenderMode(stageviz::ViewState::Shaded);
+    settle();
+    auto emission = current->stage()
+                        ->GetPrimAtPath(SdfPath("/Materials/Paint0/Surface"))
+                        .GetAttribute(TfToken("inputs:emission_color"));
+    require(emission.Set(GfVec3f(0, 1, 0)), "edit material after equivalent saves");
+    settle();
+    require(viewport->grabFramebuffer() != reference, "post-save material edits still invalidate rendering");
+
+    const auto added = UsdGeomCube::Define(current->stage(), SdfPath("/World/BeforeSave"));
+    added.AddTranslateOp().Set(GfVec3d(0, 0, 0));
+    require(current->saveToFile(directory.filePath("close.usda")), "save before queued geometry is presented");
+    settle();
+    require(viewport->capturePaths(false).contains(SdfPath("/World/BeforeSave")),
+            "authoring queued before Save As is not suppressed with save-only notices");
+    require(current->close() && !viewport->property("stageHandoffPending").toBool(), "close cancels a pending handoff");
+    require(viewport->updateBehavior() == behavior, "close restores Qt update behavior");
+}
+
+void
+materialRenderStatusApi()
+{
+    stageviz::Viewer viewer;
+    require(stageviz::session()->newStage(), "create render status stage");
+    auto* view = viewer.findChild<stageviz::RenderView*>();
+    auto* bar = viewer.findChild<QStatusBar*>("statusbar");
+    require(view && bar && !viewer.findChild<QLabel*>("renderStatus"), "no permanent render-ready indicator");
+    const auto wait = [](int ms) {
+        QEventLoop loop;
+        QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    view->renderProgress(1, 5, false, 10);
+    require(!bar->currentMessage().contains("Preparing materials"), "short preparation does not flash progress");
+    wait(240);
+    require(bar->currentMessage().trimmed() == "Preparing materials 4 / 5", "completed count uses normal status text");
+    view->renderReady(1000);
+    require(bar->currentMessage().contains("Preparing materials"), "intermediate slow frames never report completion");
+    view->renderProgress(0, 5, false, 10);
+    require(bar->currentMessage().trimmed() == "Preparing materials 5 / 5", "completion still waits for convergence");
+    wait(300);
+    view->renderProgress(0, 5, true, 10);
+    require(bar->currentMessage().startsWith(" Render elapsed: ") && bar->currentMessage().endsWith(" ms"),
+            "slow preparation reports elapsed time");
+    view->renderProgress(1, 1, false, 10);
+    view->renderProgress(0, 1, true, 10);
+    wait(240);
+    require(bar->currentMessage().trimmed() == "Ready", "fast completion restores idle without render-ready text");
+    view->renderProgress(0, 0, true, 700);
+    require(bar->currentMessage().trimmed() == "Render elapsed: 700 ms", "slow single frames report elapsed time");
+    view->renderProgress(0, 0, true, 10);
+    require(bar->currentMessage().trimmed() == "Render elapsed: 700 ms", "ordinary frames retain the transient timing");
+    stageviz::session()->notifyStatus(stageviz::Session::Notify::Status::Error, "Render status test error");
+    const auto error = bar->currentMessage();
+    const auto style = bar->styleSheet();
+    view->renderProgress(1, 1, false, 10);
+    wait(240);
+    view->renderProgress(0, 1, true, 600);
+    require(bar->currentMessage() == error && bar->styleSheet() == style, "progress and completion preserve errors");
+    view->statusReady();
+    view->renderProgress(1, 1, false, 10);
+    require(stageviz::session()->close(), "close render status stage");
+    wait(240);
+    require(!bar->currentMessage().contains("Preparing materials") && !bar->currentMessage().contains("Render ready"),
+            "stage close cancels delayed progress and stale completion");
+}
+
+void
 viewportCapturePathsApi()
 {
     auto* current = stageviz::session();
@@ -6579,7 +7220,9 @@ main(int argc, char** argv)
     if (argc == 2
         && (std::string(argv[1]) == "render_coincident_selection_api"
             || std::string(argv[1]) == "render_display_mode_warmup_api"
-            || std::string(argv[1]) == "material_swatch_color_view_api")) {
+            || std::string(argv[1]) == "material_swatch_color_view_api"
+            || std::string(argv[1]) == "material_preview_worker_api"
+            || std::string(argv[1]) == "render_resource_sharing_api")) {
         selectionTrace = std::make_unique<QTemporaryDir>();
         require(selectionTrace->isValid(), "create selection warmup trace directory");
         qputenv("STAGEVIZ_PERF_LOG", (selectionTrace->path() + "/selection.jsonl").toUtf8());
@@ -6599,6 +7242,8 @@ main(int argc, char** argv)
         { "rich_tooltips_api", richTooltipsApi },
         { "viewport_components_api", viewportComponentsApi },
         { "viewport_capture_paths_api", viewportCapturePathsApi },
+        { "material_render_status_api", materialRenderStatusApi },
+        { "save_material_handoff_api", saveMaterialHandoffApi },
         { "viewer_tools_panel_api", viewerToolsPanelApi },
         { "viewport_lights_api", viewportLightsApi },
         { "viewport_evaluation_time_api", viewportEvaluationTimeApi },
@@ -6632,6 +7277,9 @@ main(int argc, char** argv)
         { "color_channel_menu_api", colorChannelMenuApi },
         { "property_preview_cancellation_api", propertyPreviewCancellationApi },
         { "renderengine_api", renderEngineApi },
+        { "render_resource_sharing_api", renderResourceSharingApi },
+        { "shader_function_cache_api", shaderFunctionCacheApi },
+        { "material_handoff_api", materialHandoffApi },
         { "render_primitive_selection_api", renderPrimitiveSelectionApi },
         { "render_coincident_selection_api", renderCoincidentSelectionApi },
         { "render_display_mode_warmup_api", renderDisplayModeWarmupApi },
@@ -6652,6 +7300,8 @@ main(int argc, char** argv)
         { "property_asset_editor_api", propertyAssetEditorApi },
         { "property_material_light_dropdown_api", propertyMaterialLightDropdownApi },
         { "material_swatch_alpha_api", materialSwatchAlphaApi },
+        { "material_preview_worker_api", materialPreviewWorkerApi },
+        { "material_raw_color_space_api", materialRawColorSpaceApi },
         { "material_swatch_color_view_api", materialSwatchColorViewApi },
         { "geometry_subset_gui_api", geometrySubsetGuiApi },
         { "outliner_clear_opinions_menu_api", outlinerClearOpinionsMenuApi },

@@ -127,6 +127,7 @@ ProgressDialogPrivate::init()
     connect(session(), &Session::progressBlockChanged, this, &ProgressDialogPrivate::progressBlockChanged);
     connect(session(), &Session::progressNotifyChanged, this, &ProgressDialogPrivate::progressNotifyChanged);
     connect(session(), &Session::stageChanged, this, &ProgressDialogPrivate::stageChanged);
+    connect(session(), &Session::stageRetargeted, this, [this](UsdStageRefPtr stage) { d.stage = stage; });
     connect(session()->selectionList(), &SelectionList::selectionChanged, this,
             &ProgressDialogPrivate::selectionChanged);
 }

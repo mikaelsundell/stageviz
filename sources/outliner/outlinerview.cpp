@@ -106,6 +106,8 @@ OutlinerViewPrivate::init()
     connect(session(), &Session::maskChanged, this, &OutlinerViewPrivate::maskChanged);
     connect(session(), &Session::primsChanged, this, &OutlinerViewPrivate::primsChanged);
     connect(session(), &Session::stageChanged, this, &OutlinerViewPrivate::stageChanged);
+    connect(session(), &Session::stageRetargeted, this,
+            [this](UsdStageRefPtr stage) { outlinerTree()->updateStage(stage); });
     connect(session()->selectionList(), &SelectionList::selectionChanged, this, &OutlinerViewPrivate::selectionChanged);
     updateDisplayButton();
 }

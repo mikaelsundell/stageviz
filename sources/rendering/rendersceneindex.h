@@ -4,9 +4,11 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <pxr/base/tf/refPtr.h>
 #include <pxr/imaging/hd/filteringSceneIndex.h>
+#include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/path.h>
 #include <set>
 
@@ -52,9 +54,73 @@ public:
     ~RenderSceneIndex() override;
 
     /**
+     * @brief
+     * Suppresses renderer invalidation while an equivalent saved scene is rebound.
+     *
+     * Call only after flushing real edits, and finish before further authoring.
+     */
+    void setEquivalentRetarget(bool active);
+
+    /**
      * @brief Resyncs surviving material roots after shader topology changes.
      */
     void refreshMaterials(const std::set<pxr::SdfPath>& paths);
+
+    /**
+     * @brief
+     * Enables progressive presentation of authored materials without changing USD.
+     *
+     * Unprepared bindings use renderer fallback until advanced by the viewport.
+     * Restoring an empty mesh population uses a hidden preparation pass to
+     * recover the initial buffer layout without showing fallback shading.
+     */
+    void setProgressiveMaterialsEnabled(bool enabled);
+
+    /**
+     * @brief
+     * Returns the number of bound materials still awaiting preparation.
+     */
+    size_t pendingMaterialCount() const;
+
+    /**
+     * @brief
+     * Returns whether hidden mesh restoration only needs already prepared materials.
+     */
+    bool hasPreparedMeshRestoration() const;
+
+    /**
+     * @brief
+     * Returns the number of distinct bound document materials.
+     */
+    size_t materialCount() const;
+
+    /**
+     * @brief
+     * Enables a bounded batch of pending materials and dirties their targets together.
+     *
+     * @param limit Maximum materials to enable for the next frame.
+     * Multiple purposes on a single target may advance together to ensure progress.
+     * @return Number of materials enabled.
+     */
+    size_t advanceMaterialPreparation(size_t limit = 1);
+
+    /**
+     * @brief
+     * Remembers completed scene bindings for a seamless material replacement.
+     */
+    void rememberPresentedMaterials();
+
+    /**
+     * @brief
+     * Observes texture assets requested by the renderer for shared-cache invalidation.
+     */
+    void setTextureObserver(std::function<void(const pxr::SdfAssetPath&)> observer);
+
+    /**
+     * @brief
+     * Enables every material for an explicit complete capture.
+     */
+    void finishMaterialPreparation();
 
     /**
      * @name Scene Materials
@@ -188,6 +254,11 @@ private:
      * @brief Dirties material binding data on affected gprims.
      */
     void dirtyMaterialBindings();
+    /**
+     * @brief
+     * Dirties material bindings only on the supplied targets.
+     */
+    void dirtyMaterialBindings(const std::set<pxr::SdfPath>& paths);
 
     /**
      * @brief Dirties mesh doubleSided data on affected meshes.

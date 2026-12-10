@@ -70,6 +70,9 @@ PropertyViewPrivate::init()
     connect(d.ui->clear, &QToolButton::clicked, this, &PropertyViewPrivate::clearFilter);
     connect(session(), &Session::primsChanged, this, &PropertyViewPrivate::updatePrims);
     connect(session(), &Session::stageChanged, this, &PropertyViewPrivate::updateStage);
+    connect(session(), &Session::stageRetargeted, this, [this](UsdStageRefPtr stage) {
+        updateStage(stage, Session::LoadPolicy::All, Session::StageStatus::Loaded);
+    });
     connect(session()->selectionList(), &SelectionList::selectionChanged, this, &PropertyViewPrivate::updateSelection);
 
     const bool loaded = session()->isLoaded();

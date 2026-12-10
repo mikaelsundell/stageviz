@@ -77,6 +77,7 @@ LayerDialogPrivate::init()
         connect(session(), &Session::stageChanged, this,
                 [this](UsdStageRefPtr, Session::LoadPolicy, Session::StageStatus) { updateStageState(); });
     }
+    connect(session(), &Session::stageRetargeted, this, [this](UsdStageRefPtr) { updateStageState(); });
     d.ui->layerTree->refresh();
     updateStageState();
 }

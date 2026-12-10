@@ -1,5 +1,26 @@
 # Native regression tests
 
+`save_material_handoff_api` checks first root save and Save As to USDA/USDC:
+equivalent retargets preserve prepared render objects and every shaded presentation
+frame without a temporary framebuffer. Real material edits after saving must still
+invalidate rendering. Compatible native saves also preserve isolation populations,
+shared resources, and the bounded shader cache. Format or resolver changes that
+cannot establish equivalence use normal scene invalidation. Asset equivalence is
+structural, without an elapsed-time cutoff: native layer fields are inspected
+read-only, repeated paths are deduplicated per layer, and context-independent
+paths avoid filesystem resolution. `save_retarget_identity` also checks large
+anchored libraries and changed search-path assets in arrays, dictionaries and
+time samples.
+Root retargeting preserves the camera's independent up axis instead of reapplying
+the authored stage axis. `testmaterialsaves` uses visible checker textures on six
+UV meshes and checks every save frame has no pending material preparation.
+
+`material_render_status_api` checks delayed `Preparing materials x / x` status,
+convergence before completion, elapsed time for slow preparation, preservation
+of errors, and cancellation on stage close. The embedded preparation suite checks
+status against actual pending viewport materials. There is no permanent render
+readiness label or material-preparation overlay.
+
 ## Run all tests
 
 After configuring/building a development checkout with `build_app`, run:
@@ -1191,6 +1212,81 @@ commit, undo/redo and reopening. `material_utils_api` exports the colliding name
 checks the preserved material name, and resolves the imported material-interface
 connection with USD's value-producing-attribute API to verify the roundtrip color.
 
+MaterialX viewport preparation presents fallback shading first, then enables
+bounded material batches with progress in the viewport. Batch size adapts to
+measured render time, grows to two, and returns to single materials
+when preparation is expensive. The 150 ms scheduling budget is a target;
+an individual shader compilation cannot be interrupted. It does not author USD.
+Hidden alternate display modes are prepared on demand for MaterialX documents.
+`progressive_material_bindings_api` checks binding filtering, rebinding,
+invalidation, removal and complete-capture preparation. `testmaterialpreparation`
+checks presented intermediate frames, full convergence, captures and assignment
+of a previously unused material with undo/redo in a disposable app. Reassignment
+retains the last presented binding until the replacement is prepared;
+`material_handoff_api` checks actual framebuffer colors before, during and after
+the handoff. Explicit unbinding and removal still clear the old binding.
+
+Document viewports and live previews share an Hgi and Storm resource registry
+within a Qt OpenGL share group. Backend access is serialized; viewport paints
+retry without waiting when the preview worker owns the device. OpenGL uses
+per-context arenas for framebuffer objects and fences between contexts. The
+same ownership path serves Metal and OpenGL. `render_resource_sharing_api`
+checks registry identity, index replacement and nonblocking acquisition. This
+case runs against the platform's configured Hgi backend; it does not substitute
+for running the Windows/OpenGL build.
+
+Storm's resource registry retains immutable compiled Hgi shader functions across
+draw-batch garbage collection. Retention is limited to 256 idle functions,
+64 MiB of accounted source/generated-code/native-resource bytes, and 120 seconds
+of idle time (expired entries are removed on cache activity or a render frame).
+Drivers do not necessarily report their full allocation size; the entry count is
+also bounded. Active leases are never evicted. Geometry, textures, programs and
+pipelines keep their ordinary Storm lifetimes. Native presentation uses the real
+backend driver; only the registry uses the forwarding cache. Opt-in performance
+logs distinguish `shader_cache.compile` from `shader_cache.reuse`.
+`shader_function_cache_api` checks binding/source identity, shared live leases,
+reuse after release, and count/byte/age eviction using the configured backend.
+The focused embedded `testmaterialpreparation` suite also repeats visibility,
+isolation and activation changes, checking restored bindings and framebuffer
+colors after every cycle.
+When a document's mesh population becomes empty, directly bound meshes receive
+one hidden fallback preparation pass as the population returns. This recreates
+the initial progressive-load buffer layout so compiled variants can be reused;
+bindings and authored visibility are restored together. Partial activation keeps
+using the live layout immediately. Restored material groups follow the same
+per-frame preparation budget as initial loading. `progressive_material_bindings_api` checks both
+paths, a zero preparation budget, and clearing bindings during restoration.
+If the hidden pass takes less than 8 ms, all material networks are prepared and
+the previous completed render's shader functions are still retained, one batch of at most two
+material groups can render in the same paint. This avoids extra queued paints
+on warm full activation. Readiness records contain identities only and do not
+pin resources or extend retention. Expensive passes, new networks and missing functions keep
+the yielding path. `material_handoff_api` repeats full mesh activation and checks
+that intermediate frames contain only hidden geometry or the final material.
+Clipping-only camera notifications caused by changed scene bounds do not start
+the navigation debounce. The embedded preparation suite checks navigation state
+on activation and confirms that real camera movement still starts the debounce.
+
+Live browser and property swatches render on an owned graphics worker; their
+offscreen surface remains GUI-owned. Idle Python releases its lock so USD plugin
+loading can proceed on that worker. `material_preview_worker_api` checks render
+thread identity, GUI signal delivery, canceled demand and stale document results.
+`material_browser_api` checks that demand is limited to visible/selected rows
+and canceled when hidden, and that ordinary wheel input scrolls while Shift+wheel
+resizes swatches, including horizontal Shift+wheel and pixel-only scroll input.
+The MaterialX preview suite supplies a deliberately
+incorrect `assetInfo.thumbnail` and verifies shaded live images throughout;
+Stageviz ignores that metadata. Existing alpha and color-view regressions also
+exercise the worker and linear-image cache.
+
+`material_raw_color_space_api` renders a generated data texture with `raw`,
+`none` and `srgb_texture` metadata. It checks identical raw/none values, a distinct
+sRGB decode, same-path texture-file replacement, absence of unsupported-transform warnings, and unchanged authored
+USD. The render scene index maps the USD/OCIO `raw` alias to MaterialX's `none`
+without changing other color-space names or the underlying texture samples.
+`render_material_color_spaces_api` checks that this adapter is lazy, preserves
+non-MaterialX metadata and forwards parameter values without enumerating the graph.
+
 `material_dialog_refresh_after_layer_removal_api` waits for the actual debounced
 browser refresh and graph-tab deletion, verifies composed layer removal, and
 checks browser restoration/removal on undo/redo. The viewport test helper waits
@@ -1414,3 +1510,44 @@ Path input and console encoding regressions:
 - `testconsole.py` also checks the live console widget for split UTF-8 text and
   captures its Qt state and screenshots. OS-native Explorer/Finder drags and
   third-party CAD conversion remain separate platform/integration checks.
+
+`save_retarget_identity` covers native same-stage Save As, Crate backing arrays
+and time samples, subsequent saves, unchanged source files, and typed format
+conversion fallback without new-document notifications.
+
+`testmaterialsaveretarget.py` checks two open material graph tabs, moved and
+selected nodes, zoom, scroll positions, splitter layout, and stage selection
+through first save, native format changes, typed conversion, and cross-directory
+Save As. `testmaterialsaves.py` checks textured shading without save-only render preparation.
+
+`testmaterialbrowserlayout.py` exercises a scrolled material library with both
+inspector and graph panels collapsed through ordinary resave, the viewer
+modal Save As action using a Qt file dialog, and editor reopening. Native
+`material_follow_selection_api` also checks collapsed panes and scroll retention
+on reshow while retaining Follow behavior for selection changes made while hidden.
+
+`testmaterialgeometryupdates.py` checks visible Plane, Sphere and Cube additions
+with existing MaterialX-bound objects. It compares existing-object pixels and
+pending-material counts on each presented frame through creation, undo and redo.
+The save fixture also supports a larger textured sublayer-library run, including
+first save, native codec conversion, and active/cached isolation. Resolver-context
+checks inspect detached layer copies within a small time budget; changed asset
+resolution or an unverified context takes normal invalidation.
+
+`root_prim_creation_order` verifies creation/undo/redo preserves existing root
+order opinions when native ordering already appends the new prim, including a
+sublayer with material roots and explicit order metadata. Root primitive-order
+metadata otherwise causes OpenUSD to resync the whole stage. The material geometry
+GUI fixture covers both nested and root-level creation of Plane, Sphere, Cube
+and populated Mesh prims, including undo/redo and per-frame material preparation.
+
+Root-level material retention is covered by `stageviz.root_prim_editing_order`
+and `testmaterialrootupdates.py`: delete, duplicate, instance and reorder with
+undo/redo, implicit and explicit root ordering, plus frame-by-frame checks that
+unrelated MaterialX surfaces stay shaded without renewed preparation.
+
+`usdz_package_export_api` checks whole-stage and selected USDZ export with
+relative textures, additional dependencies, composed layers and unsaved opinions.
+Packages reopen after source assets move; missing textures warn and are skipped
+while available dependencies are still packaged. Package export leaves the active
+document unchanged.

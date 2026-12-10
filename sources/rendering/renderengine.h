@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QString>
+#include <functional>
 #include <memory>
 #include <pxr/base/gf/camera.h>
 #include <pxr/base/gf/frustum.h>
@@ -25,6 +26,9 @@
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
+
+class QOffscreenSurface;
+class QOpenGLContext;
 
 namespace stageviz {
 
@@ -89,11 +93,14 @@ public:
     };
 
     /**
-     * @brief Creates a render engine.
+     * @brief
+     * Creates a render engine.
      *
      * @param mode OpenGL context mode used by the renderer.
+     * @param surface Optional GUI-created surface borrowed by an offscreen worker renderer.
+     * Must outlive this renderer; its GL context is created and released on the calling thread.
      */
-    explicit RenderEngine(ContextMode mode = ContextMode::Current);
+    explicit RenderEngine(ContextMode mode = ContextMode::Current, QOffscreenSurface* surface = nullptr);
 
     /**
      * @brief Destroys the render engine and its owned graphics resources.
@@ -114,6 +121,16 @@ public:
     bool initialize();
 
     /**
+     * @brief
+     * Paints only when the shared render device is available without waiting.
+     *
+     * @param context GL context belonging to the viewport.
+     * @param paint Native viewport paint operation.
+     * @return False when a preview owns the device and painting should be retried.
+     */
+    bool tryWithRenderDevice(QOpenGLContext* context, const std::function<void()>& paint);
+
+    /**
      * @brief Releases Hydra and owned OpenGL resources.
      */
     void reset();
@@ -129,6 +146,22 @@ public:
      * @param stage Stage rendered by Hydra.
      */
     void setStage(UsdStageRefPtr stage);
+
+    /**
+     * @brief
+     * Flushes real edits before preserving renderer state across a save retarget.
+     */
+    void beginStageRetarget();
+
+    /**
+     * @brief
+     * Rebinds saved scene inputs while keeping equivalent GPU render objects.
+     *
+     * @param stage Committed source stage.
+     * @param equivalent Whether the save preserved the scene's composition.
+     */
+    void endStageRetarget(UsdStageRefPtr stage, bool equivalent);
+
 
     /**
      * @brief Returns the primary USD stage.
@@ -266,6 +299,24 @@ public:
      * @param color Secondary selection color.
      */
     void setSecondarySelectionColor(const QColor& color);
+
+    /**
+     * @brief
+     * Prepares viewport MaterialX bindings progressively in bounded, timed batches.
+     */
+    void setProgressiveMaterialsEnabled(bool enabled);
+
+    /**
+     * @brief
+     * Returns the number of materials awaiting a fully shaded frame.
+     */
+    size_t pendingMaterialCount() const;
+
+    /**
+     * @brief
+     * Returns the distinct bound material count for preparation progress.
+     */
+    size_t materialCount() const;
 
     /**
      * @brief Renders into the framebuffer of the current OpenGL context.

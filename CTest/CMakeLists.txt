@@ -71,10 +71,13 @@ foreach(case IN ITEMS
     perf_scope_empty
     perf_scope_enabled
     render_material_context_invalidation_api
+    progressive_material_bindings_api
+    render_material_color_spaces_api
     render_scene_index_removal
     save_twice_usda
     save_twice_usdc
     save_failure
+    save_retarget_identity
     console_output_file_api
     console_utf8_api
     viewport_color_query_api
@@ -119,6 +122,7 @@ foreach(case IN ITEMS
     session_file_api
     file_format_registry_api
     file_input_paths_api
+    usdz_package_export_api
     usd_file_format_discovery_api
     uri_identifier_api
     session_layer_colors_api
@@ -164,6 +168,8 @@ foreach(case IN ITEMS
     render_isolation_instances
     render_isolation_ordinary_prims
     command_authoring_api
+    root_prim_editing_order
+    root_prim_creation_order
     cross_layer_child_creation_api
     new_xform_grouping_api
     command_generated_geometry_api
@@ -223,6 +229,8 @@ foreach(case IN ITEMS
     viewport_components_api
     mcp_server_api
     viewport_capture_paths_api
+    material_render_status_api
+    save_material_handoff_api
     viewer_tools_panel_api
     outliner_layer_mute_api
     outliner_display_menu_api
@@ -260,6 +268,9 @@ foreach(case IN ITEMS
     outliner_light_icon_api
     color_channel_menu_api
     renderengine_api
+    render_resource_sharing_api
+    shader_function_cache_api
+    material_handoff_api
     render_primitive_selection_api
     render_coincident_selection_api
     render_color_management_gl_api
@@ -279,6 +290,8 @@ foreach(case IN ITEMS
     property_asset_editor_api
     property_material_light_dropdown_api
     material_swatch_alpha_api
+    material_preview_worker_api
+    material_raw_color_space_api
     material_swatch_color_view_api
     geometry_subset_gui_api
     outliner_clear_opinions_menu_api
@@ -420,7 +433,14 @@ set_tests_properties(stageviz.fileformat_startup PROPERTIES LABELS "python;gui;f
 add_library(stageviz_test_uri_resolver SHARED uriresolver.cpp)
 target_compile_features(stageviz_test_uri_resolver PRIVATE cxx_std_17)
 target_include_directories(stageviz_test_uri_resolver PRIVATE "$<TARGET_PROPERTY:${project_name},INCLUDE_DIRECTORIES>")
-target_link_libraries(stageviz_test_uri_resolver PRIVATE Qt6::Core OpenUSD::OpenUSD TBB::tbb Python3::Python)
+target_link_libraries(stageviz_test_uri_resolver PRIVATE Qt6::Core OpenUSD::OpenUSD TBB::tbb)
+if(WIN32)
+    # Match the Python ABI used by the application that loads this plugin.
+    target_compile_definitions(stageviz_test_uri_resolver PRIVATE $<$<CONFIG:Debug>:BOOST_DEBUG_PYTHON=1>)
+    target_link_libraries(stageviz_test_uri_resolver PRIVATE python)
+else()
+    target_link_libraries(stageviz_test_uri_resolver PRIVATE Python3::Python)
+endif()
 add_dependencies(stageviz_tests stageviz_test_uri_resolver)
 add_test(NAME stageviz.uri_startup
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_uri_startup.py"

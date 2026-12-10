@@ -12,21 +12,26 @@
 #include <QApplication>
 #include <QCache>
 #include <QColor>
+#include <QColorSpace>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QMetaObject>
+#include <QOffscreenSurface>
 #include <QPointer>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QSurfaceFormat>
 #include <QThread>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
 #include <memory>
 #include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/tf/pyLock.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/usd/editContext.h>
@@ -53,6 +58,8 @@ public:
     struct RenderContext;
 
     void init();
+    bool ensureWorker();
+    void shutdown();
     void dispatchParameters(const QString& path, const MaterialParameters& parameters, bool forceRender);
     void dispatchPlaceholder(const QString& path);
     void dispatchNetwork(const QString& path, const SdfLayerRefPtr& sourceLayer, bool forceRender);
@@ -61,8 +68,8 @@ public:
     void enqueue(const QString& path, const Pending& request, bool highPriority = false);
     void scheduleNext();
     void processNext();
-    void receive(const QString& path, const QImage& image, const QString& error, quint64 serial, RequestKind kind,
-                 const QString& networkKey);
+    void receive(const QString& path, const QImage& image, const QImage& display, const QString& view,
+                 const QString& error, quint64 serial, RequestKind kind, const QString& networkKey);
     void reset();
     bool sendCached(const QString& path, const Pending& request);
     void resetContext(RenderContext& context);
@@ -120,6 +127,13 @@ public:
 
     struct Data {
         QPointer<MaterialRenderer> renderer;
+        QThread renderThread;
+        QObject* worker = nullptr;
+        std::unique_ptr<QOffscreenSurface> surface;
+        quint64 generation = 0;
+        QHash<QString, quint64> versions;
+        // Worker-owned state is accessed only through queued worker jobs.
+        QHash<QString, VtValue> renderOverrides;
 
         // Keep the lightweight canonical-parameter preview and one persistent
         // authored-network Hydra/Storm context warm. Interactive edits reuse the
@@ -393,9 +407,6 @@ MaterialRendererPrivate::updatePreviewMaterial(const UsdStageRefPtr& stage, cons
 void
 MaterialRendererPrivate::init()
 {
-    // RenderEngine::ContextMode::Offscreen may create a QOffscreenSurface.
-    // Keep all rendering on MaterialRenderer's GUI thread so Windows creates
-    // and destroys the platform surface on the correct thread.
     ViewState* state = session()->viewState();
     d.colorView = state->colorView();
     QObject::connect(state, &ViewState::colorManagementChanged, d.renderer, [this, state]() {
@@ -407,11 +418,53 @@ MaterialRendererPrivate::init()
 }
 
 bool
+MaterialRendererPrivate::ensureWorker()
+{
+    if (d.worker)
+        return true;
+    if (!qApp || QThread::currentThread() != qApp->thread())
+        return false;
+    QSurfaceFormat format;
+    format.setSamples(4);
+    format.setDepthBufferSize(24);
+    format.setStencilBufferSize(8);
+    format.setAlphaBufferSize(8);
+    format.setColorSpace(QColorSpace::SRgb);
+    d.surface = std::make_unique<QOffscreenSurface>();
+    d.surface->setFormat(format);
+    d.surface->create();
+    if (!d.surface->isValid())
+        return false;
+    d.worker = new QObject();
+    d.worker->moveToThread(&d.renderThread);
+    QObject::connect(&d.renderThread, &QThread::finished, d.worker, &QObject::deleteLater);
+    d.renderThread.setObjectName("materialRenderWorker");
+    d.renderThread.start();
+    return true;
+}
+
+void
+MaterialRendererPrivate::shutdown()
+{
+    TfPyEnsureGILUnlockedObj allowPythonThreads;
+    if (!d.worker)
+        return;
+    ++d.generation;
+    // Graphics objects die on their owning thread before the GUI surface dies.
+    QMetaObject::invokeMethod(
+        d.worker, [this]() { reset(); }, Qt::BlockingQueuedConnection);
+    d.renderThread.quit();
+    d.renderThread.wait();
+    d.worker = nullptr;
+    d.surface.reset();
+}
+
+bool
 MaterialRendererPrivate::initializeContext(RenderContext& context, QString& error, bool networkContext,
                                            const GfVec2i& size)
 {
-    if (!qApp || QThread::currentThread() != qApp->thread()) {
-        error = QStringLiteral("Material preview renderer must be created on the GUI thread");
+    if (QThread::currentThread() != &d.renderThread) {
+        error = QStringLiteral("Material preview renderer must be created on its graphics worker");
         return false;
     }
 
@@ -444,7 +497,7 @@ MaterialRendererPrivate::initializeContext(RenderContext& context, QString& erro
     }
     settings.domeLightCameraVisibility = false;
 
-    context.renderEngine = std::make_unique<RenderEngine>(RenderEngine::ContextMode::Offscreen);
+    context.renderEngine = std::make_unique<RenderEngine>(RenderEngine::ContextMode::Offscreen, d.surface.get());
     context.renderEngine->setStage(context.stage);
     context.renderEngine->setSettings(settings);
     context.renderEngine->setSize(size);
@@ -558,7 +611,7 @@ MaterialRendererPrivate::applyOverrides(RenderContext& context, const SdfPath& m
     if (!context.stage)
         return;
 
-    for (auto it = d.attributeOverrides.cbegin(); it != d.attributeOverrides.cend(); ++it) {
+    for (auto it = d.renderOverrides.cbegin(); it != d.renderOverrides.cend(); ++it) {
         const SdfPath inputPath(it.key().toStdString());
         if (!materialPath.IsEmpty() && !inputPath.GetPrimPath().HasPrefix(materialPath))
             continue;
@@ -576,7 +629,7 @@ MaterialRendererPrivate::clearContextOverrides(RenderContext& context)
     if (context.networkLayer)
         editContext = std::make_unique<UsdEditContext>(context.stage, UsdEditTarget(context.networkLayer));
 
-    for (auto it = d.attributeOverrides.cbegin(); it != d.attributeOverrides.cend(); ++it) {
+    for (auto it = d.renderOverrides.cbegin(); it != d.renderOverrides.cend(); ++it) {
         const UsdAttribute attribute = context.stage->GetAttributeAtPath(SdfPath(it.key().toStdString()));
         if (attribute)
             attribute.Clear();
@@ -707,12 +760,13 @@ MaterialRendererPrivate::reset()
 {
     resetContext(d.parameterContext);
     resetContext(d.networkContext);
-    d.attributeOverrides.clear();
+    d.renderOverrides.clear();
 }
 
 void
 MaterialRendererPrivate::enqueue(const QString& path, const Pending& request, bool highPriority)
 {
+    d.versions[path] = request.serial;
     d.pending.insert(path, request);
     d.queue.removeAll(path);
     if (highPriority)
@@ -752,39 +806,68 @@ MaterialRendererPrivate::processNext()
         Pending request = it.value();
         d.pending.erase(it);
         d.activePath = path;
-        if (request.kind == RequestKind::DisplayTransform) {
-            if (auto* cached = d.cache.object(path)) {
-                if (cached->view != d.colorView) {
-                    cached->display = colorManagementImage(cached->linear, d.colorView);
-                    cached->view = d.colorView;
-                }
-                const QImage display = cached->display;
-                if (!display.isNull())
-                    Q_EMIT d.renderer->rendered(path, display);
-                else
-                    Q_EMIT d.renderer->error(path, QStringLiteral("Material display transform failed"));
-                d.activePath.clear();
-                scheduleNext();
-                return;
-            }
-            // A queued conversion can lose its source to LRU eviction. Keep
-            // the ordinary request as a fallback rather than retaining another
-            // unbudgeted copy of its floating-point image in the queue.
-            request.kind = request.fallbackKind;
+        if (!ensureWorker()) {
+            d.activePath.clear();
+            Q_EMIT d.renderer->error(path, QStringLiteral("Could not create material preview surface"));
+            scheduleNext();
+            return;
         }
-        QString error;
-        QImage image;
-        if (request.kind == RequestKind::MaterialNetwork)
-            image = renderNetwork(SdfPath(path.toStdString()), request.sourceLayer, error);
-        else if (request.kind == RequestKind::InteractiveNetwork)
-            image = renderInteractiveNetwork(SdfPath(path.toStdString()), request.sourceLayer, request.inputPath,
-                                             request.value, error);
-        else if (request.kind == RequestKind::Placeholder)
-            image = renderParameters(MaterialParameters(), error, true);
-        else
-            image = renderParameters(request.parameters, error);
-
-        receive(path, image, error, request.serial, request.kind, request.networkKey);
+        QImage cachedLinear;
+        if (request.kind == RequestKind::DisplayTransform) {
+            if (const auto* cached = d.cache.object(path))
+                cachedLinear = cached->linear;
+            if (cachedLinear.isNull())
+                request.kind = request.fallbackKind;
+        }
+        if (request.sourceLayer) {
+            // Never share a mutable UI/network layer with the graphics worker.
+            const auto snapshot = SdfLayer::CreateAnonymous("stageviz_swatch_request.usda");
+            snapshot->TransferContent(request.sourceLayer);
+            request.sourceLayer = snapshot;
+        }
+        const quint64 generation = d.generation;
+        const auto overrides = d.attributeOverrides;
+        const QString view = d.colorView;
+        QPointer<MaterialRenderer> renderer = d.renderer;
+        d.renderer->setProperty("swatchWorkerBusy", true);
+        QMetaObject::invokeMethod(
+            d.worker,
+            [this, renderer, path, request, cachedLinear, overrides, generation, view]() {
+                d.renderOverrides = overrides;
+                QString error;
+                QImage image;
+                try {
+                    if (request.kind == RequestKind::DisplayTransform)
+                        image = cachedLinear;
+                    else if (request.kind == RequestKind::MaterialNetwork)
+                        image = renderNetwork(SdfPath(path.toStdString()), request.sourceLayer, error);
+                    else if (request.kind == RequestKind::InteractiveNetwork)
+                        image = renderInteractiveNetwork(SdfPath(path.toStdString()), request.sourceLayer,
+                                                         request.inputPath, request.value, error);
+                    else if (request.kind == RequestKind::Placeholder)
+                        image = renderParameters(MaterialParameters(), error, true);
+                    else
+                        image = renderParameters(request.parameters, error);
+                } catch (const std::exception& failure) {
+                    error = QString::fromUtf8(failure.what());
+                }
+                const QImage display = image.isNull() ? QImage() : colorManagementImage(image, view);
+                QMetaObject::invokeMethod(
+                    renderer,
+                    [this, renderer, path, request, image, display, error, generation, view]() {
+                        if (!renderer || generation != d.generation)
+                            return;
+                        renderer->setProperty("swatchWorkerBusy", false);
+                        if (d.versions.value(path) != request.serial) {
+                            d.activePath.clear();
+                            scheduleNext();
+                            return;
+                        }
+                        receive(path, image, display, view, error, request.serial, request.kind, request.networkKey);
+                    },
+                    Qt::QueuedConnection);
+            },
+            Qt::QueuedConnection);
         return;
     }
 }
@@ -900,6 +983,7 @@ MaterialRendererPrivate::dispatchInteractive(const QString& path, const SdfLayer
 
     // Interactive edits replace older requests for this material and jump ahead
     // of background browser swatches. The short debounce collapses slider noise.
+    d.versions[path] = pending.serial;
     d.pending.insert(path, pending);
     d.queue.removeAll(path);
     const quint64 scheduledSerial = pending.serial;
@@ -917,8 +1001,8 @@ MaterialRendererPrivate::dispatchInteractive(const QString& path, const SdfLayer
 }
 
 void
-MaterialRendererPrivate::receive(const QString& path, const QImage& image, const QString& error, quint64 serial,
-                                 RequestKind kind, const QString& networkKey)
+MaterialRendererPrivate::receive(const QString& path, const QImage& image, const QImage& display, const QString& view,
+                                 const QString& error, quint64 serial, RequestKind kind, const QString& networkKey)
 {
     const auto pending = d.pending.constFind(path);
     const bool newerRequestExists = pending != d.pending.cend() && pending->serial > serial;
@@ -927,7 +1011,7 @@ MaterialRendererPrivate::receive(const QString& path, const QImage& image, const
         if (!image.isNull()) {
             CachedImage cached;
             cached.linear = image;
-            cached.display = colorManagementImage(image, d.colorView);
+            cached.display = view == d.colorView ? display : colorManagementImage(image, d.colorView);
             cached.view = d.colorView;
             cached.networkKey = networkKey;
             // Keep transient previews for view changes without treating their
@@ -963,7 +1047,7 @@ MaterialRenderer::MaterialRenderer(QObject* parent)
     p->init();
 }
 
-MaterialRenderer::~MaterialRenderer() { p->reset(); }
+MaterialRenderer::~MaterialRenderer() { p->shutdown(); }
 
 void
 MaterialRenderer::request(const SdfPath& materialPath, const MaterialParameters& parameters, bool forceRender)
@@ -1074,7 +1158,14 @@ MaterialRenderer::syncAttribute(const SdfPath& inputPath, const VtValue& value)
 
     const QString key = QString::fromStdString(inputPath.GetString());
     p->d.attributeOverrides.insert(key, value);
-    p->applyOverride(p->d.networkContext, inputPath, value);
+    if (p->d.worker)
+        QMetaObject::invokeMethod(
+            p->d.worker,
+            [this, key, inputPath, value]() {
+                p->d.renderOverrides.insert(key, value);
+                p->applyOverride(p->d.networkContext, inputPath, value);
+            },
+            Qt::QueuedConnection);
 }
 
 void
@@ -1092,7 +1183,14 @@ MaterialRenderer::clearOverrides()
         return;
     }
 
-    p->clearContextOverrides(p->d.networkContext);
+    if (p->d.worker)
+        QMetaObject::invokeMethod(
+            p->d.worker,
+            [this]() {
+                p->clearContextOverrides(p->d.networkContext);
+                p->d.renderOverrides.clear();
+            },
+            Qt::QueuedConnection);
     p->d.attributeOverrides.clear();
 }
 
@@ -1103,6 +1201,7 @@ MaterialRenderer::invalidate(const SdfPath& materialPath)
         return;
 
     const QString path = QString::fromStdString(materialPath.GetString());
+    p->d.versions[path] = ++p->d.serial;
     p->d.cache.remove(path);
     p->d.pending.remove(path);
     p->d.queue.removeAll(path);
@@ -1131,21 +1230,62 @@ MaterialRenderer::invalidateNetwork(const SdfPath& materialPath, bool retainComp
             ++it;
     }
 
-    if (p->d.networkContext.loadedMaterialPath == materialPath) {
-        p->d.networkContext.loadedSourceLayer = nullptr;
-        p->d.networkContext.loadedMaterialPath = {};
-    }
+    if (p->d.worker)
+        QMetaObject::invokeMethod(
+            p->d.worker,
+            [this, materialPath]() {
+                if (p->d.networkContext.loadedMaterialPath == materialPath) {
+                    p->d.networkContext.loadedSourceLayer = nullptr;
+                    p->d.networkContext.loadedMaterialPath = {};
+                }
+            },
+            Qt::QueuedConnection);
 }
 
 void
 MaterialRenderer::clear()
 {
+    ++p->d.generation;
+    p->d.versions.clear();
+    p->d.attributeOverrides.clear();
     p->d.cache.clear();
     p->d.pending.clear();
     p->d.queue.clear();
     p->d.activePath.clear();
     p->d.processScheduled = false;
-    p->reset();
+    setProperty("swatchWorkerBusy", false);
+    if (p->d.worker)
+        QMetaObject::invokeMethod(
+            p->d.worker, [this]() { p->reset(); }, Qt::QueuedConnection);
+}
+
+void
+MaterialRenderer::retainRequests(const QList<SdfPath>& paths)
+{
+    QSet<QString> wanted;
+    for (const auto& path : paths)
+        wanted.insert(QString::fromStdString(path.GetString()));
+    for (auto it = p->d.pending.begin(); it != p->d.pending.end();) {
+        if (!wanted.contains(it.key()) && it->kind != MaterialRendererPrivate::RequestKind::InteractiveNetwork) {
+            p->d.queue.removeAll(it.key());
+            it = p->d.pending.erase(it);
+        }
+        else
+            ++it;
+    }
+    // Demand is ordered with selected rows first. Keep slider work ahead of
+    // inspection, followed by the remaining visible browser cards.
+    QStringList queue;
+    for (const auto& path : p->d.queue) {
+        if (p->d.pending.value(path).kind == MaterialRendererPrivate::RequestKind::InteractiveNetwork)
+            queue.append(path);
+    }
+    for (const auto& path : paths) {
+        const QString key = QString::fromStdString(path.GetString());
+        if (p->d.queue.contains(key) && !queue.contains(key))
+            queue.append(key);
+    }
+    p->d.queue = queue;
 }
 
 }  // namespace stageviz

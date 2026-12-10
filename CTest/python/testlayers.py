@@ -1111,7 +1111,7 @@ def run_test_layers():
              "Save Layer As saves the anonymous root through the Session API")
     _require(os.path.isfile(unsaved_path), "anonymous root layer was saved to the chosen file")
     _require(not _dirty_identifiers(), "saving the anonymous root cleared the dirty marker")
-    _require(os.path.basename(_session().filename()) == os.path.basename(unsaved_path),
+    _require(_tb.normalize_path(_session().filename()) == _tb.normalize_path(unsaved_path),
              "saving the anonymous root established the stage filename")
     saved_root = _session().stage().GetRootLayer()
     saved_root_id = saved_root.identifier

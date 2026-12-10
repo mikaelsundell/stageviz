@@ -6,7 +6,7 @@
 from pathlib import Path
 import runpy
 import stageviz
-from pxr import Usd, UsdGeom
+from pxr import Usd, UsdGeom, UsdShade
 
 _base = runpy.run_path(str(Path(__file__).with_name("testviewport.py")),
                       init_globals={"_VIEWPORT_AUTORUN": False})
@@ -39,11 +39,21 @@ def run(disposable=False):
     path = helper.directory / "scene_stats.usda"
     fixture = Usd.Stage.CreateNew(str(path))
     UsdGeom.Cube.Define(fixture, "/Cube")
+    UsdShade.Material.Define(fixture, "/Looks/Paint1")
+    UsdShade.Material.Define(fixture, "/Looks/Paint2")
     fixture.GetRootLayer().Save()
     assert session.loadFromFile(str(path))
     tb.process_events(150)
     assert stats_image() != empty, "loaded stage displays populated counts"
     helper.snapshot("stats_loaded")
+    loaded = stats_image()
+    session.selection().updatePaths(['/Looks/Paint1'])
+    tb.process_events(150)
+    assert stats_image() != loaded, "selected material updates the statistics overlay"
+    helper.snapshot("stats_material_selected")
+    session.selection().clear()
+    tb.process_events(150)
+    assert stats_image() == loaded, "clearing selection restores total-only counts"
     assert tb.trigger_action("fileClose")
     tb.process_events(150)
     assert not session.isLoaded()

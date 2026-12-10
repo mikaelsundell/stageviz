@@ -16,6 +16,7 @@
 #include "viewstate.h"
 #include <QDebug>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
@@ -28,15 +29,24 @@
 #include <QMutexLocker>
 #include <QPointer>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryDir>
+#include <QThread>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <pxr/base/tf/weakBase.h>
+#include <pxr/base/vt/dictionary.h>
+#include <pxr/usd/ar/defaultResolver.h>
+#include <pxr/usd/ar/defaultResolverContext.h>
+#include <pxr/usd/ar/resolver.h>
+#include <pxr/usd/ar/resolverContextBinder.h>
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/fileFormat.h>
 #include <pxr/usd/sdf/layerUtils.h>
+#include <pxr/usd/sdf/usdFileFormat.h>
 #include <pxr/usd/usd/editTarget.h>
 #include <pxr/usd/usd/notice.h>
 #include <pxr/usd/usd/payloads.h>
@@ -47,6 +57,7 @@
 #include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdGeom/xform.h>
 #include <pxr/usd/usdUtils/dependencies.h>
+#include <set>
 
 namespace stageviz {
 
@@ -66,6 +77,8 @@ public:
     bool exportLayer(const SdfLayerHandle& layer, const QString& filename, QString& error);
     SdfLayerRefPtr relocatedCopy(const SdfLayerHandle& layer);
     bool saveSublayers(const UsdStageRefPtr& stage, QString& error);
+    bool saveResolverContextCompatible(const UsdStageRefPtr& stage, const QString& filename) const;
+    bool canRetargetStage(const UsdStageRefPtr& stage, const QString& filename) const;
     bool saveToFile(const QString& filename, bool saveSublayers = true);
     bool saveLayer(const QString& identifier);
     bool saveLayerAs(const QString& identifier, const QString& filename);
@@ -91,7 +104,7 @@ public:
     bool needsBoundingBoxUpdate(const NoticeBatch& batch) const;
     void updatePrims(const NoticeBatch& batch);
     void flushPrims();
-    void updateStage();
+    void updateStage(bool documentRetargeted = false);
 
 public:
     class StageWatcher : public TfWeakBase {
@@ -287,6 +300,7 @@ public:
         Session::LoadPolicy loadPolicy = Session::LoadPolicy::All;
         Session::PrimsUpdate primsUpdate = Session::PrimsUpdate::Immediate;
         Session::StageStatus stageStatus = Session::StageStatus::Closed;
+        Session::StageUp publishedStageUp = Session::StageUp::Z;
         bool preserveState = true;
         NoticeBatch pendingNotices;
         QString filename;
@@ -486,7 +500,7 @@ SessionPrivate::newStage(Session::LoadPolicy policy)
         WRITE_LOCKER(locker, &d.stageLock, "stageLock");
         StageBlocker blocker(d.stageWatcher.data());
         d.stageWatcher->init();
-        UsdStageRefPtr stage = UsdStage::CreateInMemory();
+        UsdStageRefPtr stage = UsdStage::CreateInMemory("Untitled.usd");
         if (!stage) {
             endProgressBlock();
             return false;
@@ -637,7 +651,10 @@ SessionPrivate::exportLayer(const SdfLayerHandle& layer, const QString& filename
                == destination.absoluteFilePath()) {
         // Save the actual backing layer when the file format already matches.
         // This clears USD's dirty state and keeps its normal save bookkeeping.
-        const bool sameFormat = layer->GetFileFormat()->IsSupportedExtension(destination.suffix().toStdString());
+        const std::string extension = destination.suffix().toLower().toStdString();
+        const bool sameFormat = layer->GetFileFormat()->IsSupportedExtension(extension)
+                                || (layer->GetFileFormat()->GetFormatId() == TfToken("usd")
+                                    && SdfUsdFileFormat::GetUnderlyingFormatForLayer(*layer) == TfToken(extension));
         if (sameFormat) {
             if (!layer->Save(true)) {
                 temporary.setAutoRemove(false);
@@ -783,6 +800,122 @@ SessionPrivate::saveLayer(const QString& identifier)
     return false;
 }
 
+// Identifier changes keep the existing file-format object and resolver context.
+// Restrict reuse to native readers and contexts whose meaning stays unchanged.
+bool
+SessionPrivate::saveResolverContextCompatible(const UsdStageRefPtr& stage, const QString& filename) const
+{
+    if (!dynamic_cast<ArDefaultResolver*>(&ArGetUnderlyingResolver()))
+        return false;
+    const auto& original = stage->GetPathResolverContext();
+    const auto* defaults = original.Get<ArDefaultResolverContext>();
+    if (!original.IsEmpty() && (!defaults || original != ArResolverContext(*defaults)))
+        return false;
+    const auto destination = ArGetResolver().CreateDefaultContextForAsset(filename.toStdString());
+    if (original == destination)
+        return true;
+
+    PerfScope scope("session.save_asset_equivalence");
+    // Inspect native layer values without copying or authoring layers. Work
+    // scales with layer fields and unique asset paths, not a time budget.
+    for (const auto& layer : stage->GetUsedLayers()) {
+        if (layer == stage->GetRootLayer() || layer->IsEmpty())
+            continue;
+
+        const auto format = layer->GetFileFormat()->GetFormatId();
+        if (!layer->GetFileFormatArguments().empty()
+            || (format != TfToken("usd") && format != TfToken("usda") && format != TfToken("usdc"))
+            || (layer->IsAnonymous() && layer != stage->GetSessionLayer())
+            || fileformats::isRemoteIdentifier(QString::fromStdString(layer->GetIdentifier())))
+            return false;
+
+        bool compatible = true;
+        std::set<std::string> checked;
+        const auto resolve = [&](const ArResolverContext& context, const std::string& path) {
+            ArResolverContextBinder binder(context);
+            const auto anchored = SdfComputeAssetPathRelativeToLayer(layer, path);
+            return std::make_pair(anchored, ArGetResolver().Resolve(anchored).GetPathString());
+        };
+        const auto checkPath = [&](const std::string& path) {
+            if (!compatible || path.empty() || !checked.insert(path).second
+                || SdfLayer::IsAnonymousLayerIdentifier(path))
+                return;
+
+            if (fileformats::isRemoteIdentifier(QString::fromStdString(path))) {
+                compatible = false;
+                return;
+            }
+            // Absolute paths are independent of default resolver search
+            // contexts. Layer-relative paths may become absolute on anchoring.
+            if (!ArGetResolver().IsContextDependentPath(path))
+                return;
+
+            std::string anchored;
+            {
+                ArResolverContextBinder binder(original);
+                anchored = SdfComputeAssetPathRelativeToLayer(layer, path);
+            }
+            if (ArGetResolver().IsContextDependentPath(anchored)
+                && resolve(original, path) != resolve(destination, path))
+                compatible = false;
+        };
+        for (const auto& path : layer->GetCompositionAssetDependencies())
+            checkPath(path);
+
+        std::function<void(const VtValue&)> checkValue;
+        checkValue = [&](const VtValue& value) {
+            if (!compatible)
+                return;
+            if (value.IsHolding<SdfAssetPath>())
+                checkPath(value.UncheckedGet<SdfAssetPath>().GetAssetPath());
+            else if (value.IsHolding<VtArray<SdfAssetPath>>()) {
+                for (const auto& path : value.UncheckedGet<VtArray<SdfAssetPath>>())
+                    checkPath(path.GetAssetPath());
+            }
+            else if (value.IsHolding<VtDictionary>()) {
+                for (const auto& entry : value.UncheckedGet<VtDictionary>())
+                    checkValue(entry.second);
+            }
+            else if (value.IsHolding<SdfTimeSampleMap>()) {
+                for (const auto& entry : value.UncheckedGet<SdfTimeSampleMap>())
+                    checkValue(entry.second);
+            }
+        };
+        layer->Traverse(SdfPath::AbsoluteRootPath(), [&](const SdfPath& path) {
+            if (!compatible)
+                return;
+            for (const auto& field : layer->ListFields(path))
+                checkValue(layer->GetField(path, field));
+        });
+        if (!compatible)
+            return false;
+    }
+    return true;
+}
+
+bool
+SessionPrivate::canRetargetStage(const UsdStageRefPtr& stage, const QString& filename) const
+{
+    const auto root = stage->GetRootLayer();
+    const auto format = root->GetFileFormat()->GetFormatId();
+    const auto extension = QFileInfo(filename).suffix().toLower().toStdString();
+    if (!root->PermissionToEdit() || (!root->IsAnonymous() && !root->PermissionToSave())
+        || !root->GetFileFormatArguments().empty() || (extension != "usd" && extension != "usda" && extension != "usdc")
+        || (format != TfToken("usd") && format != TfToken(extension)))
+        return false;
+    if (fileformats::isRemoteIdentifier(QString::fromStdString(root->GetIdentifier()))
+        || !dynamic_cast<ArDefaultResolver*>(&ArGetUnderlyingResolver()))
+        return false;
+    const auto& context = stage->GetPathResolverContext();
+    const auto destination = ArGetResolver().CreateDefaultContextForAsset(filename.toStdString());
+    if (context == destination)
+        return true;
+    // A stage cannot replace its resolver context. Retain the default
+    // context only for a self-contained root with no latent composition arcs.
+    return context == ArGetResolver().CreateDefaultContext() && stage->GetUsedLayers().size() <= 2
+           && stage->GetSessionLayer()->IsEmpty() && root->GetCompositionAssetDependencies().empty();
+}
+
 bool
 SessionPrivate::saveToFile(const QString& filename, bool saveSublayersFirst)
 {
@@ -791,7 +924,7 @@ SessionPrivate::saveToFile(const QString& filename, bool saveSublayersFirst)
 
     QString stageFilename;
     bool preserveState = false;
-    bool stageReplaced = false;
+    bool stageRetargeted = false;
 
     {
         WRITE_LOCKER(locker, &d.stageLock, "stageLock");
@@ -845,6 +978,7 @@ SessionPrivate::saveToFile(const QString& filename, bool saveSublayersFirst)
                 d.stateDocumentEstablished.store(true);
             }
             else {
+                ArResolverContextBinder resolverContext(oldStage->GetPathResolverContext());
                 const SdfLayerRefPtr relocated = relocatedCopy(rootLayer);
                 if (!relocated)
                     return false;
@@ -860,69 +994,105 @@ SessionPrivate::saveToFile(const QString& filename, bool saveSublayersFirst)
                     return false;
                 }
 
-                // A USD stage cannot change its root layer object in place, and a
-                // USDA-backed anonymous layer cannot be converted into a Crate-backed
-                // layer merely by changing its identifier. Reopen the successfully
-                // written file and replace the live stage while preserving session
-                // opinions, load rules, muted layers, and the active local edit layer.
-                const UsdStageLoadRules loadRules = oldStage->GetLoadRules();
-                const std::vector<std::string> mutedLayers = oldStage->GetMutedLayers();
-                const SdfLayerHandle oldEditLayer = oldStage->GetEditTarget().GetLayer();
-                const bool editWasRoot = oldEditLayer == rootLayer;
-                const std::string editIdentifier = oldEditLayer ? oldEditLayer->GetIdentifier() : std::string();
-
-                const SdfLayerRefPtr sessionLayer = SdfLayer::CreateAnonymous("stageviz-session.usda");
-                if (!sessionLayer)
-                    return false;
-                sessionLayer->TransferContent(oldStage->GetSessionLayer());
-
-                const SdfLayerRefPtr newRoot = SdfLayer::FindOrOpen(QStringToString(stageFilename));
-                if (!newRoot)
-                    return false;
-
-                UsdStageRefPtr replacement = UsdStage::Open(newRoot, sessionLayer, UsdStage::LoadNone);
-                if (!replacement)
-                    return false;
-
-                replacement->SetLoadRules(loadRules);
-                if (!mutedLayers.empty())
-                    replacement->MuteAndUnmuteLayers(mutedLayers, {});
-
-                SdfLayerHandle replacementEditLayer;
-                if (editWasRoot) {
-                    replacementEditLayer = replacement->GetRootLayer();
+                const bool retainStage = canRetargetStage(oldStage, stageFilename);
+                const auto sourceFormat = rootLayer->GetFileFormat()->GetFormatId();
+                const QString extension = QFileInfo(stageFilename).suffix().toLower();
+                const bool native = (sourceFormat == TfToken("usd") || sourceFormat == TfToken("usda")
+                                     || sourceFormat == TfToken("usdc"))
+                                    && (extension == "usd" || extension == "usda" || extension == "usdc")
+                                    && rootLayer->GetFileFormatArguments().empty();
+                const bool preserveRendering
+                    = QThread::currentThread() == d.session->thread()
+                      && (retainStage || (native && saveResolverContextCompatible(oldStage, stageFilename)));
+                bool equivalent = false;
+                if (preserveRendering)
+                    Q_EMIT d.session->stageRetargeting(oldStage, true, true);
+                auto finishRetarget = qScopeGuard([&]() {
+                    if (preserveRendering)
+                        Q_EMIT d.session->stageRetargeting(d.stage, false, equivalent);
+                });
+                bool retained = false;
+                if (retainStage) {
+                    StageBlocker blocker(d.stageWatcher.data());
+                    const std::string originalIdentifier = rootLayer->GetIdentifier();
+                    // Reload is essential: a Crate backend must release offsets into
+                    // its old backing file before the next save. A generic USD root
+                    // can also switch between the native ASCII and Crate readers.
+                    SdfChangeBlock changes;
+                    rootLayer->SetIdentifier(QStringToString(stageFilename));
+                    retained = rootLayer->GetIdentifier() == QStringToString(stageFilename) && rootLayer->Reload(true);
+                    if (!retained)
+                        rootLayer->SetIdentifier(originalIdentifier);
                 }
-                else if (!editIdentifier.empty()) {
-                    for (const SdfLayerHandle& layer : replacement->GetLayerStack(false)) {
-                        if (layer && layer->GetIdentifier() == editIdentifier) {
-                            replacementEditLayer = layer;
-                            break;
+                if (!retained) {
+                    // A USD stage cannot change its root layer object in place, and a
+                    // USDA-backed anonymous layer cannot be converted into a Crate-backed
+                    // layer merely by changing its identifier. Reopen the successfully
+                    // written file and replace the live stage while preserving session
+                    // opinions, load rules, muted layers, and the active local edit layer.
+                    const UsdStageLoadRules loadRules = oldStage->GetLoadRules();
+                    const std::vector<std::string> mutedLayers = oldStage->GetMutedLayers();
+                    const SdfLayerHandle oldEditLayer = oldStage->GetEditTarget().GetLayer();
+                    const bool editWasRoot = oldEditLayer == rootLayer;
+                    const std::string editIdentifier = oldEditLayer ? oldEditLayer->GetIdentifier() : std::string();
+
+                    const SdfLayerRefPtr sessionLayer = SdfLayer::CreateAnonymous("stageviz-session.usda");
+                    if (!sessionLayer)
+                        return false;
+                    sessionLayer->TransferContent(oldStage->GetSessionLayer());
+
+                    const SdfLayerRefPtr newRoot = SdfLayer::FindOrOpen(QStringToString(stageFilename));
+                    if (!newRoot)
+                        return false;
+
+                    UsdStageRefPtr replacement
+                        = UsdStage::Open(newRoot, sessionLayer,
+                                         ArGetResolver().CreateDefaultContextForAsset(stageFilename.toStdString()),
+                                         UsdStage::LoadNone);
+                    if (!replacement)
+                        return false;
+
+                    replacement->SetLoadRules(loadRules);
+                    if (!mutedLayers.empty())
+                        replacement->MuteAndUnmuteLayers(mutedLayers, {});
+
+                    SdfLayerHandle replacementEditLayer;
+                    if (editWasRoot) {
+                        replacementEditLayer = replacement->GetRootLayer();
+                    }
+                    else if (!editIdentifier.empty()) {
+                        for (const SdfLayerHandle& layer : replacement->GetLayerStack(false)) {
+                            if (layer && layer->GetIdentifier() == editIdentifier) {
+                                replacementEditLayer = layer;
+                                break;
+                            }
                         }
                     }
+
+                    if (!replacementEditLayer)
+                        replacementEditLayer = replacement->GetRootLayer();
+
+                    replacement->SetEditTarget(replacement->GetEditTargetForLocalLayer(replacementEditLayer));
+
+                    d.stageWatcher->init();
+                    d.stage = replacement;
+                    d.stageWatcher->watch(d.stage);
                 }
-
-                if (!replacementEditLayer)
-                    replacementEditLayer = replacement->GetRootLayer();
-
-                replacement->SetEditTarget(replacement->GetEditTargetForLocalLayer(replacementEditLayer));
-
-                d.stageWatcher->init();
-                d.stage = replacement;
                 d.filename = stageFilename;
                 d.stateDocumentEstablished.store(true);
                 d.pendingNotices.entries.clear();
-                d.stageWatcher->watch(d.stage);
-                stageReplaced = true;
+                stageRetargeted = true;
+                equivalent = true;
             }
         } catch (const std::exception&) {
             return false;
         }
     }
 
-    if (stageReplaced) {
+    if (stageRetargeted) {
         d.bboxDirty.store(true);
         boundingBox();
-        updateStage();
+        updateStage(true);
     }
 
     if (preserveState) {
@@ -2098,6 +2268,7 @@ void
 SessionPrivate::syncStageUp()
 {
     const Session::StageUp up = stageUp();
+    d.publishedStageUp = up;
     if (d.viewState && d.viewState->camera())
         d.viewState->camera()->setCameraUp(up == Session::StageUp::Y ? ViewCamera::Y : ViewCamera::Z);
     Q_EMIT d.session->stageUpChanged(up);
@@ -2108,7 +2279,10 @@ SessionPrivate::syncStageMetadata(const NoticeBatch& batch)
 {
     for (const NoticeEntry& entry : batch.entries) {
         if (entry.path == SdfPath::AbsoluteRootPath()) {
-            syncStageUp();
+            // Root ordering and other metadata also resync '/'. Preserve the
+            // user's camera orientation unless the authored axis really changed.
+            if (stageUp() != d.publishedStageUp)
+                syncStageUp();
             return;
         }
     }
@@ -2268,7 +2442,7 @@ SessionPrivate::flushPrims()
 }
 
 void
-SessionPrivate::updateStage()
+SessionPrivate::updateStage(bool documentRetargeted)
 {
     PerfScope perfScope("session.publish_stage");
     UsdStageRefPtr stage;
@@ -2284,9 +2458,15 @@ SessionPrivate::updateStage()
         editLayer = d.stage ? d.stage->GetEditTarget().GetLayer() : SdfLayerHandle();
         bbox = d.bbox;
     }
-    Q_EMIT d.session->stageChanged(stage, loadPolicy, stageStatus);
+    if (documentRetargeted)
+        Q_EMIT d.session->stageRetargeted(stage);
+    else
+        Q_EMIT d.session->stageChanged(stage, loadPolicy, stageStatus);
     Q_EMIT d.session->editLayerChanged(editLayer);
-    syncStageUp();
+    if (documentRetargeted)
+        Q_EMIT d.session->stageUpChanged(stageUp());
+    else
+        syncStageUp();
     Q_EMIT d.session->boundingBoxChanged(bbox);
 }
 
@@ -2404,6 +2584,8 @@ Session::flattenToFile(const QString& filename)
     if (!p->d.stage || filename.isEmpty() || fileformats::isRemoteIdentifier(filename))
         return false;
     try {
+        if (fileformats::isPackageExport(filename))
+            return fileformats::write(p->d.stage, filename);
         return p->d.stage->Export(QStringToString(QFileInfo(filename).absoluteFilePath()));
     } catch (const std::exception&) {
         return false;
@@ -2417,6 +2599,8 @@ Session::flattenPathsToFile(const QList<SdfPath>& paths, const QString& filename
         return false;
     try {
         const auto stage = p->snapshotPaths(paths);
+        if (stage && fileformats::isPackageExport(filename))
+            return fileformats::write([&stage]() { return stage; }, filename);
         return stage && stage->GetRootLayer()->Export(QStringToString(QFileInfo(filename).absoluteFilePath()));
     } catch (const std::exception&) {
         return false;

@@ -31,6 +31,7 @@ public:
         UsdStageRefPtr rendered;
         QList<SdfPath> mask;
         TfNotice::Key notice;
+        bool equivalentRetarget = false;
         SdfPathVector lights;
         std::atomic<bool> lightsDirty { true };
         std::atomic<bool> dirty { true };
@@ -43,6 +44,8 @@ RenderIsolationPrivate::~RenderIsolationPrivate() { TfNotice::Revoke(d.notice); 
 void
 RenderIsolationPrivate::objectsChanged(const UsdNotice::ObjectsChanged& notice, const UsdStageWeakPtr&)
 {
+    if (d.equivalentRetarget)
+        return;
     // Values and transforms already flow through the shared layers. Only
     // composition and dependency changes require rebuilding the population.
     // A deleted dependency property can no longer be classified by querying
@@ -163,6 +166,40 @@ RenderIsolation::setStage(const UsdStageRefPtr& stage)
 }
 
 void
+RenderIsolation::beginEquivalentRetarget()
+{
+    p->synchronize();
+    p->d.equivalentRetarget = true;
+}
+
+bool
+RenderIsolation::endEquivalentRetarget(const UsdStageRefPtr& stage)
+{
+    bool success = true;
+    if (p->d.source != stage) {
+        TfNotice::Revoke(p->d.notice);
+        p->d.source = stage;
+        if (p->d.rendered) {
+            const auto population = p->d.rendered->GetPopulationMask();
+            p->d.rendered = UsdStage::OpenMasked(stage->GetRootLayer(), stage->GetSessionLayer(),
+                                                 stage->GetPathResolverContext(), population, UsdStage::LoadNone);
+            if (p->d.rendered) {
+                p->d.rendered->SetLoadRules(stage->GetLoadRules());
+                p->d.rendered->MuteAndUnmuteLayers(stage->GetMutedLayers(), {});
+            }
+            else {
+                p->d.dirty = true;
+                success = false;
+            }
+        }
+        p->d.notice = TfNotice::Register(TfWeakPtr<RenderIsolationPrivate>(p.get()),
+                                         &RenderIsolationPrivate::objectsChanged, stage);
+    }
+    p->d.equivalentRetarget = false;
+    return success;
+}
+
+void
 RenderIsolation::setMask(const QList<SdfPath>& paths)
 {
     if (p->d.mask == paths)
@@ -176,6 +213,12 @@ RenderIsolation::stage()
 {
     p->synchronize();
     return p->d.mask.isEmpty() ? p->d.source : p->d.rendered;
+}
+
+UsdStageRefPtr
+RenderIsolation::populationStage() const
+{
+    return p->d.rendered;
 }
 
 bool

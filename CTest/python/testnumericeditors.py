@@ -105,6 +105,13 @@ class NumericEditorTest(_base["ViewportTest"]):
                 continue
         raise AssertionError("visible propertyTree")
 
+    def property_row(self, name):
+        QtCore = tb.qt()[0]
+        tree = self.tree()
+        rows = tree.findItems(name, QtCore.Qt.MatchFlag.MatchExactly | QtCore.Qt.MatchFlag.MatchRecursive, 0)
+        assert rows, name
+        return tree, rows[0]
+
     def editor(self):
         QtCore, _, _, QtWidgets = tb.qt()
         # Selection can be visible in Session before the queued property-tree
@@ -120,6 +127,7 @@ class NumericEditorTest(_base["ViewportTest"]):
         if tree.itemWidget(row, 1) is None:
             tree.editItem(row, 1)
         tb.process_events(50)
+        tree, row = self.property_row('inputs:specular')
         spin = tree.itemWidget(row, 1)
         if spin is None:
             spin = next(w for w in tree.findChildren(QtWidgets.QDoubleSpinBox) if w.isVisible()
@@ -145,27 +153,33 @@ class NumericEditorTest(_base["ViewportTest"]):
             attribute = lambda: session.stage().GetAttributeAtPath(path)
             baseline = attribute().Get()
             for commit in ('return', 'keypad-enter', 'focus-out'):
-                tree = self.tree()
                 assert tb.wait_until(lambda: bool(self.tree().findItems(
                     name, QtCore.Qt.MatchFlag.MatchExactly | QtCore.Qt.MatchFlag.MatchRecursive, 0)))
                 tree = self.tree()
-                row = tree.findItems(name, QtCore.Qt.MatchFlag.MatchExactly | QtCore.Qt.MatchFlag.MatchRecursive, 0)[0]
                 tree.expandAll()
-                unrelated = tree.topLevelItem(0)
-                selected_name = unrelated.text(0)
-                tree.scrollToItem(unrelated)
-                row_position = QtCore.QPoint(tree.columnWidth(0) - 6, tree.visualItemRect(unrelated).center().y())
+                tree = self.tree()
+                unrelated = tree.model().index(0, 0)
+                assert unrelated.isValid()
+                selected_name = unrelated.data()
+                tree.scrollTo(unrelated)
+                row_position = QtCore.QPoint(tree.columnWidth(0) - 6, tree.visualRect(unrelated).center().y())
                 QtTest.QTest.mouseClick(tree.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=row_position)
-                assert tree.selectedItems() == [unrelated], 'clicking row background selects the row'
+                assert [index.data() for index in self.tree().selectionModel().selectedRows()] == [selected_name], (
+                    'clicking row background selects the row')
+                # Mouse events can deliver a queued property-tree refresh.
+                # Reacquire rows after event delivery, never retain deleted items.
+                tree, row = self.property_row(name)
                 tree.scrollToItem(row)
                 assert tree.itemWidget(row, 1) is not None, 'scalar value exposes its numeric control immediately'
                 tb.process_events(50)
+                tree, row = self.property_row(name)
                 spin = next(widget for widget in tree.findChildren(QtWidgets.QAbstractSpinBox)
                             if widget.isVisible() and tree.itemAt(tree.viewport().mapFromGlobal(
                                 widget.mapToGlobal(widget.rect().center()))) is row)
                 line = spin.findChild(QtWidgets.QLineEdit)
                 QtTest.QTest.mouseDClick(line, QtCore.Qt.MouseButton.LeftButton, pos=line.rect().center())
-                assert tree.selectedItems() == [unrelated], 'numeric entry preserves explicit row selection'
+                assert [index.data() for index in self.tree().selectionModel().selectedRows()] == [selected_name], (
+                    'numeric entry preserves explicit row selection')
                 line.selectAll()
                 assert not line.isReadOnly()
                 stageviz.command.clear()
@@ -185,7 +199,7 @@ class NumericEditorTest(_base["ViewportTest"]):
                     QtTest.QTest.keyClick(line, key, modifiers)
                 assert tb.wait_until(lambda: abs(attribute().Get() - value) < 1e-6), (name, commit)
                 assert tb.wait_for_commands()
-                assert [item.text(0) for item in self.tree().selectedItems()] == [selected_name], (
+                assert [index.data() for index in self.tree().selectionModel().selectedRows()] == [selected_name], (
                     'numeric commit preserves the clicked row selection')
                 self.snapshot('property_' + name.replace(':', '_') + '_' + commit + '_committed')
                 stageviz.command.undo()
