@@ -40,7 +40,10 @@
 #include <optional>
 #include <pxr/base/gf/rotation.h>
 #include <pxr/base/gf/vec2d.h>
+#include <pxr/base/tf/notice.h>
 #include <pxr/base/tf/pyLock.h>
+#include <pxr/base/tf/weakBase.h>
+#include <pxr/base/tf/weakPtr.h>
 #include <pxr/base/vt/array.h>
 #include <pxr/base/work/loops.h>
 #include <pxr/imaging/cameraUtil/framing.h>
@@ -69,6 +72,7 @@
 #include <pxr/imaging/hgiGL/hgi.h>
 #include <pxr/usd/ar/packageUtils.h>
 #include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/usd/notice.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/gprim.h>
@@ -388,13 +392,44 @@ namespace {
         }
     };
 
-    class ImagingGLEngine final : public UsdImagingGLEngine {
+    class ImagingGLEngine final : public UsdImagingGLEngine, public TfWeakBase {
     public:
         explicit ImagingGLEngine(const UsdImagingGLEngine::Parameters& params)
             : ImagingGLEngine(params, std::make_shared<SceneIndices>())
         {}
 
-        ~ImagingGLEngine() { removeRenderTask(); }
+        ~ImagingGLEngine()
+        {
+            TfNotice::RevokeAndWait(m_stageNotice);
+            removeRenderTask();
+        }
+
+        void PrepareBatch(const UsdPrim& root, const UsdImagingGLRenderParams& params)
+        {
+            const auto stage = root.GetStage();
+            if (stage != m_noticeStage) {
+                TfNotice::RevokeAndWait(m_stageNotice);
+                m_noticeStage = stage;
+                m_pendingEdits = PendingEdits::None;
+                if (stage)
+                    m_stageNotice = TfNotice::Register(TfCreateWeakPtr(this), &ImagingGLEngine::objectsChanged, stage);
+            }
+            const auto edits = m_pendingEdits.exchange(PendingEdits::None);
+            const auto previousFrame = std::exchange(m_preparedFrame, params.frame);
+            const auto previousComplexity = std::exchange(m_preparedComplexity, params.complexity);
+            const auto filter = m_sceneIndices->renderSceneIndex;
+            if (_isPopulated && filter && edits == PendingEdits::UpAxisOnly && params.frame == previousFrame
+                && params.complexity == previousComplexity) {
+                // OpenUSD promotes upAxis plugin metadata at '/' into a Hydra
+                // resync. Apply it upstream while keeping the equivalent Storm
+                // scene intact. Camera, grid and lighting update separately.
+                const bool previous = filter->setEquivalentUpdate(true);
+                const auto restore = qScopeGuard([&] { filter->setEquivalentUpdate(previous); });
+                UsdImagingGLEngine::PrepareBatch(root, params);
+                return;
+            }
+            UsdImagingGLEngine::PrepareBatch(root, params);
+        }
 
         HdRenderIndex* renderIndex() { return _GetRenderIndex(); }
 
@@ -704,6 +739,29 @@ namespace {
             constructingSceneIndices() = sceneIndices.get();
             return params;
         }
+
+        enum class PendingEdits { None, UpAxisOnly, Other };
+
+        void objectsChanged(const UsdNotice::ObjectsChanged& notice, const UsdStageWeakPtr&)
+        {
+            const auto paths = notice.GetChangedInfoOnlyPaths();
+            const auto path = paths.begin();
+            if (notice.GetResyncedPaths().empty() && notice.GetResolvedAssetPathsResyncedPaths().empty()
+                && paths.size() == 1 && path->IsAbsoluteRootPath()
+                && path.GetChangedFields() == TfTokenVector { UsdGeomTokens->upAxis }) {
+                auto expected = PendingEdits::None;
+                m_pendingEdits.compare_exchange_strong(expected, PendingEdits::UpAxisOnly);
+            }
+            else {
+                m_pendingEdits = PendingEdits::Other;
+            }
+        }
+
+        TfNotice::Key m_stageNotice;
+        UsdStageWeakPtr m_noticeStage;
+        std::atomic<PendingEdits> m_pendingEdits { PendingEdits::None };
+        UsdTimeCode m_preparedFrame;
+        float m_preparedComplexity = 0.f;
 
         bool m_displayWarmupValid = false;
         unsigned m_displayWarmupRprimVersion = 0;
@@ -1965,7 +2023,7 @@ RenderEngine::beginStageRetarget()
         // or compiling GPU resources. Earlier authoring must reach Hydra first.
         engine->PrepareBatch(stage->GetPseudoRoot(), p->d.params);
         if (const auto filter = engine->sceneIndices().renderSceneIndex)
-            filter->setEquivalentRetarget(true);
+            filter->setEquivalentUpdate(true);
     };
     prepare(p->d.engine.get(), p->d.imagingStage);
     prepare(p->d.cachedEngine.get(), p->d.cachedImagingStage);
@@ -1996,7 +2054,7 @@ RenderEngine::endStageRetarget(UsdStageRefPtr stage, bool equivalent)
         if (equivalent)
             engine->PrepareBatch(replacement->GetPseudoRoot(), p->d.params);
         if (const auto filter = engine->sceneIndices().renderSceneIndex)
-            filter->setEquivalentRetarget(false);
+            filter->setEquivalentUpdate(false);
     };
     prepare(p->d.engine.get(), p->d.imagingStage);
     prepare(p->d.cachedEngine.get(), p->d.cachedImagingStage);

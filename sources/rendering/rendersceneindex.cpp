@@ -19,6 +19,7 @@
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/visibilitySchema.h>
+#include <utility>
 #include <vector>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -108,7 +109,7 @@ public:
         std::set<SdfPath> changedBindingTargets;
         bool bootstrapMeshes = false;
         std::set<SdfPath> preparingMeshes;
-        bool equivalentRetarget = false;
+        bool equivalentUpdate = false;
         TextureObserver textureObserver;
         std::map<SdfPath, std::set<SdfPath>> materialTargets;
         std::set<SdfPath> preparedMaterials;
@@ -855,16 +856,16 @@ RenderSceneIndex::dirtyDoubleSided()
         _SendPrimsDirtied(entries);
 }
 
-void
-RenderSceneIndex::setEquivalentRetarget(bool active)
+bool
+RenderSceneIndex::setEquivalentUpdate(bool active)
 {
-    const bool finished = p->d.equivalentRetarget && !active;
-    p->d.equivalentRetarget = active;
-    if (finished) {
+    const bool previous = std::exchange(p->d.equivalentUpdate, active);
+    if (previous && !active) {
         // Refresh scene-delegate pull caches after USD replaced its data sources.
         // No locators changed: retain GPU dirty bits and all prepared render objects.
         _SendPrimsDirtied({ { SdfPath::AbsoluteRootPath(), HdDataSourceLocatorSet() } });
     }
+    return previous;
 }
 
 void
@@ -891,7 +892,7 @@ RenderSceneIndex::refreshMaterials(const std::set<SdfPath>& paths)
 void
 RenderSceneIndex::_PrimsAdded(const HdSceneIndexBase& sender, const HdSceneIndexObserver::AddedPrimEntries& entries)
 {
-    if (p->d.equivalentRetarget)
+    if (p->d.equivalentUpdate)
         return;
     PerfScope perfScope("scene_index.added");
     Q_UNUSED(sender);
@@ -911,7 +912,7 @@ RenderSceneIndex::_PrimsAdded(const HdSceneIndexBase& sender, const HdSceneIndex
 void
 RenderSceneIndex::_PrimsRemoved(const HdSceneIndexBase& sender, const HdSceneIndexObserver::RemovedPrimEntries& entries)
 {
-    if (p->d.equivalentRetarget)
+    if (p->d.equivalentUpdate)
         return;
     PerfScope perfScope("scene_index.removed");
     Q_UNUSED(sender);
@@ -926,7 +927,7 @@ RenderSceneIndex::_PrimsRemoved(const HdSceneIndexBase& sender, const HdSceneInd
 void
 RenderSceneIndex::_PrimsDirtied(const HdSceneIndexBase& sender, const HdSceneIndexObserver::DirtiedPrimEntries& entries)
 {
-    if (p->d.equivalentRetarget)
+    if (p->d.equivalentUpdate)
         return;
     Q_UNUSED(sender);
     if (!p->d.preparingMeshes.empty()) {
@@ -948,7 +949,7 @@ RenderSceneIndex::_PrimsDirtied(const HdSceneIndexBase& sender, const HdSceneInd
 void
 RenderSceneIndex::_PrimsRenamed(const HdSceneIndexBase& sender, const HdSceneIndexObserver::RenamedPrimEntries& entries)
 {
-    if (p->d.equivalentRetarget)
+    if (p->d.equivalentUpdate)
         return;
     Q_UNUSED(sender);
     for (const auto& entry : entries) {

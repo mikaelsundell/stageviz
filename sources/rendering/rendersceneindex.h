@@ -55,11 +55,13 @@ public:
 
     /**
      * @brief
-     * Suppresses renderer invalidation while an equivalent saved scene is rebound.
+     * Suppresses renderer invalidation while Hydra refreshes equivalent scene data.
      *
-     * Call only after flushing real edits, and finish before further authoring.
+     * Use only when the pending updates preserve the rendered scene contents.
+     *
+     * @return The previous suppression state.
      */
-    void setEquivalentRetarget(bool active);
+    bool setEquivalentUpdate(bool active);
 
     /**
      * @brief Resyncs surviving material roots after shader topology changes.

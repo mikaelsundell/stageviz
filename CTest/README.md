@@ -1544,7 +1544,10 @@ and populated Mesh prims, including undo/redo and per-frame material preparation
 Root-level material retention is covered by `stageviz.root_prim_editing_order`
 and `testmaterialrootupdates.py`: delete, duplicate, instance and reorder with
 undo/redo, implicit and explicit root ordering, plus frame-by-frame checks that
-unrelated MaterialX surfaces stay shaded without renewed preparation.
+unrelated MaterialX surfaces stay shaded without renewed preparation. The same
+embedded test changes the stage up axis and checks authored metadata, camera
+orientation, shading and undo/redo. `material_handoff_api` also checks the first
+frame after each axis change and a material rebind queued with an axis change.
 
 `usdz_package_export_api` checks whole-stage and selected USDZ export with
 relative textures, additional dependencies, composed layers and unsaved opinions.

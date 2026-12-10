@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""Root deletion, duplication and ordering retain unrelated MaterialX shading."""
+"""Root edits and stage up-axis changes retain unrelated MaterialX shading."""
 import json
 from pathlib import Path
 import sys
@@ -15,6 +15,7 @@ import testbench as tb
 
 def run(disposable=False, operation=None, explicit=False):
     if operation is None:
+        run(disposable, 'stage-up')
         for explicit in (False, True):
             for operation in ('delete', 'copy', 'instance', 'reorder'):
                 run(disposable, operation, explicit)
@@ -42,11 +43,12 @@ def run(disposable=False, operation=None, explicit=False):
     # Draw new geometry below the existing objects, then compare the existing
     # objects' colored pixels independently of the newly visible geometry.
     UsdGeom.Xform.Define(fixture, '/GeometryTests/Additions').AddTranslateOp().Set((0., -4., 0))
-    for index in range(3):
-        UsdGeom.Xform.Define(fixture, '/Root%d' % index).AddTranslateOp().Set((index * 3., -10., 0.))
-        cube = UsdGeom.Cube.Define(fixture, '/Root%d/Mesh' % index)
-        UsdShade.MaterialBindingAPI.Apply(cube.GetPrim()).Bind(
-            UsdShade.Material.Get(fixture, '/Materials/Paint%d' % index))
+    if operation != 'stage-up':
+        for index in range(3):
+            UsdGeom.Xform.Define(fixture, '/Root%d' % index).AddTranslateOp().Set((index * 3., -10., 0.))
+            cube = UsdGeom.Cube.Define(fixture, '/Root%d/Mesh' % index)
+            UsdShade.MaterialBindingAPI.Apply(cube.GetPrim()).Bind(
+                UsdShade.Material.Get(fixture, '/Materials/Paint%d' % index))
     if explicit:
         fixture.GetRootLayer().rootPrimOrder = ['Root2', 'Root0', 'Root1', 'GeometryTests', 'Materials']
     stageviz.command.merge_stage(fixture)
@@ -59,9 +61,9 @@ def run(disposable=False, operation=None, explicit=False):
     state.setSceneMaterialsEnabled(True)
     state.setMaterialMode(stageviz.MaterialAll)
     state.setGridEnabled(False)
-    state.camera().setCameraUp(stageviz.CameraUpY)
+    state.camera().setCameraUp(stageviz.CameraUpZ if operation == 'stage-up' else stageviz.CameraUpY)
     state.camera().setAxisYaw(0)
-    state.camera().setAxisPitch(0)
+    state.camera().setAxisPitch(25 if operation == 'stage-up' else 0)
     state.camera().setAxisRoll(0)
     state.camera().frame(session.boundingBox(paths))
     session.selection().clear()
@@ -72,14 +74,17 @@ def run(disposable=False, operation=None, explicit=False):
         return bool(viewport.property('renderConverged'))
 
     assert tb.wait_until(settled, timeout=120)
+    def has_material_colors(image):
+        return all(any(image.pixelColor(x, y).getRgb()[channel] > 180
+                       and image.pixelColor(x, y).getRgb()[(channel + 1) % 3] < 80
+                       for y in range(image.height()) for x in range(image.width())) for channel in range(3))
+
     reference = viewport.grabFramebuffer().scaled(96, 64)
-    assert all(any(reference.pixelColor(x, y).getRgb()[channel] > 180
-                   and reference.pixelColor(x, y).getRgb()[(channel + 1) % 3] < 80
-                   for y in range(64) for x in range(96)) for channel in range(3)), 'bound materials are visibly colored'
+    assert tb.viewer().grab().save(str(directory / 'before.png'))
+    assert has_material_colors(reference), ('bound materials are visibly colored', directory)
     region = [(x, y) for y in range(64) for x in range(96)
               if max(reference.pixelColor(x, y).getRgb()[:3]) - min(reference.pixelColor(x, y).getRgb()[:3]) > 120]
     assert region
-    assert tb.viewer().grab().save(str(directory / 'before.png'))
     samples = []
     reading = False
     recording = False
@@ -97,16 +102,25 @@ def run(disposable=False, operation=None, explicit=False):
     def check(label):
         assert tb.wait_for_commands() and tb.wait_until(settled, timeout=120)
         assert samples, label
-        errors = [sum(abs(reference.pixelColor(x, y).getRgb()[c] - image.pixelColor(x, y).getRgb()[c])
-                      for x, y in region for c in range(3)) / (len(region) * 3)
-                  for pending, image in samples]
-        row = dict(action=label, frames=len(samples), pending=max(p for p, image in samples), max_pixel_error=max(errors))
+        row = dict(action=label, frames=len(samples), pending=max(p for p, _ in samples))
+        if operation == 'stage-up':
+            # A change in camera orientation moves the colored pixels.
+            row['all_frames_shaded'] = all(has_material_colors(image) for _, image in samples)
+        else:
+            row['max_pixel_error'] = max(
+                sum(abs(reference.pixelColor(x, y).getRgb()[c] - image.pixelColor(x, y).getRgb()[c])
+                    for x, y in region for c in range(3)) / (len(region) * 3)
+                for _, image in samples)
         records.append(row)
         (directory / 'results.json').write_text(json.dumps(records, indent=2))
         for index, (_, image) in enumerate(samples):
             image.save(str(directory / ('%s-frame-%d.png' % (label,index))))
         assert tb.viewer().grab().save(str(directory / (label + '-current.png')))
-        assert row['pending'] == 0 and row['max_pixel_error'] < .1, dict(row, evidence=str(directory))
+        assert row['pending'] == 0, dict(row, evidence=str(directory))
+        if operation == 'stage-up':
+            assert row['all_frames_shaded'], dict(row, evidence=str(directory))
+        else:
+            assert row['max_pixel_error'] < .1, dict(row, evidence=str(directory))
         assert tb.viewer().grab().save(str(directory / (label + '.png')))
         tb.snapshot_qt_state(label)
         samples.clear()
@@ -128,6 +142,19 @@ def run(disposable=False, operation=None, explicit=False):
             stageviz.command.move_path(['/Root1'], '/', 0)
     try:
         recording = True
+        if operation == 'stage-up':
+            for label, action, axis, camera_axis, token in (
+                    ('y-up', lambda: stageviz.command.set_stage_up(stageviz.StageUpY),
+                     stageviz.StageUpY, stageviz.CameraUpY, UsdGeom.Tokens.y),
+                    ('undo-y-up', stageviz.command.undo, stageviz.StageUpZ, stageviz.CameraUpZ, UsdGeom.Tokens.z),
+                    ('redo-y-up', stageviz.command.redo, stageviz.StageUpY, stageviz.CameraUpY, UsdGeom.Tokens.y)):
+                action()
+                check(label)
+                assert session.stageUp() == axis and UsdGeom.GetStageUpAxis(stage) == token
+                assert state.camera().cameraUp() == camera_axis
+                assert order() == before
+            print('PASS stage up-axis material retention', directory)
+            return
         apply(); check(operation)
         after = order()
         assert after != before
