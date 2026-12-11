@@ -2198,6 +2198,10 @@ ViewportWidget::setTimeCode(double timeCode)
     p->d.selectionTool->resetPickCycle();
     p->d.transform->invalidate();
     p->d.lights->setTimeCode(timeCode);
+    // Keep adaptive clipping at the same time as the rendered geometry. The
+    // shared USD cache retains static bounds between numbered frames; this
+    // updates animated transforms and aggregates without reframing the view.
+    p->updateBoundingBox(p->sceneBounds());
     p->updateRenderEngineSettings();
     update();
 }

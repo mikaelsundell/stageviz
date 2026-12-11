@@ -263,6 +263,7 @@ foreach(case IN ITEMS
     ui_api
     property_preview_cancellation_api
     viewport_evaluation_time_api
+    viewport_animated_clipping_api
     numeric_editor_api
     property_numeric_entry_api
     outliner_light_icon_api
