@@ -160,7 +160,8 @@ def phases(root, name, performance=False, performance_baseline=None):
                 ('shared', 'test.shared()'), ('last', 'test.last()'), ('cleanup', 'test.cleanup()')]
     if name == 'testcameraclipping':
         return [('setup', load + "; test=ns['CameraClippingTest'](disposable=True); test.setup()"),
-                ('move-tumble', 'test.move_and_tumble()'), ('cleanup', 'test.cleanup()')]
+                ('move-tumble', 'test.move_and_tumble()'), ('animation', 'test.animation()'),
+                ('cleanup', 'test.cleanup()')]
     if name == 'testlayerauthoring':
         return [('setup', load + "; test=ns['LayerAuthoringTest'](disposable=True); test.setup()"),
                 ('override', 'test.override()'), ('outliner-replace', 'test.outliner_replace()'),

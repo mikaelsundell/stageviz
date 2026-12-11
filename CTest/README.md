@@ -1107,6 +1107,14 @@ bounds, switches from Front to a leftward tumble, verifies both sphere IDs stay
 visible, and checks undo/redo and unchanged focus/zoom. The external MCP controller
 independently verifies that the source prims remain present.
 
+`viewport_animated_clipping_api` checks both clipping planes against animated
+parent transforms, interpolated time, visibility changes, backward scrubbing and
+looping in all three projection modes, preserving camera pose and framing bounds.
+The animation phase of `testcameraclipping` drives the live timeline, verifies
+rendered sphere IDs and current-time USD bounds against the effective clipping
+range, captures Qt/viewer checkpoints, and reports warmed synchronous frame
+dispatch timings (including other timeline work, excluding queued rendering).
+
 ### Material graph layout with shared sources
 
 `material_graph_shared_branch_layout_api` checks branching networks whose texture

@@ -5248,6 +5248,70 @@ viewportEvaluationTimeApi()
 }
 
 void
+viewportAnimatedClippingApi()
+{
+    auto* current = stageviz::session();
+    require(current->newStage(), "new animated clipping stage");
+    const auto stage = current->stage();
+    const auto parent = UsdGeomXform::Define(stage, SdfPath("/Animated"));
+    const auto cube = UsdGeomCube::Define(stage, SdfPath("/Animated/Cube"));
+    cube.GetSizeAttr().Set(0.2);
+    const auto translate = parent.AddTranslateOp();
+    translate.Set(GfVec3d(0));
+    translate.Set(GfVec3d(0), UsdTimeCode(0));
+    translate.Set(GfVec3d(0, 0, -100), UsdTimeCode(1));
+    translate.Set(GfVec3d(0, 0, 9.75), UsdTimeCode(2));
+    translate.Set(GfVec3d(0), UsdTimeCode(4));
+    const auto visibility = parent.CreateVisibilityAttr();
+    visibility.Set(UsdGeomTokens->inherited, UsdTimeCode(0));
+    visibility.Set(UsdGeomTokens->invisible, UsdTimeCode(3));
+    visibility.Set(UsdGeomTokens->inherited, UsdTimeCode(4));
+
+    ViewportTestHost host;
+    host.viewport.setContext(&host.editContext);
+    host.viewport.updateStage(stage);
+    auto* camera = host.viewCamera();
+    camera->setCameraUp(stageviz::ViewCamera::Y);
+    camera->setAxisYaw(0);
+    camera->setAxisPitch(0);
+    camera->setAxisRoll(0);
+    camera->setFocusPoint(GfVec3d(0));
+    camera->setCameraDistance(10);
+    camera->setNearClipping(1);
+    camera->setFarClipping(2000000);
+    host.viewport.updateBoundingBox(host.viewport.framingBounds());
+    const auto framing = camera->boundingBox();
+
+    for (auto mode :
+         { stageviz::ViewCamera::FieldOfView, stageviz::ViewCamera::Physical, stageviz::ViewCamera::Orthographic }) {
+        camera->setProjectionMode(mode);
+        const auto transform = camera->camera().GetTransform();
+        // Include interpolated time, visibility changes, backward scrubbing and
+        // the playback loop boundary. The near sample pierces the default plane.
+        for (double frame : { 0., 1., 1.5, 2., 3., 4., 1., 0. }) {
+            host.viewport.setTimeCode(frame);
+            const auto bounds = host.viewport.framingBounds().ComputeAlignedRange();
+            require(camera->clippingSceneRange() == bounds, "clipping bounds follow animation time and visibility");
+            const auto evaluated = camera->camera();
+            require(evaluated.GetTransform() == transform && camera->boundingBox() == framing,
+                    "animated clipping preserves navigation and stored framing bounds");
+            require(camera->focusPoint() == GfVec3d(0) && camera->cameraDistance() == 10,
+                    "animated clipping preserves focus and distance");
+            const auto clip = evaluated.GetClippingRange();
+            require(clip.GetMin() > 0 && clip.GetMax() > clip.GetMin(), "animated clipping remains a valid range");
+            if (!bounds.IsEmpty()) {
+                const auto view = evaluated.GetFrustum().ComputeViewMatrix();
+                for (size_t corner = 0; corner < 8; ++corner) {
+                    const double depth = -view.Transform(bounds.GetCorner(corner))[2];
+                    require(depth >= clip.GetMin() && depth <= clip.GetMax(),
+                            "animated geometry stays between both clipping planes");
+                }
+            }
+        }
+    }
+}
+
+void
 viewportLightsApi()
 {
     auto* current = stageviz::session();
@@ -7261,6 +7325,7 @@ main(int argc, char** argv)
         { "viewer_tools_panel_api", viewerToolsPanelApi },
         { "viewport_lights_api", viewportLightsApi },
         { "viewport_evaluation_time_api", viewportEvaluationTimeApi },
+        { "viewport_animated_clipping_api", viewportAnimatedClippingApi },
         { "viewport_transform_pivot_api", viewportTransformPivotApi },
         { "viewport_transform_lead_frame_api", viewportTransformLeadFrameApi },
         { "viewport_gizmo_affine_frame_api", viewportGizmoAffineFrameApi },

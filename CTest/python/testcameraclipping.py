@@ -4,6 +4,8 @@
 from pathlib import Path
 import json
 import runpy
+import statistics
+import time
 
 import stageviz
 from pxr import Gf, Usd, UsdGeom
@@ -70,3 +72,79 @@ class CameraClippingTest(_base['ViewportTest']):
         assert tb.wait_for_commands()
         self.check('move-redone')
         assert camera.focusPoint()==self.focus and camera.cameraDistance()==self.distance
+
+    def animation(self):
+        fixture = self.directory / 'animated-clipping.usda'
+        stage = Usd.Stage.CreateNew(str(fixture))
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        stage.SetStartTimeCode(0)
+        stage.SetEndTimeCode(48)
+        for path, x in zip(self.paths, (-3, 3)):
+            sphere = UsdGeom.Sphere.Define(stage, path)
+            sphere.GetRadiusAttr().Set(1.5)
+            translate = sphere.AddTranslateOp()
+            translate.Set(Gf.Vec3d(x, 0, 0))
+            for frame, z in ((0, 0), (24, -60), (48, 0)):
+                translate.Set(Gf.Vec3d(x, 0, z), frame)
+        stage.GetRootLayer().Save()
+        del translate, sphere, stage
+        assert stageviz.session().load(str(fixture)) and tb.wait_for_commands()
+        tb.process_events(100)
+        camera = stageviz.session().viewState().camera()
+        camera.setCameraUp(stageviz.CameraUpY)
+        camera.setProjectionMode(stageviz.ProjectionFieldOfView)
+        camera.setAxisYaw(0)
+        camera.setAxisPitch(0)
+        camera.setAxisRoll(0)
+        camera.setFocusPoint(0, 0, 0)
+        camera.setCameraDistance(12)
+        camera.setNearClipping(1)
+        camera.setFarClipping(2000000)
+        framing = camera.boundingBox()
+        _, _, _, QtWidgets = tb.qt()
+        timeline = tb.viewer().findChild(QtWidgets.QWidget, 'timelineControls')
+        frame_control = timeline.findChild(QtWidgets.QSpinBox, 'frame')
+        assert frame_control is not None
+        assert tb.wait_until(lambda: not self.viewport().property('interactiveNavigation')), 'camera setup settles'
+        for frame in (0, 12, 24, 48, 24, 0):
+            frame_control.setValue(frame)
+            self.check('animation-' + str(frame))
+            diagnostics = stageviz.render().inspectPrim(self.paths[0])
+            assert diagnostics['timeCode'] == frame
+            view = Gf.Matrix4d(*[v for row in diagnostics['camera']['view'] for v in row])
+            bounds = UsdGeom.BBoxCache(Usd.TimeCode(frame),
+                                      [UsdGeom.Tokens.default_]).ComputeWorldBound(
+                                          stageviz.session().stage().GetPseudoRoot()).ComputeAlignedRange()
+            near, far = diagnostics['camera']['clippingRange']
+            for corner in range(8):
+                depth = -view.Transform(bounds.GetCorner(corner))[2]
+                assert near <= depth <= far, (frame, near, depth, far)
+            assert camera.boundingBox() == framing
+            assert camera.focusPoint() == (0, 0, 0) and camera.cameraDistance() == 12
+            assert not self.viewport().property('interactiveNavigation'), 'clipping updates are not navigation'
+
+        # Measure synchronous timeline dispatch after warming the USD cache.
+        # This includes lighting/selection invalidation as well as clipping,
+        # but excludes queued rendering; no machine-specific pass threshold.
+        timings = []
+        for sweep in range(4):
+            for frame in range(49):
+                start = time.perf_counter()
+                frame_control.setValue(frame)
+                elapsed = (time.perf_counter() - start) * 1000
+                if sweep:
+                    timings.append(elapsed)
+        frame_control.setValue(0)
+        self.check('animation-loop-restored')
+        print('ANIMATION_FRAME_DISPATCH_MS', json.dumps({
+            'median': statistics.median(timings), 'max': max(timings), 'samples': len(timings)}))
+        play = timeline.findChild(QtWidgets.QToolButton, 'play')
+        assert play is not None and not play.isChecked()
+        play.click()
+        try:
+            assert tb.wait_until(lambda: frame_control.value() >= 3, timeout=3.0), 'playback advances the timeline'
+        finally:
+            if play.isChecked():
+                play.click()
+        self.check('animation-playback-paused')
+        frame_control.setValue(0)
