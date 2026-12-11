@@ -30,9 +30,9 @@ namespace stageviz {
  * @brief Settings for the shared single-sample scene ID pass.
  *
  * Renders primId + depth once into dedicated non-MSAA Storm buffers.
- * The scene depth gates a separate selected-geometry ID pass so coincident
- * unselected surfaces cannot erase selection. Single-sample buffers avoid
- * integer MSAA resolve targets on Metal. Picking and outlines disable back-face
+ * A separate selected-geometry ID/depth pass preserves occluded silhouettes.
+ * Comparing its depth with scene depth distinguishes visible and hidden outlines.
+ * Single-sample buffers avoid integer MSAA resolve targets on Metal. Picking and outlines disable back-face
  * culling so reversed meshes remain selectable; color capture matches the
  * document culling settings.
  */

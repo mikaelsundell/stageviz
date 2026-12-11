@@ -49,7 +49,7 @@ class SelectionOutlineTest:
         self.viewport().repaint()
         return self.viewport().grabFramebuffer()
 
-    def selected_pixels(self):
+    def selected_pixels(self, occluded=False):
         image = self.image()
         # The test sets a unique saturated color, avoiding lighting/background.
         rgba = image.convertToFormat(image.Format.Format_RGBA8888)
@@ -57,7 +57,8 @@ class SelectionOutlineTest:
         if hasattr(bits, 'setsize'):
             bits.setsize(rgba.sizeInBytes())
         data = bytes(bits)
-        count = sum(r > 220 and g < 70 and b > 220
+        count = sum((r > g + 40 and b > g + 40 and r < g + 180) if occluded
+                    else (r > 220 and g < 70 and b > 220)
                     for r, g, b in zip(data[0::4], data[1::4], data[2::4]))
         return count
 
@@ -149,9 +150,30 @@ class SelectionOutlineTest:
         stageviz.command.set_transforms(["/World/A"], [before], [after])
         assert tb.wait_for_commands()
         self.select(["/World/A"])
-        assert self.selected_pixels() == 0, "geometry behind an occluder must not acquire an outline"
+        assert self.selected_pixels() == 0, "occluded selection must not use the bright visible outline"
+        occluded_pixels = self.selected_pixels(occluded=True)
+        assert occluded_pixels > 20, "geometry behind an occluder must retain a dim outline"
         self.snapshot("occluded-selection")
-        self.results["occludedPixels"] = 0
+        self.results["occludedPixels"] = occluded_pixels
+        stageviz.command.undo()  # selection
+        assert tb.wait_for_commands()
+        stageviz.command.undo()  # transform
+        assert tb.wait_for_commands()
+        self.select(["/World/A"])
+        assert self.selected_pixels() > 20, "undo restores the visible outline"
+        # Move only part of the selected plane outside the occluder.
+        partial = [list(row) for row in after]
+        partial[3][0] = 2.0
+        stageviz.command.set_transforms(["/World/A"], [before], [partial])
+        assert tb.wait_for_commands()
+        assert self.selected_pixels() > 20, "exposed outline remains bright"
+        assert self.selected_pixels(occluded=True) > 20, "covered outline remains dim"
+        self.snapshot("partially-occluded-selection")
+        state.setRenderMode(stageviz.RenderWireframe)
+        assert self.selected_pixels(occluded=True) > 20, "wireframe retains occluded outlines"
+        state.setRenderMode(stageviz.RenderShaded)
+        self.select([])
+        assert self.selected_pixels(occluded=True) == 0, "clearing selection removes hidden outlines"
         self.write_results()
 
     def performance(self, count=10000, samples=60, parent_moves=5):

@@ -1,7 +1,7 @@
 -- glslfx version 0.1
 
 // Copyright 2019 Pixar
-// Selected-only IDs, tested against read-only scene depth.
+// Selected-only IDs with independent depth for through-object outlines.
 
 #import $TOOLS/hdSt/shaders/renderPass.glslfx
 #import $TOOLS/hdx/shaders/renderPass.glslfx

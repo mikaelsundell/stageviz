@@ -1012,7 +1012,7 @@ renderCoincidentSelectionApi()
             viewport.setViewport(GfVec4d(0, 0, 128, 128));
             viewport.setSelectionColor(QColor(255, 0, 255));
             viewport.setSecondarySelectionColor(QColor(255, 0, 255));
-            const auto draw = [&](const QList<SdfPath>& paths) {
+            const auto draw = [&](const QList<SdfPath>& paths, bool occluded = false) {
                 viewport.setSelected(paths);
                 require(framebuffer.bind(), "bind coincident selection framebuffer");
                 TfErrorMark mark;
@@ -1027,7 +1027,9 @@ renderCoincidentSelectionApi()
                 for (int y = 0; y < image.height(); ++y) {
                     for (int x = 0; x < image.width(); ++x) {
                         const QColor color = image.pixelColor(x, y);
-                        count += color.red() > 220 && color.green() < 70 && color.blue() > 220;
+                        count += occluded ? color.red() > color.green() + 40 && color.blue() > color.green() + 40
+                                                && color.red() < color.green() + 180
+                                          : color.red() > 220 && color.green() < 70 && color.blue() > 220;
                     }
                 }
                 return count;
@@ -1041,11 +1043,18 @@ renderCoincidentSelectionApi()
             require(draw({ SdfPath("/B/Body") }) > 20, "second coincident mesh or instance proxy stays outlined");
             require(traceCounts() == initialized, "next selection reuses initialized resources and pipelines");
             require(draw({ SdfPath("/A"), SdfPath("/B") }) > 20, "coincident parent selection stays outlined");
-            UsdGeomXformable(stage->GetPrimAtPath(SdfPath("/A"))).AddTranslateOp().Set(GfVec3d(0, 0, -3));
-            require(draw({ SdfPath("/A/Body") }) == 0, "selected geometry behind an occluder stays hidden");
+            const auto translation = UsdGeomXformable(stage->GetPrimAtPath(SdfPath("/A"))).AddTranslateOp();
+            translation.Set(GfVec3d(0, 0, -3));
+            require(draw({ SdfPath("/A/Body") }) == 0, "occluded outline does not use the bright visible color");
+            require(draw({ SdfPath("/A/Body") }, true) > 20, "occluded mesh or instance retains a dim outline");
+            translation.Set(GfVec3d(2, 0, -3));
+            require(draw({ SdfPath("/A/Body") }) > 20, "partially exposed selection retains bright edges");
+            require(draw({ SdfPath("/A/Body") }, true) > 20, "partially occluded selection retains dim edges");
             UsdGeomImageable(stage->GetPrimAtPath(SdfPath("/B"))).MakeInvisible();
             require(draw({ SdfPath("/A/Body") }) > 20, "removing an occluder restores the outline");
             require(draw({ SdfPath("/B/Body") }) == 0, "invisible selected geometry stays hidden");
+            require(draw({ SdfPath("/B/Body") }, true) == 0, "USD-invisible geometry has no occluded outline");
+            require(draw({}, true) == 0, "clearing selection removes occluded outlines");
             viewport.setSize(GfVec2i(96));
             viewport.setViewport(GfVec4d(0, 0, 96, 96));
             require(draw({ SdfPath("/A") }) > 20, "resizing reallocates selection buffers");
