@@ -39,7 +39,7 @@ All arguments of the following callables may be passed by the displayed names:
 | Surface | Callables accepting keywords |
 | --- | --- |
 | Module | `setConsoleOutputFile(path, append=True)` |
-| plugins | `registerFileFormat(name, extensions, loader=None, saver=None, options=None)`, `unregisterFileFormat(name)`, `importOptions(name)`, `setImportOptions(name, options)`, `readFile(path, interactive=False, operation="open")`, `writeFile(stage, path, interactive=False)` |
+| plugins | `registerFileFormat(name, extensions=None, loader=None, saver=None, options=None, readExtensions=None, writeExtensions=None)`, `unregisterFileFormat(name)`, `importOptions(name)`, `setImportOptions(name, options)`, `readFile(path, interactive=False, operation="open")`, `writeFile(stage, path, interactive=False)` |
 | Session | `beginProgressBlock(name, count=0)`, `updateProgressNotify(message, completed, paths=None, status=0, details=None)`, `newStage(policy=stageviz.LoadAll)`, `load(filename, policy=stageviz.LoadAll, interactive=False)`, `loadFromFile(filename, policy=stageviz.LoadAll, interactive=False)`, `boundingBox(paths=None)`, `setHttpCacheSettings(directory=None, maxBytes=None, maxAgeSeconds=None)` |
 | command | `merge_stage(source, interactive=False)`, `merge_flattened_stage(source, interactive=False)`, `convert_to_mesh(paths, segments=0)`, `select_all(recursive=False)`, `show_paths(paths, recursive=False)`, `hide_paths(paths, recursive=False)`, `load_payloads(paths, variant_set="", variant_value="")`, `new_light(parent_path, name, type="point")`, `new_prim(parent_path, name, type_name="")`, `new_reference(parent_path, name, asset_path, prim_path="")`, `new_payload(parent_path, name, asset_path, prim_path="")`, `move_path(paths, parent_path, insert_index=-1, preserve_world_transform=True)`, `add_attributes(prim_paths, name, type_name, custom=False)` |
 | UI | `color(role, state=stageviz.UI.Normal)` |
@@ -1719,12 +1719,19 @@ All functions accept positional or keyword arguments. Registrations are process
 local; initialize them in `stageviz.py`. See [file formats](python-file-formats.md)
 for callback contracts, dialogs, startup discovery and a runnable plugin.
 
-`registerFileFormat(name, extensions, loader=None, saver=None, options=None) -> None`
+`registerFileFormat(name, extensions=None, loader=None, saver=None, options=None, readExtensions=None, writeExtensions=None) -> None`
 
-Register a unique name and sequence of simple extensions (without wildcards).
-Names/extensions cannot conflict with another registration or built-in USD.
-At least one conversion callback is required. Invalid types raise TypeError;
-invalid/conflicting registrations raise ValueError.
+Register a unique name and sequences of simple extensions (without wildcards).
+`readExtensions` and `writeExtensions` declare the extensions accepted by the
+loader and saver respectively. Each defaults to `extensions` when None and its
+callback exists; an explicit empty sequence disables that direction. `extensions`
+may be omitted when directional lists are supplied. Existing registrations retain
+their behavior. Lists are normalized to lowercase without leading dots and deduplicated.
+At least one effective extension and its matching callback are required; nonempty
+directional lists without the corresponding callback are rejected. Names/extensions
+cannot conflict with another registration or built-in USD, even across directions.
+Invalid types raise TypeError; invalid/conflicting registrations raise ValueError.
+Open/Merge and Export filters and conversion dispatch use these same capabilities.
 
 `unregisterFileFormat(name) -> bool`
 
@@ -1732,7 +1739,10 @@ Remove a registration; returns False if absent. Existing imports remain usable.
 
 `fileFormats() -> list[dict]`
 
-Return metadata copies: name, extensions (tuple), readable and writable (bool).
+Return metadata copies: name, extensions (tuple), readable and writable (bool),
+readExtensions and writeExtensions (tuples). The directional tuples contain the
+effective normalized capabilities; extensions is their deduplicated union, with
+read extensions first. The booleans indicate whether each effective list is nonempty.
 
 `importOptions(name) -> object`
 

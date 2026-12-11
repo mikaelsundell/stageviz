@@ -26,6 +26,16 @@ struct Format {
     using Settings = std::function<std::optional<Options>(const QString&, const QString&)>;
     QString name;
     QStringList extensions;
+    /**
+     * @brief
+     * Overrides the shared extensions for reading; an empty list disables reading.
+     */
+    std::optional<QStringList> readExtensions;
+    /**
+     * @brief
+     * Overrides the shared extensions for writing; an empty list disables writing.
+     */
+    std::optional<QStringList> writeExtensions;
     Load loader;
     Save saver;
     Settings settings;
@@ -84,6 +94,8 @@ struct Info {
     QStringList extensions;
     bool readable = false;
     bool writable = false;
+    QStringList readExtensions;
+    QStringList writeExtensions;
 };
 
 /**

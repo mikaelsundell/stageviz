@@ -42,6 +42,47 @@ def load(source, options):
 stageviz.plugins.registerFileFormat('Example format', ['example'], loader=load)
 ```
 
+### Separate read and write capabilities
+
+Use `readExtensions` and `writeExtensions` when a converter reads and writes
+different sets of formats. For example, a Usdio adapter can pass its actual
+capability lists and callback wrappers:
+
+```python
+stageviz.plugins.registerFileFormat(
+    'Usdio',
+    loader=load, saver=save,
+    readExtensions=read_extensions,
+    writeExtensions=write_extensions,
+)
+```
+
+Here `load`, `save`, `read_extensions`, and `write_extensions` are supplied by the
+client adapter using the installed library's capabilities; Stageviz does not
+assume a Usdio API or a fixed set of supported formats.
+
+The full signature is
+`registerFileFormat(name, extensions=None, loader=None, saver=None, options=None, readExtensions=None, writeExtensions=None)`.
+All arguments accept positional or keyword calls. Each directional list overrides
+only its own direction. None uses the shared `extensions` list if the corresponding
+callback exists; an empty sequence explicitly disables that direction. Thus existing
+registrations with `extensions` and callbacks continue to work unchanged. A nonempty
+directional list requires its matching callback, and at least one effective
+extension must remain. Lists use simple extensions, are normalized and deduplicated,
+and may overlap within one registration. Another registration cannot claim an
+extension in either direction, nor can an adapter replace a native Sdf extension.
+
+Open, Merge into Stage and Merge Flattened show only read extensions. Export
+All/Selected/Visible show only write extensions. The same restrictions apply to
+`readFile`/`writeFile` and core dispatch, so a hidden direction cannot be invoked
+by manually entering a filename. Merge Reference/Payload and Save Layer/Save As
+continue to use native Sdf formats and their advertised capabilities.
+
+`fileFormats()` exposes effective `readExtensions` and `writeExtensions` tuples,
+their deduplicated union as `extensions` (read entries first), and `readable` /
+`writable` booleans based on whether the corresponding tuple is nonempty.
+Subsequent dialogs use newly registered capabilities immediately.
+
 Callback contracts:
 
 - `loader(source_filename, options) -> Usd.Stage` returns a live USD stage, usually

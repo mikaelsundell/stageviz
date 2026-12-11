@@ -58,7 +58,8 @@ def phases(root, name, performance=False, performance_baseline=None):
                 ('dialog', 'test.dialog()'), ('cleanup', 'test.cleanup()')]
     if name == 'testfileformats':
         return [('setup', load + "; test=ns['FileFormatsTest'](disposable=True); test.setup()"),
-                ('native-formats', 'test.native_formats()'), ('registry', 'test.registry()'), ('imports', 'test.imports()'),
+                ('native-formats', 'test.native_formats()'), ('registry', 'test.registry()'),
+                ('directional-extensions', 'test.directional_extensions()'), ('imports', 'test.imports()'),
                 ('merge', 'test.merge()'), ('exports', 'test.exports()'), ('ui', 'test.ui()'), ('cleanup', 'test.cleanup()')]
     if name == 'testcommandgil':
         return [('setup', load + "; test=ns['CommandGilTest'](disposable=True); test.setup()"),

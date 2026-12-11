@@ -237,36 +237,59 @@ namespace {
     PyObject* registerFormat(PyObject*, PyObject* args, PyObject* kwargs)
     {
         const char* name = nullptr;
-        PyObject* extensions = nullptr;
+        PyObject* extensions = Py_None;
         PyObject* loader = Py_None;
         PyObject* saver = Py_None;
         PyObject* options = Py_None;
-        static const char* keywords[] = { "name", "extensions", "loader", "saver", "options", nullptr };
-        if (!PyArg_ParseTupleAndKeywords(args, kwargs, "sO|OOO", const_cast<char**>(keywords), &name, &extensions,
-                                         &loader, &saver, &options))
+        PyObject* readExtensions = Py_None;
+        PyObject* writeExtensions = Py_None;
+        static const char* keywords[] = { "name",    "extensions",     "loader",          "saver",
+                                          "options", "readExtensions", "writeExtensions", nullptr };
+        if (!PyArg_ParseTupleAndKeywords(args, kwargs, "s|OOOOOO", const_cast<char**>(keywords), &name, &extensions,
+                                         &loader, &saver, &options, &readExtensions, &writeExtensions))
             return nullptr;
-        if (PyUnicode_Check(extensions)) {
-            PyErr_SetString(PyExc_TypeError, "extensions must be a sequence, not a string");
-            return nullptr;
-        }
         for (PyObject* callback : { loader, saver, options })
             if (callback != Py_None && !PyCallable_Check(callback)) {
                 PyErr_SetString(PyExc_TypeError, "loader, saver and options must be callable or None");
                 return nullptr;
             }
-        Ref sequence(PySequence_Fast(extensions, "extensions must be a sequence"));
-        if (!sequence.value)
-            return nullptr;
         fileformats::Format format;
         format.name = QString::fromUtf8(name);
         format.provider = &providerTag;
         format.encodeOptions = encodeImportOptions;
         format.decodeOptions = decodeImportOptions;
-        for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(sequence.value); ++i) {
-            Ref text(PyObject_Str(PySequence_Fast_GET_ITEM(sequence.value, i)));
-            if (!text.value)
+        auto parseExtensions = [](PyObject* value, QStringList& result) {
+            if (PyUnicode_Check(value)) {
+                PyErr_SetString(PyExc_TypeError, "extensions must be a sequence, not a string");
+                return false;
+            }
+            Ref sequence(PySequence_Fast(value, "extensions must be a sequence"));
+            if (!sequence.value)
+                return false;
+            for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(sequence.value); ++i) {
+                PyObject* item = PySequence_Fast_GET_ITEM(sequence.value, i);
+                if (!PyUnicode_Check(item)) {
+                    PyErr_SetString(PyExc_TypeError, "extensions must contain strings");
+                    return false;
+                }
+                const char* text = PyUnicode_AsUTF8(item);
+                if (!text)
+                    return false;
+                result.append(QString::fromUtf8(text));
+            }
+            return true;
+        };
+        if (extensions != Py_None && !parseExtensions(extensions, format.extensions))
+            return nullptr;
+        if (readExtensions != Py_None) {
+            format.readExtensions.emplace();
+            if (!parseExtensions(readExtensions, *format.readExtensions))
                 return nullptr;
-            format.extensions.append(QString::fromUtf8(PyUnicode_AsUTF8(text.value)));
+        }
+        if (writeExtensions != Py_None) {
+            format.writeExtensions.emplace();
+            if (!parseExtensions(writeExtensions, *format.writeExtensions))
+                return nullptr;
         }
         if (loader != Py_None)
             format.loader = loaderAdapter(retain(loader));
@@ -322,13 +345,27 @@ namespace {
         try {
             Ref result(PyList_New(0));
             for (const auto& format : fileformats::formats()) {
-                Ref extensions(PyTuple_New(format.extensions.size()));
-                for (qsizetype i = 0; i < format.extensions.size(); ++i)
-                    PyTuple_SET_ITEM(extensions.value, i,
-                                     PyUnicode_FromString(format.extensions[i].toUtf8().constData()));
-                Ref info(Py_BuildValue("{s:s,s:O,s:O,s:O}", "name", format.name.toUtf8().constData(), "extensions",
-                                       extensions.value, "readable", format.readable ? Py_True : Py_False, "writable",
-                                       format.writable ? Py_True : Py_False));
+                auto extensionTuple = [](const QStringList& values) -> PyObject* {
+                    Ref result(PyTuple_New(values.size()));
+                    if (!result.value)
+                        return nullptr;
+                    for (qsizetype i = 0; i < values.size(); ++i) {
+                        PyObject* value = PyUnicode_FromString(values[i].toUtf8().constData());
+                        if (!value)
+                            return nullptr;
+                        PyTuple_SET_ITEM(result.value, i, value);
+                    }
+                    return result.release();
+                };
+                Ref extensions(extensionTuple(format.extensions));
+                Ref readExtensions(extensionTuple(format.readExtensions));
+                Ref writeExtensions(extensionTuple(format.writeExtensions));
+                if (!extensions.value || !readExtensions.value || !writeExtensions.value)
+                    return nullptr;
+                Ref info(Py_BuildValue("{s:s,s:O,s:O,s:O,s:O,s:O}", "name", format.name.toUtf8().constData(),
+                                       "extensions", extensions.value, "readable", format.readable ? Py_True : Py_False,
+                                       "writable", format.writable ? Py_True : Py_False, "readExtensions",
+                                       readExtensions.value, "writeExtensions", writeExtensions.value));
                 if (!info.value || PyList_Append(result.value, info.value) != 0)
                     return nullptr;
             }
