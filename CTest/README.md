@@ -243,7 +243,8 @@ Selection classification uses Hydra's complete renderable-primitive token
 registry, covering implicit surfaces, meshes, curves, points, and volumes.
 
 `render_coincident_selection_api` checks either coincident drawable and native
-instance proxy, parent selection, true occlusion, visibility changes and resized
+instance proxy, parent selection, dim through-object outlines under full and
+partial occlusion, visibility changes and resized
 selection buffers. It also verifies that unselected startup frames initialize
 selection resources once and that first/next selections reuse them without
 resource creation or another warmup. `python/testselectionoutline.py` checks the

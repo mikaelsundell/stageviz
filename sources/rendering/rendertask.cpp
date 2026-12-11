@@ -190,6 +190,8 @@ namespace {
         desc.textures.push_back(textureDesc("sceneInstanceIdIn", 2, HgiFormatInt32));
         desc.textures.push_back(textureDesc("selectedIdMaskIn", 3, HgiFormatInt32));
         desc.textures.push_back(textureDesc("selectedInstanceMaskIn", 4, HgiFormatInt32));
+        desc.textures.push_back(textureDesc("selectionDepthIn", 5, HgiFormatFloat32));
+        desc.textures.push_back(textureDesc("sceneDepthIn", 6, HgiFormatFloat32));
 
         HgiShaderFunctionAddConstantParam(&desc, "uSelectionColor", "vec4");
         HgiShaderFunctionAddConstantParam(&desc, "uSecondarySelectionColor", "vec4");
@@ -521,6 +523,7 @@ public:
 
     HgiTextureHandle instanceIdTexture() const { return textureHandle(1); }
     HgiTextureHandle elementIdTexture() const { return textureHandle(2); }
+    HgiTextureHandle depthTexture() const { return textureHandle(5); }
 
     int idCapacity()
     {
@@ -578,17 +581,6 @@ public:
             renderresources::path(QStringLiteral("SelectionId.glslfx")).toStdString());
         if (!sync(selectedSettings, selectionShaderPath))
             return false;
-        if (scene.m_aovBindings.size() < 6)
-            return false;
-        // Only the scene pass owns depth. Load it without clearing or writing
-        // it: selected fragments at equal depth remain visible regardless of
-        // which coincident object won the scene ID pass.
-        HdRenderPassAovBinding depth = scene.m_aovBindings[5];
-        depth.clearValue = VtValue();
-        if (m_aovBindings.size() == 5)
-            m_aovBindings.push_back(depth);
-        else if (m_aovBindings.size() == 6)
-            m_aovBindings[5] = depth;
         if (m_renderPassState) {
             auto registry = std::static_pointer_cast<HdStResourceRegistry>(m_renderIndex->GetResourceRegistry());
             static const TfToken membership("stagevizSelection");
@@ -1164,8 +1156,6 @@ private:
         const char* names[] = { "primId", "instanceId", "elementId", "edgeId", "pointId", "depth" };
 
         for (size_t i = 0; i < 6; ++i) {
-            if (m_selectionOnly && i == 5)
-                continue;
             HdAovDescriptor desc = m_renderIndex->GetRenderDelegate()->GetDefaultAovDescriptor(aovs[i]);
 
             // The five picking IDs are signed integer render targets. Be
@@ -1233,7 +1223,7 @@ private:
 
         state->SetStencilEnabled(false);
         state->SetEnableDepthTest(true);
-        state->SetEnableDepthMask(!m_selectionOnly);
+        state->SetEnableDepthMask(true);
         state->SetDepthFunc(HdCmpFuncLEqual);
         state->SetAlphaThreshold(0.0001f);
         state->SetAlphaToCoverageEnabled(false);
@@ -1581,21 +1571,26 @@ RenderTask::Execute(HdTaskContext* ctx)
     HgiTextureHandle sceneInstanceId;
     HgiTextureHandle selectedPrimId;
     HgiTextureHandle selectedInstanceId;
+    HgiTextureHandle selectionDepth;
+    HgiTextureHandle sceneDepth;
     const bool needsViewportSceneIds = m_selectionWarmup || m_params.selectionOutline.enabled
                                        || m_params.captureElementId || m_params.captureObjects
                                        || (m_params.captureVisible && m_params.captureProjectionMatrices.empty());
     if (m_params.sceneIds.enabled && m_sceneIdPass && needsViewportSceneIds) {
         scenePrimId = m_sceneIdPass->execute();
         sceneInstanceId = m_sceneIdPass->instanceIdTexture();
+        sceneDepth = m_sceneIdPass->depthTexture();
     }
     if (((m_params.selectionOutline.enabled && !m_selectionUsesSceneIds) || m_selectionWarmup) && m_selectionIdPass) {
         selectedPrimId = m_selectionIdPass->execute();
         selectedInstanceId = m_selectionIdPass->instanceIdTexture();
+        selectionDepth = m_selectionIdPass->depthTexture();
     }
 
     if (m_selectionUsesSceneIds) {
         selectedPrimId = scenePrimId;
         selectedInstanceId = sceneInstanceId;
+        selectionDepth = sceneDepth;
     }
 
     if (m_params.captureElementId && m_sceneIdPass && scenePrimId)
@@ -1703,7 +1698,7 @@ RenderTask::Execute(HdTaskContext* ctx)
     }
 
     if ((m_params.selectionOutline.enabled || m_selectionWarmup) && m_shader && selectedPrimId && selectedInstanceId
-        && scenePrimId && m_shader->selectedIdMask && m_shader->selectedInstanceMask
+        && scenePrimId && selectionDepth && sceneDepth && m_shader->selectedIdMask && m_shader->selectedInstanceMask
         && !m_params.shaderPath.IsEmpty()) {
         HgiTextureHandle inputColor;
         if (_GetTaskContextData(ctx, HdAovTokens->color, &inputColor) && inputColor) {
@@ -1728,7 +1723,8 @@ RenderTask::Execute(HdTaskContext* ctx)
                     constants.radius = static_cast<int>(
                         std::clamp(m_params.selectionOutline.radius, 1u, kMaxSelectionRadius));
                     m_shader->selection.BindTextures({ inputColor, selectedPrimId, selectedInstanceId,
-                                                       m_shader->selectedIdMask, m_shader->selectedInstanceMask });
+                                                       m_shader->selectedIdMask, m_shader->selectedInstanceMask,
+                                                       selectionDepth, sceneDepth });
                     m_shader->selection.SetShaderConstants(sizeof(constants), &constants);
                     m_shader->selection.Draw(outputColor, HgiTextureHandle());
                     if (m_selectionWarmup)

@@ -268,8 +268,8 @@ main(void)
 // Selection outline rendering is derived from the ID-buffer architecture in
 // Autodesk Hydra Viewport Toolbox (Apache-2.0), simplified for Stageviz.
 //
-// Stageviz renders selected geometry against read-only scene depth with
-// HdCullStyleNothing. Coincident unselected geometry cannot overwrite its IDs.
+// Stageviz renders selected geometry with its own depth and HdCullStyleNothing.
+// Scene depth only classifies outline visibility; it cannot erase selected IDs.
 // Whole-rprim selections use the primId mask; native USD
 // instance selections use sparse (primId, instanceId) pairs so other copies of
 // the same prototype are not outlined. Geometry subsets remain material data.
@@ -350,25 +350,34 @@ visibleSelectedPixel(ivec2 location)
     return visibleSelectionRole(location) > 0;
 }
 
-int
-outlineRole(ivec2 location)
+float
+selectionVisibility(ivec2 location)
+{
+    float selectedDepth = HgiTexelFetch_selectionDepthIn(location).x;
+    float sceneDepth = HgiTexelFetch_sceneDepthIn(location).x;
+    // Allow depth quantization differences at coincident surfaces.
+    return selectedDepth > sceneDepth + 0.000001 ? 0.35 : 1.0;
+}
+
+vec2
+outlineSample(ivec2 location)
 {
     int role = visibleSelectionRole(location);
-    if (role > 0)
-        return role;
+    if (role > 0) {
+        return vec2(float(role), selectionVisibility(location));
+    }
 
     for (int y = -4; y <= 4; ++y) {
         for (int x = -4; x <= 4; ++x) {
             if (abs(x) > uRadius || abs(y) > uRadius)
                 continue;
             role = visibleSelectionRole(location + ivec2(x, y));
-            if (role == 2)
-                return role;
-            if (role == 1)
-                return role;
+            if (role > 0) {
+                return vec2(float(role), selectionVisibility(location + ivec2(x, y)));
+            }
         }
     }
-    return 0;
+    return vec2(0.0, 1.0);
 }
 
 float
@@ -412,8 +421,9 @@ main(void)
         return;
     }
 
-    vec4 outlineColor = outlineRole(location) == 2 ? uSelectionColor : uSecondarySelectionColor;
-    float alpha = clamp(outlineColor.a * coverage, 0.0, 1.0);
+    vec2 outlineData = outlineSample(location);
+    vec4 outlineColor = outlineData.x == 2.0 ? uSelectionColor : uSecondarySelectionColor;
+    float alpha = clamp(outlineColor.a * coverage * outlineData.y, 0.0, 1.0);
     vec3 rgb = mix(color.rgb, outlineColor.rgb, alpha);
     hd_FragColor = vec4(rgb, color.a);
 }
