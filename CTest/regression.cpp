@@ -3140,6 +3140,60 @@ fileFormatRegistryApi()
             "provider shutdown preserves independent native registrations");
     formats::unregisterProvider(&secondProvider);
     require(formats::formats().isEmpty(), "provider registrations released");
+
+    format.extensions.clear();
+    format.readExtensions = QStringList { ".READFORMAT", "sharedformat", "readformat" };
+    format.writeExtensions = QStringList { "writeformat", "sharedformat" };
+    formats::registerFormat(format);
+    const auto metadata = formats::formats().first();
+    require(metadata.readExtensions == QStringList { "readformat", "sharedformat" }
+                && metadata.writeExtensions == QStringList { "writeformat", "sharedformat" }
+                && metadata.extensions == QStringList { "readformat", "sharedformat", "writeformat" },
+            "directional capabilities normalize and expose their union");
+    require(formats::supports("input.readformat") && !formats::supports("input.readformat", true)
+                && !formats::supports("output.writeformat") && formats::supports("output.writeformat", true)
+                && formats::supports("both.sharedformat") && formats::supports("both.sharedformat", true),
+            "supports distinguishes each extension's capabilities");
+    require(formats::filters().contains("Native fixture (*.readformat *.sharedformat)")
+                && !formats::filters().contains("*.writeformat")
+                && formats::exportFilters().contains("Native fixture (*.writeformat *.sharedformat)")
+                && !formats::exportFilters().contains("*.readformat"),
+            "Merge and Export filters use directional extension lists");
+    const QString readOnly = directory.filePath("input.readformat");
+    const QString writeOnly = directory.filePath("output.writeformat");
+    writeFile(readOnly, "synthetic source");
+    require(formats::write(formats::read(readOnly), writeOnly), "directional conversion dispatch");
+    const int previousLoads = loads;
+    const int previousSaves = saves;
+    bool readRejected = false;
+    bool writeRejected = false;
+    try {
+        formats::read(writeOnly);
+    } catch (const std::invalid_argument&) {
+        readRejected = true;
+    }
+    try {
+        formats::write(converted, readOnly);
+    } catch (const std::invalid_argument&) {
+        writeRejected = true;
+    }
+    require(readRejected && writeRejected && loads == previousLoads && saves == previousSaves,
+            "unsupported direction never invokes a callback");
+    formats::unregisterFormat(format.name);
+    format.readExtensions = QStringList();
+    formats::registerFormat(format);
+    require(!formats::formats().first().readable && !formats::supports(readOnly) && formats::supports(writeOnly, true),
+            "explicit empty read extensions disable reading despite a loader");
+    formats::unregisterFormat(format.name);
+    format.saver = {};
+    bool missingCallbackRejected = false;
+    try {
+        formats::registerFormat(format);
+    } catch (const std::invalid_argument&) {
+        missingCallbackRejected = true;
+    }
+    require(missingCallbackRejected && formats::formats().isEmpty(),
+            "directional extensions require the matching callback");
 }
 
 void

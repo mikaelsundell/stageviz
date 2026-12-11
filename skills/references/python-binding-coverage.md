@@ -192,6 +192,10 @@ registrations, format validation, filters, isolated in-memory USD snapshots and
 external output publication. Python owns callback references and argument/exception
 marshalling. The documentation checker reads the public CPython method table and
 argument parsers directly. Session load/loadFromFile accept optional interactive settings.
+`registerFileFormat` accepts separate `readExtensions` / `writeExtensions` lists,
+with the legacy `extensions` list as each direction's fallback. Metadata exposes
+the effective lists, and the core uses them for filters, support checks and dispatch.
+No new module constants are needed.
 See [file formats](python-file-formats.md) for startup scripts and converter contracts.
 
 Loaders now return live USD stages and savers consume isolated stage snapshots.

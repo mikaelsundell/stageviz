@@ -127,7 +127,7 @@ namespace {
     {
         const QString extension = extensionFor(path);
         for (const Format& format : registry().formats)
-            if (format.extensions.contains(extension) && (writing ? bool(format.saver) : bool(format.loader)))
+            if ((writing ? *format.writeExtensions : *format.readExtensions).contains(extension))
                 return format;
         throw std::invalid_argument(
             (QString(writing ? "No saver registered for " : "No loader registered for ") + path).toStdString());
@@ -231,20 +231,36 @@ registerFormat(Format format)
     requireThread();
     if (format.name.trimmed().isEmpty() || format.name.contains(QRegularExpression("[();*?\\r\\n]")))
         throw std::invalid_argument("A nonempty file-format name without filter punctuation is required");
-    QStringList extensions;
-    for (QString extension : format.extensions) {
-        extension = extension.toLower();
-        while (extension.startsWith('.'))
-            extension.remove(0, 1);
-        if (!QRegularExpression("^[a-z0-9][a-z0-9_-]*$").match(extension).hasMatch())
-            throw std::invalid_argument("Use simple file extensions without wildcards");
-        if (pxr::SdfFileFormat::FindAllFileFormatExtensions().count(extension.toStdString()))
-            throw std::invalid_argument("Registered USD file-format extensions cannot be replaced");
+    auto normalize = [](const QStringList& values) {
+        QStringList result;
+        for (QString extension : values) {
+            extension = extension.toLower();
+            while (extension.startsWith('.'))
+                extension.remove(0, 1);
+            if (!QRegularExpression("^[a-z0-9][a-z0-9_-]*$").match(extension).hasMatch())
+                throw std::invalid_argument("Use simple file extensions without wildcards");
+            if (pxr::SdfFileFormat::FindAllFileFormatExtensions().count(extension.toStdString()))
+                throw std::invalid_argument("Registered USD file-format extensions cannot be replaced");
+            if (!result.contains(extension))
+                result.append(extension);
+        }
+        return result;
+    };
+    const auto shared = normalize(format.extensions);
+    auto capabilities = [&](const std::optional<QStringList>& values, bool callback) {
+        const auto result = values ? normalize(*values) : (callback ? shared : QStringList());
+        if (!result.isEmpty() && !callback)
+            throw std::invalid_argument("Read/write extensions require a matching loader/saver");
+        return result;
+    };
+    format.readExtensions = capabilities(format.readExtensions, bool(format.loader));
+    format.writeExtensions = capabilities(format.writeExtensions, bool(format.saver));
+    QStringList extensions = *format.readExtensions;
+    for (const auto& extension : *format.writeExtensions)
         if (!extensions.contains(extension))
             extensions.append(extension);
-    }
-    if (extensions.isEmpty() || (!format.loader && !format.saver))
-        throw std::invalid_argument("File formats require extensions and a loader or saver");
+    if (extensions.isEmpty())
+        throw std::invalid_argument("File formats require readable or writable extensions and a matching callback");
     for (const Format& existing : registry().formats) {
         if (existing.name == format.name)
             throw std::invalid_argument("File-format name is already registered");
@@ -290,7 +306,8 @@ formats()
     requireThread();
     QList<Info> result;
     for (const Format& format : registry().formats)
-        result.append({ format.name, format.extensions, bool(format.loader), bool(format.saver) });
+        result.append({ format.name, format.extensions, !format.readExtensions->isEmpty(),
+                        !format.writeExtensions->isEmpty(), *format.readExtensions, *format.writeExtensions });
     return result;
 }
 
@@ -335,7 +352,7 @@ supports(const QString& filename, bool writing)
     }
     const QString extension = extensionFor(filename);
     for (const Format& format : registry().formats)
-        if (format.extensions.contains(extension) && (writing ? bool(format.saver) : bool(format.loader)))
+        if ((writing ? *format.writeExtensions : *format.readExtensions).contains(extension))
             return true;
     return false;
 }
@@ -371,8 +388,9 @@ filters(bool writing, bool nativeOnly)
         append("USD Files", extensions);
     if (!nativeOnly)
         for (const Format& format : registry().formats)
-            if (writing ? bool(format.saver) : bool(format.loader))
-                append(format.name, format.extensions);
+            if (const auto& supported = writing ? *format.writeExtensions : *format.readExtensions;
+                !supported.isEmpty())
+                append(format.name, supported);
     if (!writing && result.size() > 1)
         result.prepend(QString("All Supported Files (%1)").arg(patterns.join(' ')));
     return result.join(";;");

@@ -1322,9 +1322,13 @@ Tools panel visibility: `stageviz.gui.viewer_tools_panel_api` covers both stacke
 Spin-box keyboard focus belongs only to explicit double-click text editing. Numeric editor regressions check focus-free mouse scrubbing and arrow steps, application complexity shortcuts after release, manual-entry shortcut ownership, and undo/redo.
 
 Python file-format coverage: `testfileformats.py` exercises registration validation,
-capability filters, anonymous USD import, cancellation/failure preservation, merge
+capability filters, separate read/write extension lists (normalization, shared
+fallbacks, explicit disabling, callback validation, conflicts and metadata),
+rejection of unsupported conversion directions, anonymous USD import, cancellation/failure preservation, merge
 undo/redo without reconversion, atomic saver failure, Qt settings callbacks and
-Open/Merge/Export dialogs. Plugin exports verify that settings run before any
+Open/Merge/Export dialogs including their directional filters. The native
+`file_format_registry_api` case also checks per-extension support, filters,
+dispatch and missing-callback validation. Plugin exports verify that settings run before any
 snapshot, accepted All/Selected/Visible exports create exactly one snapshot,
 and cancellation preserves the stage and destination without creating a snapshot.
 `stageviz.fileformat_startup` launches isolated executable

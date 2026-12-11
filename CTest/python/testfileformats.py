@@ -54,7 +54,8 @@ class FileFormatsTest(_base['ViewportTest']):
         assert all(inspect.isbuiltin(getattr(formats, name))
                    for name in ('registerFileFormat', 'unregisterFileFormat', 'fileFormats', 'readFile', 'writeFile', 'importOptions', 'setImportOptions'))
         assert not hasattr(formats, '_native'), 'public functions are direct C++ bindings'
-        assert formats.fileFormats()[-1] == dict(name='Simple Shape', extensions=('svshape',), readable=True, writable=True)
+        assert formats.fileFormats()[-1] == dict(name='Simple Shape', extensions=('svshape',), readable=True, writable=True,
+                                                       readExtensions=('svshape',), writeExtensions=('svshape',))
         for args in [('Other', ['svshape']), ('USD', ['usd']), ('Simple Shape', ['other']), ('Bad', ['*.bad'])]:
             try:
                 formats.registerFileFormat(*args, loader=self.plugin['load'])
@@ -111,6 +112,90 @@ class FileFormatsTest(_base['ViewportTest']):
             self.plugin['save'](stage, destination, options)
 
         formats.registerFileFormat('Simple Shape', ['svshape'], loader=loader, saver=saver, options=options)
+
+    def directional_extensions(self):
+        formats = stageviz.plugins
+        calls = []
+
+        def load(source, options):
+            calls.append(source)
+            return self.plugin['load'](source, options)
+
+        formats.registerFileFormat('Directional Shape', loader=load, saver=self.plugin['save'],
+                                   readExtensions=['.READSHAPE', 'sharedshape', 'readshape'],
+                                   writeExtensions=['writeshape', 'sharedshape'])
+        assert formats.fileFormats()[-1] == dict(
+            name='Directional Shape', extensions=('readshape', 'sharedshape', 'writeshape'),
+            readable=True, writable=True, readExtensions=('readshape', 'sharedshape'),
+            writeExtensions=('writeshape', 'sharedshape'))
+        assert 'Directional Shape (*.readshape *.sharedshape)' in formats._filters()
+        assert 'Directional Shape (*.writeshape *.sharedshape)' in formats._filters(True)
+        assert '*.writeshape' not in formats._filters()
+        assert '*.readshape' not in formats._filters(True)
+        source = self.directory / 'input.readshape'
+        source.write_text('{"radius": 2.0}')
+        stage = formats.readFile(source)
+        destination = self.directory / 'output.writeshape'
+        assert formats.writeFile(stage, destination)
+        assert json.loads(destination.read_text()) == {'radius': 2.0}
+        shared = self.directory / 'output.sharedshape'
+        assert formats.writeFile(stage, shared)
+        shared_stage = formats.readFile(shared)
+        assert shared_stage.GetPrimAtPath('/Sphere')
+        before = source.read_text()
+        count = len(calls)
+        for operation in (lambda: formats.readFile(destination), lambda: formats.writeFile(stage, source)):
+            try:
+                operation()
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('unsupported conversion direction accepted')
+        assert source.read_text() == before and len(calls) == count
+        assert stageviz.session().newStage()
+        stageviz.command.merge_stage(str(source))
+        assert tb.wait_for_commands()
+        assert stageviz.session().stage().GetPrimAtPath('/Sphere')
+        count = len(calls)
+        stageviz.command.undo()
+        assert tb.wait_for_commands()
+        assert not stageviz.session().stage().GetPrimAtPath('/Sphere')
+        stageviz.command.redo()
+        assert tb.wait_for_commands()
+        assert stageviz.session().stage().GetPrimAtPath('/Sphere') and len(calls) == count
+
+        # A directional list overrides only its own shared fallback.
+        formats.registerFileFormat('Fallback', ['fallback'], loader=load, saver=self.plugin['save'],
+                                   writeExtensions=['fallbackout'])
+        assert formats.fileFormats()[-1]['readExtensions'] == ('fallback',)
+        assert formats.fileFormats()[-1]['writeExtensions'] == ('fallbackout',)
+        formats.unregisterFileFormat('Fallback')
+        # New arguments also accept positional calls; an empty list disables a direction.
+        formats.registerFileFormat('Disabled', ['disabled'], load, self.plugin['save'], None, [], None)
+        assert not formats.fileFormats()[-1]['readable']
+        assert formats.fileFormats()[-1]['readExtensions'] == ()
+        assert '*.disabled' not in formats._filters() and '*.disabled' in formats._filters(True)
+        formats.unregisterFileFormat('Disabled')
+        invalid = [
+            ({'readExtensions': ['readtest']}, ValueError),
+            ({'writeExtensions': ['writetest']}, ValueError),
+            ({'loader': load, 'readExtensions': []}, ValueError),
+            ({'loader': load, 'readExtensions': ['usd']}, ValueError),
+            ({'loader': load, 'readExtensions': ['*.bad']}, ValueError),
+            ({'loader': load, 'readExtensions': ['readshape']}, ValueError),
+            ({'saver': self.plugin['save'], 'writeExtensions': ['sharedshape']}, ValueError),
+            ({'loader': load, 'readExtensions': 'barestring'}, TypeError),
+            ({'saver': self.plugin['save'], 'writeExtensions': 42}, TypeError),
+        ]
+        for kwargs, error_type in invalid:
+            before = formats.fileFormats()
+            try:
+                formats.registerFileFormat('Invalid directional', **kwargs)
+            except error_type:
+                pass
+            else:
+                raise AssertionError('invalid directional registration accepted: ' + repr(kwargs))
+            assert formats.fileFormats() == before
 
     def new_export_layers(self):
         return {layer.identifier for layer in Sdf.Layer.GetLoadedLayers()
@@ -303,6 +388,10 @@ class FileFormatsTest(_base['ViewportTest']):
                 dialog = widgets.QApplication.activeModalWidget()
                 try:
                     assert isinstance(dialog, widgets.QFileDialog)
+                    filters = ';;'.join(dialog.nameFilters())
+                    assert ('Directional Shape (*.writeshape *.sharedshape)' if writing
+                            else 'Directional Shape (*.readshape *.sharedshape)') in filters
+                    assert ('*.readshape' if writing else '*.writeshape') not in filters
                     assert 'Simple Shape (*.svshape)' in dialog.nameFilters()
                     native_filters = ' '.join(dialog.nameFilters())
                     if self.native_fixture:
@@ -377,6 +466,9 @@ class FileFormatsTest(_base['ViewportTest']):
 
     def cleanup(self):
         stageviz.plugins.unregisterFileFormat('Simple Shape')
+        stageviz.plugins.unregisterFileFormat('Directional Shape')
+        stageviz.plugins.unregisterFileFormat('Fallback')
+        stageviz.plugins.unregisterFileFormat('Disabled')
         super().cleanup()
 
 
@@ -386,6 +478,7 @@ def run(disposable=False):
         test.setup()
         test.native_formats()
         test.registry()
+        test.directional_extensions()
         test.imports()
         test.merge()
         test.exports()
