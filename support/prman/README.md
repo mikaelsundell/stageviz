@@ -34,6 +34,25 @@ Install RenderMan Pro Server 27.3 on the machine running Stageviz. Set
 the integration. On macOS and Linux, `stageviz_hdprman` is a placeholder for
 future build integration.
 
+### Debugging IPR on Windows
+
+Set `THIRDPARTY_DIR` to the same x64 Release prefix used by the normal build
+and run these commands from the repository root.
+
+```powershell
+.\build_app.bat release-debug
+.\test_app.bat release-debug
+```
+
+Open the Visual Studio solution under `build.release-debug` and select
+**RelWithDebInfo**. Stageviz and its built hdPrman delegate get PDBs and
+compile without optimization in this profile. They link against the Release
+MSVC DLL runtime (`/MD`) and the Release dependencies. The delegate PDBs live
+under `build.release-debug/prman/symbols`; the app PDB is next to the executable
+under `build.release-debug/RelWithDebInfo`. Keep the regular Debug checkout for
+testing with Debug dependencies. The IPR status bar shows the host configuration
+and opens the runtime and library details when clicked.
+
 ## Standalone Windows build
 
 [The standalone CMake project](CMakeLists.txt) uses
@@ -48,7 +67,8 @@ singular transform in RenderMan. The authored USD radius is preserved. The
 OpenUSD sources, build cache, and installed libraries serve as inputs.
 
 From the Stageviz repository root, use CMake with MSVC and the same Release
-dependency set as Stageviz. The example uses Visual Studio 2026.
+dependency set as Stageviz. Activate the x64 Release dependency environment so
+`THIRDPARTY_DIR` points to the installed prefix. The example uses Visual Studio 2026.
 
 ```powershell
 cmake -S support/prman -B build.hdprman -G "Visual Studio 18 2026" -A x64 `
@@ -60,12 +80,11 @@ cmake --install build.hdprman --config Release
 Use a fresh build directory or add `--fresh` at configure time if an existing
 standalone cache points to the previous source directory.
 
-- `OPENUSD_ROOT` defaults to the sibling checkout's
-  `3rdparty/build/win/x64.release`. It must contain the installed
-  `pxrConfig.cmake` and its matching dependencies.
+- `OPENUSD_ROOT` defaults to `THIRDPARTY_DIR` from CMake or the environment.
+  It must contain the Release `pxrConfig.cmake` install and its matching dependencies.
 - `OPENUSD_SOURCE_DIR` defaults to
-  `<OPENUSD_ROOT>/src/openusd/OpenUSD-25.11`. Set it to another OpenUSD 25.11
-  source tree if needed.
+  `<OPENUSD_ROOT>/src/openusd/OpenUSD-25.11`. Override it in CMake or the
+  environment for a separate OpenUSD 25.11 source tree.
 - `RENDERMAN_LOCATION` defaults to `RMANTREE` and must point to the 27.3 SDK.
 - `CMAKE_INSTALL_PREFIX` defaults to `build.hdprman/install`.
 
@@ -77,7 +96,7 @@ The generated top-level `plugInfo.json` registers that entire directory.
 
 For a standalone build, set `STAGEVIZ_PLUGIN_PATH` to the absolute path of
 `build.hdprman/install/plugin/usd` before launching Stageviz. An integrated
-Windows Release build discovers `plugin/usd/hdprman` beside `Stageviz.exe`.
+Windows Release or release-debug build discovers `plugin/usd/hdprman` beside `Stageviz.exe`.
 When launching a development build from a shell, put the matching Release
 third-party `bin` and `lib` directories on `PATH`.
 
@@ -89,8 +108,14 @@ For a custom launcher, see the [OpenUSD RenderMan runtime guide](https://openusd
 
 Use the preview's **Resolution** fields to set the render size. The preview
 fits the viewport camera's framing to that resolution without moving the camera.
-Use the **Zoom** menu in the upper left to fit the image to the window or select
-a display percentage. At **100%**, the render appears at its original size and
-the window scrolls if needed. Zoom leaves the render resolution and camera
-framing unchanged. The status bar shows **Ready** and the elapsed render time
-when RenderMan finishes the frame.
+Use **AOV** and **Channel** to select a delegate output and its components.
+Use **Zoom** or scroll the mouse wheel over the image to zoom around the pointer.
+Left-drag a rectangle to zoom to that area and press **A** to fit the image.
+At **100%**, each image
+pixel occupies one widget pixel. Middle-drag pans a zoomed image while leaving
+the render resolution and camera framing unchanged. The status bar shows
+**Render finished in … ms** when RenderMan finishes the frame. **Runtime** opens
+the build and renderer details. **Save EXR** exports linear Beauty and
+**Attributes** opens the selection-driven RenderMan editor.
+See [Color management](../../docs/hydra-renderer.md#color-management) for the
+display settings shared by the viewport and IPR.

@@ -18,6 +18,16 @@ PXR_NAMESPACE_USING_DIRECTIVE
 namespace stageviz {
 
 /**
+ * @brief Applies a registered single-apply schema and preserves the edit-layer opinion for undo.
+ *
+ * @param primPath Prim receiving the schema.
+ * @param schema Registered schema identifier.
+ * @return Undoable schema application.
+ */
+Command
+applyApiSchema(const SdfPath& primPath, const TfToken& schema);
+
+/**
  * @brief Creates an undoable command that removes authored relationship targets and attribute connections.
  *
  * Only dependency fields authored in the current edit layer are removed. Undo

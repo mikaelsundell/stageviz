@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QMutex>
 #include <QMutexLocker>
+#include <algorithm>
 #include <cmath>
 #include <pxr/imaging/hdx/fullscreenShader.h>
 #include <pxr/imaging/hgi/hgi.h>
@@ -34,7 +35,7 @@ public:
     static QString configName();
     static QStringList views();
     static OCIO::ConstCPUProcessorRcPtr displayProcessor(const QString& view);
-    static QImage displayImage(const QImage& linear, const QString& view);
+    static QImage displayImage(const QImage& linear, const ColorManagementSettings& settings);
 
     struct Data {
         Hgi* hgi = nullptr;
@@ -167,36 +168,54 @@ ColorTransformPrivate::displayProcessor(const QString& view)
 }
 
 QImage
-ColorTransformPrivate::displayImage(const QImage& linear, const QString& view)
+ColorTransformPrivate::displayImage(const QImage& linear, const ColorManagementSettings& settings)
 {
     if (linear.isNull() || linear.format() != QImage::Format_RGBA32FPx4_Premultiplied)
         return {};
-    PerfScope scope("material.swatch.display_transform");
+    PerfScope scope("color_management.cpu_display_transform");
     try {
+        const float exposure = std::exp2(settings.exposure);
+        const float inverseGamma = 1.0f / settings.gamma;
         QImage image = linear.copy();
+        if (image.isNull())
+            return {};
         for (int y = 0; y < image.height(); ++y) {
             auto* row = reinterpret_cast<float*>(image.scanLine(y));
             for (int x = 0; x < image.width(); ++x) {
                 float* pixel = row + x * 4;
                 for (int c = 0; c < 3; ++c)
-                    pixel[c] = pixel[3] > 0.0f ? pixel[c] / pixel[3] : 0.0f;
+                    pixel[c] = pixel[3] > 0.0f ? (pixel[c] / pixel[3]) * exposure : 0.0f;
             }
         }
-        if (view != QStringLiteral("Raw")) {
-            const auto processor = displayProcessor(view);
+        if (settings.view != QStringLiteral("Raw")) {
+            const auto processor = displayProcessor(settings.view);
             OCIO::PackedImageDesc pixels(image.bits(), image.width(), image.height(), 4, OCIO::BIT_DEPTH_F32,
                                          sizeof(float), 4 * sizeof(float), image.bytesPerLine());
             processor->apply(pixels);
         }
+        QImage display(image.size(), QImage::Format_RGBA8888_Premultiplied);
+        if (display.isNull())
+            return {};
+        const auto encode = [](float value) {
+            return uchar(qRound(255.0f * std::clamp(std::isnan(value) ? 0.0f : value, 0.0f, 1.0f)));
+        };
         for (int y = 0; y < image.height(); ++y) {
-            auto* row = reinterpret_cast<float*>(image.scanLine(y));
-            for (int x = 0; x < image.width(); ++x)
-                for (int c = 0; c < 3; ++c)
-                    row[x * 4 + c] *= row[x * 4 + 3];
+            const auto* row = reinterpret_cast<const float*>(image.constScanLine(y));
+            auto* output = display.scanLine(y);
+            for (int x = 0; x < image.width(); ++x) {
+                const auto* pixel = row + x * 4;
+                for (int c = 0; c < 3; ++c) {
+                    float value = pixel[c];
+                    if (inverseGamma != 1.0f)
+                        value = std::copysign(std::pow(std::abs(value), inverseGamma), value);
+                    output[x * 4 + c] = std::min(encode(value * pixel[3]), encode(pixel[3]));
+                }
+                output[x * 4 + 3] = encode(pixel[3]);
+            }
         }
-        return image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+        return display;
     } catch (const std::exception& error) {
-        qWarning() << "Material OCIO transform failed:" << error.what();
+        qWarning() << "CPU OCIO display transform failed:" << error.what();
         return {};
     }
 }
@@ -204,7 +223,13 @@ ColorTransformPrivate::displayImage(const QImage& linear, const QString& view)
 QImage
 colorManagementImage(const QImage& linear, const QString& view)
 {
-    return ColorTransformPrivate::displayImage(linear, view);
+    return colorManagementImage(linear, ColorManagementSettings { 0.0f, 1.0f, view });
+}
+
+QImage
+colorManagementImage(const QImage& linear, const ColorManagementSettings& settings)
+{
+    return ColorTransformPrivate::displayImage(linear, settings);
 }
 
 QString

@@ -54,6 +54,28 @@ const float lightRadius = radius.UncheckedGet<float>();
         file(CONFIGURE OUTPUT "${patched}" CONTENT "@light@" @ONLY)
         list(REMOVE_ITEM sources light.cpp)
         list(APPEND sources "${patched}")
+
+        # A removed camera API can make a legacy parameter disappear. Drop the
+        # cached value so an undone screen window cannot stretch the IPR image.
+        set(original "${CMAKE_CURRENT_SOURCE_DIR}/camera.cpp")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
+        file(READ "${original}" camera)
+        set(cache_update [=[
+                _params[param] = val;
+            }]=])
+        string(FIND "${camera}" "${cache_update}" cache_update_offset)
+        if(cache_update_offset EQUAL -1)
+            message(FATAL_ERROR "Unrecognized hdPrman camera parameter cache update.")
+        endif()
+        string(REPLACE "${cache_update}" [=[
+                _params[param] = val;
+            } else {
+                _params.erase(param);
+            }]=] camera "${camera}")
+        set(patched "${CMAKE_CURRENT_BINARY_DIR}/camera.cpp")
+        file(CONFIGURE OUTPUT "${patched}" CONTENT "@camera@" @ONLY)
+        list(REMOVE_ITEM sources camera.cpp)
+        list(APPEND sources "${patched}")
     elseif(name STREQUAL "rmanOslParser")
         # Sdr can register parsers before the shelf script selects RenderMan.
         # Resolve the RenderMan entry point when a shader is actually parsed.

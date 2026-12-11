@@ -50,6 +50,14 @@ QImage
 colorManagementImage(const QImage& linear, const QString& view);
 
 /**
+ * @brief Applies viewport exposure, OCIO view and gamma to a floating-point image on the CPU.
+ *
+ * Input is scene-linear premultiplied RGBA32F. Output is premultiplied 8-bit RGBA.
+ */
+QImage
+colorManagementImage(const QImage& linear, const ColorManagementSettings& settings);
+
+/**
  * @brief Applies OCIO's generated GPU processor with cached Hgi shader and LUT resources.
  *
  * The alpha channel is preserved. Raw bypasses the view transform while retaining

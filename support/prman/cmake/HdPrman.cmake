@@ -63,11 +63,11 @@ function(stageviz_add_hdprman application)
         return()
     endif()
 
-    message(STATUS "hdPrman: Release build enabled with ${sdk}")
+    message(STATUS "hdPrman: Release runtime enabled with ${sdk} (Release and RelWithDebInfo)")
     add_custom_target(stageviz_hdprman
         COMMAND "${CMAKE_COMMAND}"
             "-Dconfiguration=$<CONFIG>"
-            "-Dbuild_dir=${CMAKE_BINARY_DIR}/prman"
+            "-Dbuild_dir=${CMAKE_BINARY_DIR}/prman$<$<CONFIG:RelWithDebInfo>:/symbols>"
             "-Dplugin_dir=$<TARGET_FILE_DIR:${application}>/plugin/usd/hdprman"
             "-Dgenerator=${CMAKE_GENERATOR}"
             "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"
@@ -84,6 +84,6 @@ function(stageviz_add_hdprman application)
 
     if(CMAKE_GENERATOR MATCHES "^Visual Studio ")
         set_property(TARGET ${application} APPEND_STRING PROPERTY VS_DEBUGGER_ENVIRONMENT
-            "$<$<CONFIG:Release>:\nRMANTREE=${sdk}\nRMAN_SHADERPATH=${sdk}/lib/shaders;$<TARGET_FILE_DIR:${application}>/plugin/usd/hdprman/resources/shaders;$(RMAN_SHADERPATH)>")
+            "$<$<CONFIG:Release,RelWithDebInfo>:\nRMANTREE=${sdk}\nRMAN_SHADERPATH=${sdk}/lib/shaders;$<TARGET_FILE_DIR:${application}>/plugin/usd/hdprman/resources/shaders;$(RMAN_SHADERPATH)>")
     endif()
 endfunction()

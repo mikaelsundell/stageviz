@@ -345,8 +345,11 @@ CPU renderer ID to exercise camera motion, geometry and light edits, and
 undo/redo in a disposable process. With the RenderMan RIS loader and `RMANTREE`
 set, it also exercises the shelf script's installation prompt and verifies that
 a newly created spotlight lights the scene. It covers live Light menu changes
-and verifies that an open preview switches to the replacement stage. Run
-`python3 CTest/test_renderman_preflight.py`
+and verifies that an open preview switches to the replacement stage.
+The suite also checks display refresh, HDR EXR export, RenderMan API schema
+application and undo, authored camera and sample settings, and a live MaterialX
+Standard Surface assignment.
+Run `python3 CTest/test_renderman_preflight.py`
 from the repository root for standalone binary compatibility preflight tests.
 See [Hydra rendering](../docs/hydra-renderer.md) for the current phase boundary.
 
@@ -808,6 +811,8 @@ are unchanged; this does not prevent explicit sleep or closing the lid.
 against OCIO's CPU reference for every bundled sRGB display view, including HDR,
 negative and partially transparent samples, exposure and viewing gamma.
 `render_color_management_gl_api` exercises HgiGL explicitly on Windows/Linux;
+`render_cpu_display_image_api` verifies that the CPU display transform separates
+HDR highlights through ACES and applies Raw exposure and gamma before encoding.
 macOS uses Metal because HgiGL requires OpenGL 4.5, beyond macOS support.
 `testcolormanagement.py` checks the embedded `PyOpenColorIO` import, Display menu
 structure and preset separators, bidirectional ViewState/Python/preset updates,
@@ -1262,12 +1267,18 @@ draw-batch garbage collection. Retention is limited to 256 idle functions,
 64 MiB of accounted source/generated-code/native-resource bytes, and 120 seconds
 of idle time (expired entries are removed on cache activity or a render frame).
 Drivers do not necessarily report their full allocation size; the entry count is
-also bounded. Active leases are never evicted. Geometry, textures, programs and
-pipelines keep their ordinary Storm lifetimes. Native presentation uses the real
-backend driver; only the registry uses the forwarding cache. Opt-in performance
-logs distinguish `shader_cache.compile` from `shader_cache.reuse`.
+also bounded. Active leases are never evicted. On OpenGL, the registry can also
+reuse idle linked programs with matching stages. It retains up to 96 idle
+programs, 64 MiB of accounted program and referenced-function bytes, and 120
+seconds of idle time. Active programs have independent mutable GL state.
+Geometry, textures and pipelines keep their ordinary Storm lifetimes. Native
+presentation uses the real backend driver. Opt-in performance logs distinguish
+`shader_cache.compile` from `shader_cache.reuse`, and `shader_cache.program_link`
+from `shader_cache.program_reuse`.
 `shader_function_cache_api` checks binding/source identity, shared live leases,
 reuse after release, and count/byte/age eviction using the configured backend.
+On OpenGL it also checks reuse of a linked program, program lease isolation,
+and shader lifetime across program cache eviction.
 The focused embedded `testmaterialpreparation` suite also repeats visibility,
 isolation and activation changes, checking restored bindings and framebuffer
 colors after every cycle.
@@ -1283,7 +1294,9 @@ the previous completed render's shader functions are still retained, one batch o
 material groups can render in the same paint. This avoids extra queued paints
 on warm full activation. Readiness records contain identities only and do not
 pin resources or extend retention. Expensive passes, new networks and missing functions keep
-the yielding path. `material_handoff_api` repeats full mesh activation and checks
+the yielding path. MaterialX selection draws IDs when requested.
+`material_handoff_api` checks that selection presents an outline without a separate
+full-scene warmup. It also repeats full mesh activation and checks
 that intermediate frames contain only hidden geometry or the final material.
 Clipping-only camera notifications caused by changed scene bounds do not start
 the navigation debounce. The embedded preparation suite checks navigation state

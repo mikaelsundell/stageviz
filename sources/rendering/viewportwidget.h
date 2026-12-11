@@ -430,8 +430,9 @@ Q_SIGNALS:
      * @param total Number of bound materials.
      * @param ready Whether the viewport has converged with no pending materials.
      * @param elapsed Time spent rendering this frame in milliseconds.
+     * @param showImmediately Whether to show preparation status before the next draw.
      */
-    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed);
+    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed, bool showImmediately = false);
 
     /**
      * @brief Emitted when a visible-prim capture has finished.

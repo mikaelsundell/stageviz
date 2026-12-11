@@ -9,12 +9,15 @@
 #include "usdutils.h"
 #include <QSet>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/usd/sdf/changeBlock.h>
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/sdf/types.h>
 #include <pxr/usd/usd/attribute.h>
@@ -32,6 +35,74 @@
 #include <unordered_set>
 
 namespace stageviz {
+
+Command
+applyApiSchema(const SdfPath& primPath, const TfToken& schema)
+{
+    struct State {
+        SdfPath specPath;
+        VtValue previous;
+        bool hadSpec = false;
+        bool applied = false;
+    };
+    auto state = std::make_shared<State>();
+    const auto run = [primPath, schema, state](Session* session, bool undo) {
+        if (!session || (undo && !state->applied))
+            return;
+        command::beginDeferred(session, undo ? "Undo apply API schema" : "Apply API schema", 1);
+        command::runWorker([session, primPath, schema, state, undo]() {
+            bool edited = false;
+            QString error;
+            {
+                WRITE_LOCKER(locker, session->stageLock(), "stageLock");
+                const auto stage = session->stageUnsafe();
+                const auto layer = command::currentEditLayer(stage, error);
+                const TfToken field("apiSchemas");
+                if (layer && undo) {
+                    SdfChangeBlock block;
+                    if (state->previous.IsEmpty())
+                        layer->EraseField(state->specPath, field);
+                    else
+                        layer->SetField(state->specPath, field, state->previous);
+                    if (!state->hadSpec)
+                        if (const auto spec = layer->GetPrimAtPath(state->specPath))
+                            layer->RemovePrimIfInert(spec);
+                    edited = true;
+                    state->applied = false;
+                }
+                else if (layer) {
+                    const auto prim = stage->GetPrimAtPath(primPath);
+                    const auto specPath = stage->GetEditTarget().MapToSpecPath(primPath);
+                    std::string whyNot;
+                    if (!prim || prim.IsInstanceProxy() || prim.IsInPrototype() || specPath.IsEmpty())
+                        error = QStringLiteral("Cannot edit the selected prim in the current edit target");
+                    else if (!prim.HasAPI(schema)) {
+                        if (!prim.CanApplyAPI(schema, &whyNot))
+                            error = QString::fromStdString(whyNot);
+                        else {
+                            state->specPath = specPath;
+                            state->hadSpec = bool(layer->GetPrimAtPath(specPath));
+                            state->previous = layer->GetField(specPath, field);
+                            edited = state->applied = prim.ApplyAPI(schema);
+                            if (!edited)
+                                error = QStringLiteral("Could not apply the API schema");
+                        }
+                    }
+                }
+            }
+            command::queueToSession(session, [session, primPath, edited, error, undo]() {
+                using Status = Session::Notify::Status;
+                command::finishDeferred(session,
+                                        error.isEmpty()
+                                            ? (undo ? "API schema application undone" : "API schema applied")
+                                            : error,
+                                        edited ? QList<SdfPath> { primPath } : QList<SdfPath> {},
+                                        error.isEmpty() ? Status::Success : Status::Error);
+            });
+        });
+    };
+    return Command([run](Session* session) { run(session, false); }, [run](Session* session) { run(session, true); });
+}
 
 namespace {
     using command::appendError;
@@ -851,6 +922,28 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
                                         errors.append(
                                             QString("empty attribute value: %1").arg(pathText(attributePath)));
                                         continue;
+                                    }
+                                    // Python numbers arrive as int64/double. USD expects the exact property type.
+                                    const auto type = attr.GetTypeName();
+                                    if (type == SdfValueTypeNames->Int && value.IsHolding<int64_t>()) {
+                                        const auto number = value.UncheckedGet<int64_t>();
+                                        if (number < std::numeric_limits<int>::min()
+                                            || number > std::numeric_limits<int>::max()) {
+                                            errors.append(
+                                                QString("Integer is out of range: %1").arg(pathText(attributePath)));
+                                            continue;
+                                        }
+                                        item.nextValue = VtValue(static_cast<int>(number));
+                                    }
+                                    if (type == SdfValueTypeNames->Float && value.IsHolding<double>()) {
+                                        const auto number = value.UncheckedGet<double>();
+                                        if (!std::isfinite(number)
+                                            || std::abs(number) > std::numeric_limits<float>::max()) {
+                                            errors.append(
+                                                QString("Float is out of range: %1").arg(pathText(attributePath)));
+                                            continue;
+                                        }
+                                        item.nextValue = VtValue(static_cast<float>(number));
                                     }
                                     item.specPath = state->target.MapToSpecPath(attributePath);
                                     if (item.specPath.IsEmpty()) {

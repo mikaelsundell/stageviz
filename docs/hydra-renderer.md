@@ -7,7 +7,8 @@ geometry and light edits. The editing viewport uses Storm.
 ## RenderMan IPR
 
 1. Install RenderMan Pro Server and configure a valid license.
-2. On Windows, build Stageviz in Release with the RenderMan 27.3 SDK present.
+2. On Windows, build Stageviz with `build_app.bat Release` or
+   `build_app.bat release-debug` with the RenderMan 27.3 SDK present.
    The [normal and standalone build instructions](../support/prman/README.md)
    cover building against Stageviz's OpenUSD 25.11 installation.
    For a full OpenUSD build, enable `PXR_BUILD_PRMAN_PLUGIN` and set
@@ -22,13 +23,61 @@ geometry and light edits. The editing viewport uses Storm.
    RenderMan Pro Server and asks for the installation folder otherwise. You can
    rename the shelf item to **RenderMan IPR**.
 
-The preview displays the CPU render delegate's color AOV and follows the active
-viewport's Light menu. Camera light, scene lights, dome light, dome background,
+The **AOV** and **Channel** menus select the output and displayed components.
+Use the mouse wheel to zoom around the pointer, left-drag a rectangle to zoom
+to that area, middle-drag to pan, and **A** to fit the image. Click **Runtime** in the status bar to
+see the host runtime, OpenUSD and Qt versions, delegate library, and RenderMan installation.
+
+The preview follows the active viewport's Light menu. Camera light, scene lights, dome light, dome background,
 and the selected HDRI update live. Ambient occlusion is a screen-space preview
 effect for delegates that expose a float depth AOV. The preview follows the
 replacement stage after New or Open. Hydra scene synchronization and frame
 readback run on the application thread. The preview copies its pixels before
 returning them to Python.
+
+### Color management
+
+The live IPR refreshes automatically after changes to **Display → Color**.
+Use **Save EXR** while viewing Beauty to save the latest scene-linear RGBA frame
+as full-float OpenEXR with the delegate's alpha and highlight values.
+
+**Attributes** follows the selected prim and shows its available RenderMan API schemas.
+You can apply an available schema and edit supported scalar
+attributes through Stageviz undoable commands. Select a camera and choose
+**Render Through Selected Camera** to see its RenderMan camera settings in the IPR.
+Use **Use Viewport Camera** to return to viewport framing.
+Select a USD RenderSettings prim and choose **Render Using Selected Settings** to
+use its resolution, camera relationship, and RenderMan **Min Samples** and
+**Max Samples**. An explicitly
+chosen camera takes precedence. Large resolutions are scaled to the IPR's
+2048-pixel limit with the aspect ratio preserved.
+For a light, apply `PxrAttributesAPI` and set **Camera Visibility** to false to
+hide the emitter from primary camera rays while keeping its lighting contribution.
+
+The viewport and RenderMan beauty preview use Stageviz's scene-linear Rec.709
+display input and the sRGB display from its bundled OCIO ACES Studio config. Exposure
+scales the scene-linear RGB first, the selected OCIO view maps that result to
+the display, and viewing gamma is applied last. The default **Un-tone-mapped**
+view applies the display encoding. The **ACES SDR** view also rolls off bright
+highlights. The Raw view bypasses the OCIO
+view while retaining exposure and gamma. The viewport applies these operations
+on the GPU. IPR keeps its floating-point beauty values on the CPU until the
+final conversion to an 8-bit Qt image. Alpha and data AOVs use diagnostic
+display mappings independently of the OCIO view.
+
+MaterialX and other shading networks produce scene values upstream of the
+display transform. Use the appropriate input color space for color textures
+and raw sampling for data such as normals, roughness, and masks. Numeric
+parameters enter the shader in their authored units, and color parameters are
+linear shader inputs. Changing the view, exposure, or gamma changes presentation
+only. This leaves authored shader values and texture metadata intact. The
+material browser's rendered swatches use the selected OCIO view with neutral
+exposure and gamma. Storm and RenderMan can still produce different lighting,
+shading, and texture results before display.
+
+For MaterialX in the bundled OpenUSD 25.11 RenderMan delegate, use a
+**MaterialX Standard Surface** terminal. This delegate has no translation
+adapter for a MaterialX OpenPBR Surface terminal, which can fall back to gray.
 
 ## Discovery
 
@@ -83,7 +132,7 @@ explicit IPC/synchronization design.
 ## Subsequent implementation phases
 
 Future work includes moving scene synchronization and buffer reads to a worker,
-adding renderer settings and AOVs, preserving floating-point buffers for
+adding renderer settings and custom render outputs, preserving floating-point buffers for
 export, and adding XPU support. A paused or manually refreshed render session
 will need an isolated scene snapshot.
 

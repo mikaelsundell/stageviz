@@ -212,8 +212,11 @@ public:
         QPoint mousepos;
         QTimer navigationTimer;
         QTimer displayModeWarmupTimer;
+        QTimer materialStatusPaintTimer;
         bool warmupWaitingForSwap = false;
         bool renderDeviceRetryScheduled = false;
+        bool hasPresentedStage = false;
+        bool showingMaterialStatus = false;
         ViewportSceneCounts cachedSceneTotals;
         ViewportSceneCounts cachedSelectedTotals;
         bool selectedTotalsDirty = true;
@@ -284,6 +287,9 @@ ViewportWidgetPrivate::init()
             d.displayModeWarmupTimer.start();
     });
     connect(&d.displayModeWarmupTimer, &QTimer::timeout, this, &ViewportWidgetPrivate::warmDisplayModes);
+    d.materialStatusPaintTimer.setSingleShot(true);
+    d.materialStatusPaintTimer.setInterval(32);
+    connect(&d.materialStatusPaintTimer, &QTimer::timeout, d.glwidget, qOverload<>(&QWidget::update));
     if (QApplication* application = qApp)
         application->installEventFilter(this);
     d.count = 0;
@@ -505,6 +511,9 @@ void
 ViewportWidgetPrivate::close()
 {
     d.displayModeWarmupTimer.stop();
+    d.materialStatusPaintTimer.stop();
+    d.hasPresentedStage = false;
+    d.showingMaterialStatus = false;
     d.warmupWaitingForSwap = false;
     d.selectionTool->reset();
 
@@ -594,11 +603,22 @@ ViewportWidgetPrivate::paintGL(bool viewportPaint)
     d.warmupWaitingForSwap = !d.navigating && d.renderEngine->hasDeferredDisplayModeWarmup();
     d.renderPerformanceMs = renderTimer.nsecsElapsed() / 1e6;
     const bool converged = d.renderEngine->isConverged();
+    const auto pending = qulonglong(d.renderEngine->pendingMaterialCount());
+    const bool showBeforeNextDraw = viewportPaint && pending && d.hasPresentedStage && !d.showingMaterialStatus;
+    if (showBeforeNextDraw) {
+        d.showingMaterialStatus = true;
+        // Give the status bar a chance to paint before a cold link blocks this thread.
+        d.materialStatusPaintTimer.start();
+    }
+    if (converged && viewportPaint) {
+        d.hasPresentedStage = true;
+        d.showingMaterialStatus = false;
+    }
     d.glwidget->setProperty("renderConverged", converged);
-    d.glwidget->setProperty("pendingMaterials", qulonglong(d.renderEngine->pendingMaterialCount()));
-    Q_EMIT d.glwidget->renderProgress(qulonglong(d.renderEngine->pendingMaterialCount()),
-                                      qulonglong(d.renderEngine->materialCount()), converged, timer.elapsed());
-    if (!converged)
+    d.glwidget->setProperty("pendingMaterials", pending);
+    Q_EMIT d.glwidget->renderProgress(pending, qulonglong(d.renderEngine->materialCount()), converged, timer.elapsed(),
+                                      showBeforeNextDraw);
+    if (!converged && !d.materialStatusPaintTimer.isActive())
         d.glwidget->update();
     d.count++;
 
@@ -1121,6 +1141,9 @@ ViewportWidgetPrivate::updateStage(UsdStageRefPtr stage)
 {
     SignalGuard::Scope guard(this);
     if (d.stage != stage) {
+        d.materialStatusPaintTimer.stop();
+        d.hasPresentedStage = false;
+        d.showingMaterialStatus = false;
         d.renderPerformanceMs = 0.0;
         resetFrameRate();
     }
@@ -2261,6 +2284,8 @@ ViewportWidget::paintGL()
 void
 ViewportWidget::paintEvent(QPaintEvent* event)
 {
+    if (p->d.materialStatusPaintTimer.isActive())
+        return;
     if (!p->d.renderEngine || p->d.renderEngine->tryWithRenderDevice(QOpenGLWidget::context(), [this, event]() {
             QOpenGLWidget::paintEvent(event);
         }))

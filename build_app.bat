@@ -33,7 +33,7 @@ goto parse_args
 :done_parse_args
 
 if "%build_type%"=="" (
-    echo Invalid build type: Please specify 'Debug', 'Release', or 'All'
+    echo Invalid build type: Please specify 'Debug', 'Release', 'release-debug', or 'All'
     cd /d "%original_dir%"
     exit /b 1
 )
@@ -42,13 +42,9 @@ setlocal enabledelayedexpansion
 cls
 
 REM validate build type
-if /I not "%build_type%"=="Debug" (
-    if /I not "%build_type%"=="Release" (
-        if /I not "%build_type%"=="All" (
-            echo Invalid build type: %build_type% ^(use 'Debug', 'Release', or 'All'^)
-            goto :error
-        )
-    )
+if /I not "%build_type%"=="Debug" if /I not "%build_type%"=="Release" if /I not "%build_type%"=="release-debug" if /I not "%build_type%"=="All" (
+    echo Invalid build type: %build_type% ^(use 'Debug', 'Release', 'release-debug', or 'All'^)
+    goto :error
 )
 
 if "%skip_build%"=="1" if "%deploy%"=="0" (
@@ -147,13 +143,22 @@ exit /b 1
 :build_stageviz
 set "current_build_type=%~1"
 set "build_dir=%app_dir%build.%current_build_type%"
+set "release_debug=OFF"
+if /I "%current_build_type%"=="release-debug" (
+    set "current_build_type=RelWithDebInfo"
+    set "release_debug=ON"
+    if not exist "%THIRDPARTY_DIR%\cmake\pxrTargets-release.cmake" (
+        echo release-debug requires THIRDPARTY_DIR set to the x64 Release dependency prefix. 1>&2
+        exit /b 1
+    )
+)
 if "%skip_build%"=="1" goto :deploy_existing_stageviz
 
 echo Building stageviz for %current_build_type% using %cmake_generator%
 echo -------------------------------------------------------
 
-if exist "%build_dir%" rmdir /s /q "%build_dir%"
-mkdir "%build_dir%"
+if "%release_debug%"=="OFF" if exist "%build_dir%" rmdir /s /q "%build_dir%"
+if not exist "%build_dir%" mkdir "%build_dir%"
 
 pushd "%build_dir%"
 if errorlevel 1 (
@@ -179,7 +184,7 @@ if "%deploy%"=="1" (
     echo Deployment enabled
 )
 
-"%cmake_exe%" .. -G "%cmake_generator%" %cmake_instance% -DCMAKE_MODULE_PATH="%cmake_dir%modules" -DCMAKE_PREFIX_PATH="%cmake_thirdparty_dir%" -DDEPLOY_BUILD=%deploy_build%
+"%cmake_exe%" .. -G "%cmake_generator%" %cmake_instance% -DCMAKE_MODULE_PATH="%cmake_dir%modules" -DCMAKE_PREFIX_PATH="%cmake_thirdparty_dir%" -DDEPLOY_BUILD=%deploy_build% -DSTAGEVIZ_RELEASE_DEBUG=%release_debug%
 if errorlevel 1 (
     popd
     goto :error
@@ -246,7 +251,7 @@ set "copy_dirs=%prefix_plugin_usd%|plugin\usd|plugins;%prefix_usd_root%|usd;%pyt
 set "copy_dirs=%copy_dirs%;%app_dir%support\fileformats|support\fileformats;%app_dir%support\python|support\python"
 set "external_dlls="
 set "hdprman_dir=%build_dir%\%current_build_type%\plugin\usd\hdprman"
-if /I "%current_build_type%"=="Release" if exist "%hdprman_dir%\hdPrmanLoader.dll" (
+if /I not "%current_build_type%"=="Debug" if exist "%hdprman_dir%\hdPrmanLoader.dll" (
     echo Including the built RenderMan Hydra delegate
     set "copy_dirs=!copy_dirs!;%hdprman_dir%|plugin\usd\hdprman|plugins"
     set "deploy_search_paths=!deploy_search_paths!;%hdprman_dir%"

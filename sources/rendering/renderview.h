@@ -244,7 +244,7 @@ Q_SIGNALS:
      * @brief
      * Forwards remaining material preparation and viewport convergence.
      */
-    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed);
+    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed, bool showImmediately = false);
 
     /**
      * @brief Forwarded when a visible-prim capture has finished.

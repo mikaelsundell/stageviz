@@ -945,6 +945,10 @@ the composed layer stack, so retain their identifier before muting.
 Property-path arguments must be valid USD property paths. Commands author default
 values in the active edit target; time-sampled authoring is not exposed here.
 
+`apply_api_schema(prim_path, schema_identifier) -> None`
+: Apply a registered single-apply USD API schema to an editable prim. The command
+  checks the schema's application rules and restores the edit-layer opinion on undo.
+
 `add_attributes(prim_paths, name, type_name, custom=False) -> None`
 : Add an attribute on each target without overwriting existing properties.
   `name` is a valid namespaced identifier, e.g. `user:rating`; `type_name` is a
@@ -1606,7 +1610,7 @@ instances on the Stageviz application thread.
   compatibility, devices or licensing. No stage or selection edits occur and no
   new module constants are introduced. See [Hydra rendering](../../docs/hydra-renderer.md).
 
-`render_frame(width, height, fit_resolution=False) -> tuple | None`
+`render_frame(width, height, fit_resolution=False, aov="color", channel="rgb", camera_path="", settings_path="") -> tuple | None`
 : Advance the renderer using the active Stageviz stage and viewport camera. The
   default fits the camera's aspect ratio within the requested dimensions. Pass
   `True` as the third positional argument to render at the exact requested size,
@@ -1615,7 +1619,32 @@ instances on the Stageviz application thread.
   `(width, height, pixels, converged)`, with immutable, tightly packed,
   native-endian Qt RGB32 bytes for a display preview. `None` means the frame
   is pending, the stage is busy, or there is no stage. Poll from a Qt timer in
-  an interactive tool.
+  an interactive tool. Use the tokens returned by `available_aovs()` and
+  `available_channels()` to select an output. The color output uses the viewport
+  exposure, OCIO view and gamma. Alpha and data AOVs are displayed without
+  those adjustments. When switching outputs, an unavailable channel falls
+  back to displaying the full output.
+  Pass an absolute `camera_path` to render through an authored USD Camera,
+  including its RenderMan camera schemas. Pass `settings_path` to activate a USD
+  RenderSettings prim for the preview. The explicit frame size still controls the buffer.
+
+`save_linear_exr(filename) -> None`
+: Export the latest floating-point Beauty buffer as full-float scene-linear RGBA.
+  Uses the full Beauty output regardless of preview channel. Exposure, viewing
+  gamma, OCIO view and preview overlays are excluded. Call on the application thread.
+
+`available_aovs() -> list[str]`
+: Return the output tokens the delegate advertises. Before initialization the
+  list contains only `color`. An unsupported output raises `ValueError` when requested.
+
+`available_channels() -> list[str]`
+: Return the channel tokens for the last available output buffer. RGBA offers
+  `rgb`, `r`, `g`, `b` and `a`. Scalar buffers offer `value`.
+
+`runtime_info() -> dict`
+: Static method returning the Stageviz host's `configuration`, `runtime`,
+  `qt_version`, and the OpenUSD `usd_version` tuple. Windows RenderMan IPR
+  requires the Release MSVC runtime.
 
 `close() -> None`
 : Release the renderer and its stage references. Calling again is safe.

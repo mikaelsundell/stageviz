@@ -1308,6 +1308,21 @@ PyCommand_addAttributes(PyObject*, PyObject* args, PyObject* kwargs)
 }
 
 static PyObject*
+PyCommand_applyApiSchema(PyObject*, PyObject* args)
+{
+    const char* path = nullptr;
+    const char* schema = nullptr;
+    if (!PyArg_ParseTuple(args, "ss:apply_api_schema", &path, &schema))
+        return nullptr;
+    const SdfPath primPath(path);
+    if (!primPath.IsAbsolutePath() || !primPath.IsPrimPath() || !schema[0]) {
+        PyErr_SetString(PyExc_ValueError, "Expected an absolute prim path and schema identifier");
+        return nullptr;
+    }
+    return runCommand(applyApiSchema(primPath, TfToken(schema)));
+}
+
+static PyObject*
 PyCommand_removeAttributes(PyObject*, PyObject* args)
 {
     PyObject* pyPaths = nullptr;
@@ -1836,6 +1851,7 @@ static PyMethodDef PyCommand_methods[] = {
       "Create an Xform and group selected siblings under it, including a single selected sibling." },
     { "move_path", reinterpret_cast<PyCFunction>(PyCommand_movePath), METH_VARARGS | METH_KEYWORDS,
       "Move paths. Optional keyword arguments: insert_index, preserve_world_transform." },
+    { "apply_api_schema", PyCommand_applyApiSchema, METH_VARARGS, "Apply a registered single-apply USD schema." },
     { "add_attributes", reinterpret_cast<PyCFunction>(PyCommand_addAttributes), METH_VARARGS | METH_KEYWORDS,
       "Add USD attributes to prim paths: prim_paths, name, type_name, custom=False." },
     { "remove_attributes", reinterpret_cast<PyCFunction>(PyCommand_removeAttributes), METH_VARARGS,

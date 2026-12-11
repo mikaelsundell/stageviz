@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <memory>
 
 namespace stageviz {
@@ -40,7 +41,7 @@ public:
     static QList<Plugin> availableRenderers();
 
     /**
-     * @brief Owns a preview image copied from the renderer's color buffer.
+     * @brief Owns a display image copied from the selected renderer output.
      */
     struct Frame {
         QImage image;
@@ -63,15 +64,38 @@ public:
      * @brief Advances the preview using the current stage and viewport camera.
      *
      * Call on the application thread. An empty frame lets the caller retry
-     * when scene edits finish or a color buffer first becomes available.
+     * when scene edits finish or an output buffer first becomes available.
      *
      * @param session Current Stageviz session.
      * @param width Requested preview width.
      * @param height Requested preview height.
      * @param fitResolution Expand the camera framing to fill the requested resolution.
+     * @param output Renderer output token.
+     * @param channel Preview channel. Unavailable channels fall back to the full output.
+     * @param cameraPath Optional authored USD camera instead of the viewport free camera.
+     * @param settingsPath Optional authored USD RenderSettings prim.
      * @return Owned image and convergence state.
      */
-    Frame renderFrame(Session& session, int width, int height, bool fitResolution = false);
+    Frame renderFrame(Session& session, int width, int height, bool fitResolution = false,
+                      const QString& output = QStringLiteral("color"), const QString& channel = QStringLiteral("rgb"),
+                      const QString& cameraPath = {}, const QString& settingsPath = {});
+
+    /**
+     * @brief Writes the last beauty buffer as a full-float scene-linear RGBA OpenEXR.
+     *
+     * @param filename Destination EXR path.
+     */
+    void saveLinearExr(const QString& filename) const;
+
+    /**
+     * @brief Returns output tokens advertised by the delegate after its first render.
+     */
+    QStringList availableAovs() const;
+
+    /**
+     * @brief Returns the preview channels of the last available output buffer.
+     */
+    QStringList availableChannels() const;
 
 private:
     class Private;

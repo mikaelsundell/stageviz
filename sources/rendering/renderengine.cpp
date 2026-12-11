@@ -1536,7 +1536,11 @@ RenderEngine::Private::makeRenderTaskParams(const SdfPathVector& renderPaths, co
             }
         }
     }
-    renderTaskParams.prepareSelection = !d.captureObjectsRequested && d.contextMode == ContextMode::Current
+    // MaterialX prepares only the passes it needs to draw. A speculative ID
+    // warmup draws the full document and can link expensive shader variants
+    // again after a resize or population change.
+    renderTaskParams.prepareSelection = !d.hasMaterialX && !d.captureObjectsRequested
+                                        && d.contextMode == ContextMode::Current
                                         && d.settings.aov == HdAovTokens->color;
     renderTaskParams.sceneIds.enabled = renderTaskParams.prepareSelection || renderTaskParams.selectionOutline.enabled
                                         || renderTaskParams.captureVisible || renderTaskParams.captureElementId

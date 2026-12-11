@@ -4,7 +4,6 @@
 
 #include "rendertask.h"
 #include "perfscope.h"
-#include "renderresources.h"
 #include <QScopeGuard>
 #include <algorithm>
 #include <cmath>
@@ -499,6 +498,8 @@ public:
             return false;
 
         configure();
+        if (!m_selectionOnly)
+            syncMembership(false, 0);
         return true;
     }
 
@@ -516,6 +517,7 @@ public:
         if (!enabled() || !m_renderPass || !m_renderPassState)
             return {};
 
+        PerfScope scope(m_selectionOnly ? "selection.id_draw" : "selection.scene_id_draw");
         m_renderPassState->SetAovBindings(m_aovBindings);
         m_renderPass->Execute(m_renderPassState, m_settings.renderTags);
         return textureHandle(0);
@@ -576,47 +578,12 @@ public:
         SceneIdSettings selectedSettings = settings;
         selectedSettings.roots = warmup ? settings.roots : m_passRoots;
         selectedSettings.enabled = settings.enabled && (warmup || !m_passRoots.empty());
-        const bool unfiltered = instances.empty() && !warmup;
-        static const TfToken selectionShaderPath(
-            renderresources::path(QStringLiteral("SelectionId.glslfx")).toStdString());
-        if (!sync(selectedSettings, selectionShaderPath))
+        if (!sync(selectedSettings, scene.m_sceneIdShaderPath))
             return false;
-        if (m_renderPassState) {
-            auto registry = std::static_pointer_cast<HdStResourceRegistry>(m_renderIndex->GetResourceRegistry());
-            static const TfToken membership("stagevizSelection");
-            // A dedicated buffer keeps indices independent of aggregation offsets.
-            // Membership updates do not create shader variants.
-            const bool initialize = !m_membershipRange;
-            if (initialize) {
-                PerfScope scope("selection.membership.create");
-                HdBufferSpecVector specs { HdBufferSpec(membership, HdTupleType { HdTypeInt32, 1 }) };
-                m_membershipRange
-                    = registry->AllocateSingleBufferArrayRange(HdTokens->drawingShader, specs,
-                                                               HdBufferArrayUsageHintBitsStorage
-                                                                   | HdBufferArrayUsageHintBitsSizeVarying);
-            }
-            if (initialize || unfiltered != m_membershipUnfiltered
-                || (!unfiltered && m_membershipEntries != m_passEntries)) {
-                const size_t required = unfiltered ? 1 : 1 + m_passEntries.size() * 2;
-                m_membershipCapacity = std::max(
-                    { m_membershipCapacity, required,
-                      size_t(1) + 2 * static_cast<size_t>(std::max(256, scene.idCapacity())) });
-                VtIntArray values(m_membershipCapacity, 0);
-                values[0] = unfiltered ? -1 : static_cast<int>(m_passEntries.size());
-                for (size_t i = 0; !unfiltered && i < m_passEntries.size(); ++i) {
-                    values[1 + i * 2] = m_passEntries[i].first;
-                    values[2 + i * 2] = m_passEntries[i].second;
-                }
-                registry->AddSource(m_membershipRange, std::make_shared<HdVtBufferSource>(membership, VtValue(values)));
-                m_membershipEntries = m_passEntries;
-                m_membershipUnfiltered = unfiltered;
-            }
-            auto* state = static_cast<HdStRenderPassState*>(m_renderPassState.get());
-            if (!m_membershipBound) {
-                state->GetRenderPassShader()->AddBufferBinding(
-                    HdStBindingRequest(HdStBinding::SSBO, membership, m_membershipRange, false));
-                m_membershipBound = true;
-            }
+        if (selectedSettings.enabled) {
+            const bool filterInstances = !instances.empty() || warmup;
+            const int idCapacity = filterInstances ? scene.idCapacity() : 0;
+            syncMembership(filterInstances, idCapacity);
         }
         return true;
     }
@@ -1058,6 +1025,45 @@ public:
     bool enabled() const { return m_settings.enabled && m_settings.size[0] > 0 && m_settings.size[1] > 0; }
 
 private:
+    void syncMembership(bool filterInstances, int idCapacity)
+    {
+        const bool unfiltered = !filterInstances;
+        auto registry = std::static_pointer_cast<HdStResourceRegistry>(m_renderIndex->GetResourceRegistry());
+        static const TfToken membership("stagevizSelection");
+        // A dedicated buffer keeps indices independent of aggregation offsets.
+        // Membership updates do not create shader variants.
+        const bool initialize = !m_membershipRange;
+        if (initialize) {
+            PerfScope scope("selection.membership.create");
+            HdBufferSpecVector specs { HdBufferSpec(membership, HdTupleType { HdTypeInt32, 1 }) };
+            m_membershipRange = registry->AllocateSingleBufferArrayRange(HdTokens->drawingShader, specs,
+                                                                         HdBufferArrayUsageHintBitsStorage
+                                                                             | HdBufferArrayUsageHintBitsSizeVarying);
+        }
+        if (initialize || unfiltered != m_membershipUnfiltered
+            || (!unfiltered && m_membershipEntries != m_passEntries)) {
+            const size_t required = unfiltered ? 1 : 1 + m_passEntries.size() * 2;
+            const size_t reserved = idCapacity > 0 ? 1 + 2 * static_cast<size_t>(std::max(256, idCapacity)) : 1;
+            m_membershipCapacity = std::max({ m_membershipCapacity, required, reserved });
+            VtIntArray values(m_membershipCapacity, 0);
+            // Both passes share the program. The full scene skips the selection-only alpha and membership tests.
+            values[0] = m_selectionOnly ? (unfiltered ? -1 : static_cast<int>(m_passEntries.size())) : -2;
+            for (size_t i = 0; !unfiltered && i < m_passEntries.size(); ++i) {
+                values[1 + i * 2] = m_passEntries[i].first;
+                values[2 + i * 2] = m_passEntries[i].second;
+            }
+            registry->AddSource(m_membershipRange, std::make_shared<HdVtBufferSource>(membership, VtValue(values)));
+            m_membershipEntries = m_passEntries;
+            m_membershipUnfiltered = unfiltered;
+        }
+        auto* state = static_cast<HdStRenderPassState*>(m_renderPassState.get());
+        if (!m_membershipBound) {
+            state->GetRenderPassShader()->AddBufferBinding(
+                HdStBindingRequest(HdStBinding::SSBO, membership, m_membershipRange, false));
+            m_membershipBound = true;
+        }
+    }
+
     void appendVisibleIds(std::unordered_set<uint64_t>& visibleIds)
     {
         if (m_aovBuffers.size() < 2 || !m_aovBuffers[0] || !m_aovBuffers[1])
@@ -1517,7 +1523,9 @@ RenderTask::Prepare(HdTaskContext* ctx, HdRenderIndex* renderIndex)
         && (m_selectionWarmup || m_params.selectionOutline.enabled || m_params.captureVisible || m_params.captureGpuPick
             || m_params.captureElementId || m_params.captureObjects))
         m_sceneIdPass->prepare(renderIndex);
-    const int maskCapacity = m_params.prepareSelection && m_sceneIdPass ? m_sceneIdPass->idCapacity() : 0;
+    const int maskCapacity = m_sceneIdPass && (m_params.prepareSelection || m_params.selectionOutline.enabled)
+                                 ? m_sceneIdPass->idCapacity()
+                                 : 0;
     if (m_params.selectionOutline.enabled && m_sceneIdPass && m_shader) {
         std::vector<std::pair<int32_t, int32_t>> selectedInstances;
         const std::vector<int32_t>& ids

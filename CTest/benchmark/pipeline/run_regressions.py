@@ -334,10 +334,15 @@ def run(args):
                         timeout = 120
                     result=app.python(code, timeout=timeout)
                     after=app.oracle()
-                    if name == 'testhydrarenderer' and os.environ.get('STAGEVIZ_TEST_HYDRA_RENDERER'):
+                    preview_renderer = os.environ.get('STAGEVIZ_TEST_HYDRA_RENDERER')
+                    if name == 'testhydrarenderer' and preview_renderer:
                         after['prims'] = app.tool('stageviz_list_prims', {'path': '/', 'maxDepth': 2, 'limit': 30})
                         paths = {p['path'] for p in json.loads(after['prims']['result']['content'][0]['text'])['prims']}
-                        assert {'/IprCube', '/IprLight'}.issubset(paths), paths
+                        if preview_renderer == 'HdPrmanLoaderRendererPlugin':
+                            assert '/IprReplacement' in paths, paths
+                            assert not paths.intersection({'/IprCube', '/IprLight', '/IprHighlightMaterial'}), paths
+                        else:
+                            assert {'/IprCube', '/IprLight'}.issubset(paths), paths
                     if name == 'testmultifileimports' and label != 'cleanup':
                         after['prims'] = app.tool('stageviz_list_prims', {'path': '/', 'maxDepth': 3, 'limit': 100})
                         paths = {p['path'] for p in json.loads(after['prims']['result']['content'][0]['text'])['prims']}

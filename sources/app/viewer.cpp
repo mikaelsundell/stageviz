@@ -229,7 +229,7 @@ public Q_SLOTS:
     void updatePreserveState(bool enabled);
     void updateMaterialMode(ViewState::MaterialMode mode);
     void captureReady(qint64 elapsed);
-    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed);
+    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed, bool showImmediately);
     void showRenderStatus(const QString& message, int timeout = 0);
     void updateRenderStatus();
     void resetRenderStatus();
@@ -275,6 +275,7 @@ public:
         qulonglong pendingMaterials = 0;
         qulonglong totalMaterials = 0;
         bool renderCompiling = false;
+        bool showMaterialAssignmentStatus = false;
         bool statusPriority = false;
         QStringList arguments;
         QStringList recentFiles;
@@ -3166,7 +3167,7 @@ ViewerPrivate::captureReady(qint64 elapsed)
 }
 
 void
-ViewerPrivate::renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed)
+ViewerPrivate::renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed, bool showImmediately)
 {
     if (!session()->stage()) {
         resetRenderStatus();
@@ -3183,7 +3184,15 @@ ViewerPrivate::renderProgress(qulonglong pending, qulonglong total, bool ready, 
             d.renderStatusDelay.start();
         }
         d.pendingMaterials = pending;
-        d.totalMaterials = std::max({ d.totalMaterials, total, pending });
+        if (showImmediately) {
+            d.showMaterialAssignmentStatus = true;
+            d.totalMaterials = pending;
+            d.renderStatusDelay.stop();
+        }
+        if (d.showMaterialAssignmentStatus)
+            d.totalMaterials = std::max(d.totalMaterials, pending);
+        else
+            d.totalMaterials = std::max({ d.totalMaterials, total, pending });
         if (!d.renderStatusDelay.isActive())
             updateRenderStatus();
     }
@@ -3192,6 +3201,7 @@ ViewerPrivate::renderProgress(qulonglong pending, qulonglong total, bool ready, 
         const qint64 duration = preparing ? d.renderStatusClock.elapsed() + d.renderFirstFrameMs : elapsed;
         d.renderStatusDelay.stop();
         d.renderCompiling = false;
+        d.showMaterialAssignmentStatus = false;
         if (duration >= kRenderElapsedThresholdMs)
             showRenderStatus(QStringLiteral("Render elapsed: %1 ms").arg(duration), kRenderStatusTimeoutMs);
         else if (preparing && d.renderStatusRevision && d.renderStatusRevision == d.statusRevision)
@@ -3235,6 +3245,7 @@ ViewerPrivate::resetRenderStatus()
 {
     d.renderStatusDelay.stop();
     d.renderCompiling = false;
+    d.showMaterialAssignmentStatus = false;
     d.pendingMaterials = 0;
     d.totalMaterials = 0;
     if (d.renderStatusRevision && d.renderStatusRevision == d.statusRevision)

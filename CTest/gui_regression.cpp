@@ -139,6 +139,8 @@
 #include <pxr/base/tf/errorMark.h>
 #include <pxr/imaging/hgi/blitCmds.h>
 #include <pxr/imaging/hgi/blitCmdsOps.h>
+#include <pxr/imaging/hgi/shaderProgram.h>
+#include <pxr/imaging/hgi/tokens.h>
 #include <pxr/imaging/hgiGL/hgi.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/schema.h>
@@ -551,16 +553,29 @@ materialHandoffApi()
     QOpenGLFramebufferObjectFormat format;
     format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
     QOpenGLFramebufferObject framebuffer(64, 64, format);
-    const auto draw = [&]() {
+    const auto drawImage = [&]() {
         require(framebuffer.bind() && engine.renderToCurrentFramebuffer(true), "render material handoff frame");
         const QImage result = framebuffer.toImage();
         framebuffer.release();
-        return result.pixelColor(32, 32);
+        return result;
     };
+    const auto draw = [&]() { return drawImage().pixelColor(32, 32); };
     for (int i = 0; i < 8; ++i)
         draw();
     const QColor before = draw();
     require(before.red() > before.blue() + 100, "initial material is visibly red");
+    const QImage unselected = drawImage();
+    engine.setSelectionColor(QColor(255, 0, 255));
+    engine.setSecondarySelectionColor(QColor(255, 0, 255));
+    engine.setSelected({ cube.GetPath() });
+    const QImage selected = drawImage();
+    require(selected != unselected, "MaterialX selection presents an outline on demand");
+    engine.setSelected({});
+    require(drawImage() == unselected, "clearing MaterialX selection restores the original image");
+    QFile trace(qEnvironmentVariable("STAGEVIZ_PERF_LOG"));
+    require(trace.open(QIODevice::ReadOnly), "read the MaterialX render trace");
+    require(!trace.readAll().contains("\"phase\":\"selection.warmup\""),
+            "MaterialX selection never warms up a speculative full-scene pass");
     for (const auto& axis : { UsdGeomTokens->z, UsdGeomTokens->y, UsdGeomTokens->z }) {
         require(UsdGeomSetStageUpAxis(stage, axis), "author stage up-axis metadata");
         require(draw() == before && engine.pendingMaterialCount() == 0,
@@ -698,6 +713,36 @@ shaderFunctionCacheApi()
                     && count(cache.statistics(), "shaderCacheEvictions") == 1,
                 "idle retention obeys byte and age limits");
     }
+    if (backend->GetAPIName() == HgiTokens->OpenGL) {
+        stageviz::ShaderCacheHgi cache(backend.get(), { 0, 0, 120, 1, 16 * 1024 * 1024 });
+        auto function = cache.CreateShaderFunction(desc);
+        require(function && function->IsValid(), "compile program cache fixture");
+        const auto identity = cache.activeFunctions();
+        HgiShaderProgramDesc programDesc;
+        programDesc.shaderFunctions = { function };
+        auto first = cache.CreateShaderProgram(programDesc);
+        require(first && first->IsValid(), "link the first OpenGL program");
+        auto concurrent = cache.CreateShaderProgram(programDesc);
+        require(concurrent && concurrent->IsValid() && concurrent != first,
+                "simultaneous clients keep independent GL program state");
+        cache.DestroyShaderProgram(&concurrent);
+        const auto linked = first;
+        cache.DestroyShaderProgram(&first);
+        cache.DestroyShaderFunction(&function);
+        require(count(cache.statistics(), "shaderCacheIdlePrograms") == 1
+                    && count(cache.statistics(), "shaderCacheProgramEvictions") == 1
+                    && cache.containsFunctions(identity),
+                "idle GL program retention is bounded and keeps its shader alive");
+        function = cache.CreateShaderFunction(desc);
+        programDesc.shaderFunctions = { function };
+        programDesc.debugName = "same compiled stages";
+        first = cache.CreateShaderProgram(programDesc);
+        require(first == linked && count(cache.statistics(), "shaderCacheProgramHits") == 1
+                    && count(cache.statistics(), "shaderCacheProgramLinks") == 2,
+                "reusing an idle linked program bypasses the backend linker");
+        cache.DestroyShaderProgram(&first);
+        cache.DestroyShaderFunction(&function);
+    }
     backend->GarbageCollect();
 }
 
@@ -765,6 +810,37 @@ renderPrimitiveSelectionApi()
 }
 
 void
+renderCpuDisplayImageApi()
+{
+    QImage linear(3, 1, QImage::Format_RGBA32FPx4_Premultiplied);
+    auto* row = reinterpret_cast<float*>(linear.scanLine(0));
+    const float pixels[] = { 2, 2, 2, 1, 4, 4, 4, 1, 8, 8, 8, 1 };
+    std::copy(std::begin(pixels), std::end(pixels), row);
+    stageviz::ColorManagementSettings settings;
+    for (const QString& view : stageviz::colorManagementViews())
+        if (view.contains("ACES") && view.contains("SDR"))
+            settings.view = view;
+    require(settings.view.contains("ACES"), "find the configured ACES SDR view");
+    const auto aces = stageviz::colorManagementImage(linear, settings);
+    require(!aces.isNull(), "convert HDR highlights through the CPU ACES display path");
+    require(qRed(aces.pixel(0, 0)) < qRed(aces.pixel(1, 0)) && qRed(aces.pixel(1, 0)) < qRed(aces.pixel(2, 0)),
+            "ACES rolls off three distinct scene-linear HDR highlights");
+
+    settings.view = "Raw";
+    settings.exposure = -3.0f;
+    const auto raw = stageviz::colorManagementImage(linear, settings);
+    require(!raw.isNull(), "convert exposure-adjusted HDR highlights in Raw");
+    require(qRed(raw.pixel(0, 0)) == 64 && qRed(raw.pixel(1, 0)) == 128 && qRed(raw.pixel(2, 0)) == 255,
+            "exposure is applied before quantization and Raw bypasses the OCIO view");
+    settings.gamma = 2.0f;
+    const auto gamma = stageviz::colorManagementImage(linear, settings);
+    require(!gamma.isNull() && qRed(gamma.pixel(0, 0)) == 128 && qRed(gamma.pixel(1, 0)) == 180
+                && qRed(gamma.pixel(2, 0)) == 255,
+            "viewing gamma follows exposure and keeps the final highlight range");
+    require(std::equal(std::begin(pixels), std::end(pixels), row), "display conversion leaves the float source intact");
+}
+
+void
 renderColorManagementApi(bool useOpenGL)
 {
     namespace OCIO = OCIO_NAMESPACE;
@@ -787,6 +863,8 @@ renderColorManagementApi(bool useOpenGL)
         // Include negatives, HDR values, alpha coverage and a neutral gray.
         const std::vector<float> pixels { .18f, .18f, .18f, 1, 0,     0,   0,   1, 1,    1,     1,   1,
                                           4,    .5f,  .02f, 1, -.01f, .1f, .5f, 1, .09f, .045f, .2f, .5f };
+        const QImage linear(reinterpret_cast<const uchar*>(pixels.data()), 6, 1,
+                            QImage::Format_RGBA32FPx4_Premultiplied);
         HgiTextureDesc desc;
         desc.debugName = "Color regression input";
         desc.dimensions = GfVec3i(6, 1, 1);
@@ -818,6 +896,8 @@ renderColorManagementApi(bool useOpenGL)
                     auto blit = hgi->CreateBlitCmds();
                     blit->CopyTextureGpuToCpu(read);
                     hgi->SubmitCmds(blit.get(), HgiSubmitWaitTypeWaitUntilCompleted);
+                    const QImage cpuDisplay = stageviz::colorManagementImage(linear, settings);
+                    require(!cpuDisplay.isNull(), "convert the same float image on the CPU");
                     OCIO::ConstCPUProcessorRcPtr cpu;
                     if (view != "Raw") {
                         auto display = OCIO::DisplayViewTransform::Create();
@@ -839,6 +919,10 @@ renderColorManagementApi(bool useOpenGL)
                                           * alpha;
                             require(std::isfinite(actual[i + c]) && std::abs(actual[i + c] - expected[c]) < .003f,
                                     "OCIO GPU agrees with CPU reference for SDR/HDR/negative/alpha values");
+                            require(std::abs(cpuDisplay.constBits()[i + c]
+                                             - qRound(255.0f * std::clamp(actual[i + c], 0.0f, alpha)))
+                                        <= 1,
+                                    "CPU IPR bytes agree with quantized viewport RGB");
                         }
                         require(std::abs(actual[i + 3] - alpha) < .00001f, "display transform preserves alpha");
                     }
@@ -5758,6 +5842,14 @@ materialRenderStatusApi()
     require(bar->currentMessage().trimmed() == "Render elapsed: 700 ms", "slow single frames report elapsed time");
     view->renderProgress(0, 0, true, 10);
     require(bar->currentMessage().trimmed() == "Render elapsed: 700 ms", "ordinary frames retain the transient timing");
+    view->renderProgress(1, 5, false, 10, true);
+    require(bar->currentMessage().trimmed() == "Preparing materials 0 / 1",
+            "an assignment shows preparation immediately without a scene-wide count");
+    view->renderProgress(0, 5, false, 10);
+    require(bar->currentMessage().trimmed() == "Preparing materials 1 / 1",
+            "assignment preparation stays visible until the viewport converges");
+    view->renderProgress(0, 5, true, 10);
+    require(bar->currentMessage().trimmed() == "Ready", "a finished assignment clears preparation status");
     stageviz::session()->notifyStatus(stageviz::Session::Notify::Status::Error, "Render status test error");
     const auto error = bar->currentMessage();
     const auto style = bar->styleSheet();
@@ -7305,7 +7397,7 @@ main(int argc, char** argv)
 {
     std::unique_ptr<QTemporaryDir> selectionTrace;
     if (argc == 2
-        && (std::string(argv[1]) == "render_coincident_selection_api"
+        && (std::string(argv[1]) == "render_coincident_selection_api" || std::string(argv[1]) == "material_handoff_api"
             || std::string(argv[1]) == "render_display_mode_warmup_api"
             || std::string(argv[1]) == "material_swatch_color_view_api"
             || std::string(argv[1]) == "material_preview_worker_api"
@@ -7372,6 +7464,7 @@ main(int argc, char** argv)
         { "render_coincident_selection_api", renderCoincidentSelectionApi },
         { "render_display_mode_warmup_api", renderDisplayModeWarmupApi },
         { "render_color_management_api", []() { renderColorManagementApi(false); } },
+        { "render_cpu_display_image_api", renderCpuDisplayImageApi },
         { "render_color_management_gl_api", []() { renderColorManagementApi(true); } },
         { "renderengine_hdri_api", renderEngineHdriApi },
         { "material_browser_api", materialBrowserApi },
