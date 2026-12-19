@@ -58,7 +58,13 @@ if(NOT EXISTS "${OPENUSD_SOURCE_DIR}/third_party/renderman-27/plugin/hdPrman/fra
     message(FATAL_ERROR "OpenUSD 25.11 RenderMan sources not found at ${OPENUSD_SOURCE_DIR}. Set OPENUSD_SOURCE_DIR to the matching source tree.")
 endif()
 message(STATUS "hdPrman: using OpenUSD sources at ${OPENUSD_SOURCE_DIR}")
-set(RENDERMAN_LOCATION "$ENV{RMANTREE}" CACHE PATH "RenderMan Pro Server 27.3 installation")
+set(RENDERMAN_LOCATION "" CACHE PATH "Optional RenderMan Pro Server SDK location")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/FindRenderMan.cmake")
+stageviz_find_renderman_sdk(renderman_sdk renderman_sdk_version)
+if(NOT renderman_sdk)
+    message(FATAL_ERROR "Install the RenderMan Pro Server 28.0 or 27.3 SDK or set RENDERMAN_LOCATION.")
+endif()
+set(RENDERMAN_LOCATION "${renderman_sdk}")
 
 foreach(input_root IN ITEMS OPENUSD_ROOT OPENUSD_SOURCE_DIR RENDERMAN_LOCATION)
     if(NOT IS_DIRECTORY "${${input_root}}")
@@ -91,10 +97,14 @@ if(NOT hydra_library_type STREQUAL "SHARED_LIBRARY")
 endif()
 
 list(PREPEND CMAKE_MODULE_PATH "${OPENUSD_SOURCE_DIR}/cmake/modules")
+set(LOADPRMAN_LIBRARY "${RENDERMAN_LOCATION}/lib/libloadprman.lib")
+set(PRMAN_LIBRARY "${RENDERMAN_LOCATION}/lib/libprman.lib")
+set(PRMAN_STATS_LIBRARY "${RENDERMAN_LOCATION}/lib/libstats.lib")
+set(PXRCORE_LIBRARY "${RENDERMAN_LOCATION}/lib/libpxrcore.lib")
+set(RENDERMAN_INCLUDE_DIR "${RENDERMAN_LOCATION}/include")
+set(RENDERMAN_EXECUTABLE "${RENDERMAN_LOCATION}/bin/prman.exe")
 find_package(Renderman REQUIRED MODULE)
-if(NOT RENDERMAN_VERSION STREQUAL "27.3" OR NOT EXISTS "${RENDERMAN_BINARY_DIR}/oslc.exe")
-    message(FATAL_ERROR "Use the RenderMan 27.3 SDK with its OSL compiler.")
-endif()
+message(STATUS "hdPrman: building for RenderMan ${RENDERMAN_VERSION} at ${RENDERMAN_LOCATION}")
 
 set(plugin_source "${OPENUSD_SOURCE_DIR}/third_party/renderman-27/plugin")
 
@@ -114,6 +124,13 @@ add_subdirectory("${plugin_source}/../shaders" shaders)
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/plugInfo.json"
     CONTENT "{ \"Includes\": [\"*/resources/\"] }\n")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/plugInfo.json" DESTINATION plugin/usd)
-install(DIRECTORY "${RENDERMAN_LOCATION}/lib/usd_plugins/usdRiPxr/Resources/"
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/stageviz-renderman-version.txt" CONTENT "@RENDERMAN_VERSION@\n" @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/stageviz-renderman-version.txt" DESTINATION plugin/usd)
+if(RENDERMAN_VERSION VERSION_GREATER_EQUAL 28)
+    set(schema_resources "${RENDERMAN_LOCATION}/lib/usd/schemas/usdRiPxr/resources")
+else()
+    set(schema_resources "${RENDERMAN_LOCATION}/lib/usd_plugins/usdRiPxr/Resources")
+endif()
+install(DIRECTORY "${schema_resources}/"
     DESTINATION plugin/usd/usdRiPxr/resources
     FILES_MATCHING PATTERN "plugInfo.json" PATTERN "*.usda")

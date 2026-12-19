@@ -31,6 +31,7 @@ public:
      * @brief Creates the browser and its owned child widgets.
      */
     explicit MaterialBrowser(QWidget* parent = nullptr);
+
     /**
      * @brief Releases the browser's presentation state.
      */
@@ -40,10 +41,12 @@ public:
      * @brief Replaces the browser entries and updates their presentation.
      */
     void setEntries(const QList<MaterialEntry>& entries);
+
     /**
      * @brief Returns borrowed entry storage, valid until the entries are modified.
      */
     const QList<MaterialEntry>& entries() const;
+
     /**
      * @brief Returns a borrowed entry, or nullptr for an invalid row; mutations may invalidate it.
      */
@@ -53,10 +56,12 @@ public:
      * @brief Returns the source row for a material path, or -1 if absent.
      */
     int rowForMaterialPath(const SdfPath& path) const;
+
     /**
      * @brief Updates the matching entry's material path without authoring USD.
      */
     void remapEntryPath(const SdfPath& oldPath, const SdfPath& newPath);
+
     /**
      * @brief Replaces and refreshes one row; returns false for an invalid row.
      */
@@ -66,6 +71,7 @@ public:
      * @brief Returns selected source-entry indices, independent of the active presentation.
      */
     QList<int> selectedRows() const;
+
     /**
      * @brief Returns copies of the selected material descriptions.
      */
@@ -75,6 +81,7 @@ public:
      * @brief Selects a source-entry row in the active presentation.
      */
     void selectRow(int row);
+
     /**
      * @brief Updates the active presentation to select the supplied source-entry rows.
      */
@@ -89,6 +96,7 @@ public:
      * @brief Switches presentation while retaining the browser's entries.
      */
     void setViewMode(ViewMode mode);
+
     /**
      * @brief Returns the active presentation mode.
      */
@@ -98,6 +106,7 @@ public:
      * @brief Sets the requested preview size in widget pixels.
      */
     void setSwatchSize(int size);
+
     /**
      * @brief Returns the configured preview size in widget pixels.
      */
@@ -107,6 +116,7 @@ public:
      * @brief Applies a text filter to the displayed entries.
      */
     void setFilter(const QString& filter);
+
     /**
      * @brief Returns the current filter text.
      */
@@ -129,6 +139,7 @@ public:
      * @brief Returns the cached preview for a source row.
      */
     QImage swatch(int row) const;
+
     /**
      * @brief Requests missing or stale previews needed by the current presentation.
      */
@@ -139,16 +150,24 @@ Q_SIGNALS:
      * @brief Emitted when following stage selection is enabled or disabled.
      */
     void followChanged(bool enabled);
+
     /**
      * @brief Emitted when the browser selection changes.
      */
     void selectionChanged();
+
     /**
      * @brief Emitted when a material is activated, for example by double-clicking it.
      *
      * MaterialDialog uses this to open or focus a graph tab for the material.
      */
     void materialActivated(const SdfPath& path);
+
+    /**
+     * @brief Emitted when a material drag crosses the drag threshold.
+     */
+    void materialDragStarted();
+
     /**
      * @brief Requests rendering for the supplied source-entry row.
      */
@@ -168,11 +187,12 @@ Q_SIGNALS:
      * controller connections.
      */
     void assignRequested();
+
     /**
      * @brief Requests creation/import of a concrete material type from a context submenu.
      *
      * Supported values are "UsdPreviewSurface", "MaterialXStandardSurface",
-     * "MaterialXOpenPBRSurface", and "MaterialXFile".
+     * "MaterialXOpenPBRSurface", "MaterialXGltfPbr", and "MaterialXFile".
      */
     void createMaterialRequested(const QString& type);
 
@@ -182,10 +202,12 @@ Q_SIGNALS:
      * Retained for empty-space context clicks and the toolbar integration.
      */
     void newMaterialRequested(const QPoint& globalPosition = QPoint());
+
     /**
      * @brief Requests deletion of the selected materials.
      */
     void deleteRequested();
+
     /**
      * @brief Requests renaming the material at path to the supplied name.
      */

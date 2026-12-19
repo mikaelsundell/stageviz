@@ -110,6 +110,13 @@ public:
     void updatePrims(const NoticeBatch& batch);
 
     /**
+     * @brief Filters the displayed property rows by their text.
+     *
+     * @param filter Text to match, or an empty string to show all rows.
+     */
+    void setFilter(const QString& filter);
+
+    /**
      * @brief Updates the tree to reflect the current selection.
      *
      * @param paths Selected prim paths.
@@ -124,8 +131,8 @@ protected:
     /**
      * @brief Shows actions for the property under the cursor.
      *
-     * The menu provides semantic Select for SdfPath-valued rows, Copy Name
-     * and Copy Value, and a Clear submenu for authored values, relationship/
+     * The menu provides semantic Select for SdfPath-valued rows, Copy name
+     * and Copy value, and a Clear submenu for authored values, relationship/
      * connection dependencies (including material bindings), and edit-layer
      * overrides when those operations are applicable.
      *

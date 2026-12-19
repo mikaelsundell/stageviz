@@ -7,6 +7,7 @@
 #include "stageviz.h"
 #include <QHash>
 #include <QList>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <pxr/base/gf/vec3f.h>
@@ -61,6 +62,10 @@ struct MaterialInputInfo {
     SdfValueTypeName typeName;
     VtValue value;
     bool hasValue = false;
+    enum class TextureColorSpace { None, MaterialX, PreviewSurface };
+    TextureColorSpace textureColorSpace = TextureColorSpace::None;
+    QString colorSpace;
+    QString localColorSpace;
 
     /**
      * @brief NodeDef-declared default kept separately from the effective value.
@@ -347,6 +352,16 @@ public:
     static QList<MaterialXNodeDefinition> materialXNodeDefinitions();
 
     /**
+     * @brief Maps a legacy MaterialX source-space name to its canonical USD token.
+     */
+    static QString canonicalMaterialXColorSpace(const QString& source);
+
+    /**
+     * @brief Lists MaterialX texture source spaces with direct transforms into Linear Rec.709.
+     */
+    static const QMap<QString, QString>& materialXTextureColorSpaces();
+
+    /**
      * @brief Resolves one canonical MaterialX NodeDef from the discovered catalogue.
      *
      * The returned definition uses MaterialX XML for discovery/UI metadata and
@@ -403,6 +418,13 @@ public:
      * @return Path of the created material, or an empty path on failure.
      */
     static SdfPath createOpenPBRSurfaceMaterial(UsdStageRefPtr stage);
+
+    /**
+     * @brief Creates a MaterialX glTF PBR material.
+     *
+     * @return Path of the created material, or an empty path on failure.
+     */
+    static SdfPath createGltfPbrMaterial(UsdStageRefPtr stage);
 
     /**
      * @brief Imports materials from a MaterialX file into the stage.

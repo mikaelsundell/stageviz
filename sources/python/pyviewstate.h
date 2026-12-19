@@ -10,15 +10,20 @@
 #include <Python.h>
 #define slots Q_SLOTS
 
+namespace stageviz {
+class Session;
+}
+
 namespace stageviz::python {
 
 /**
  * @brief Python wrapper for @ref stageviz::ViewState.
  *
- * The ViewState pointer is non-owning and managed by Session.
+ * The pointers are non-owning. The session provides stage access for camera evaluation.
  */
 typedef struct PyViewStateObject {
     PyObject_HEAD ViewState* viewState;
+    Session* session;
 } PyViewStateObject;
 
 /**
@@ -44,6 +49,6 @@ addPyViewStateType(PyObject* module);
  * @return New reference or nullptr on failure.
  */
 PyObject*
-createPyViewState(ViewState* viewState);
+createPyViewState(Session* session);
 
 }  // namespace stageviz::python

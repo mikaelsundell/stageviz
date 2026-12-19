@@ -52,7 +52,7 @@ class ViewStateDialog(QtWidgets.QDialog):
 
         self._session = stageviz.session()
         self._view_state = self._session.viewState()
-        self._camera = self._view_state.camera()
+        self._camera = self._view_state.viewCamera()
 
         layout = QtWidgets.QVBoxLayout(self)
 

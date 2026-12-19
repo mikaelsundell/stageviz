@@ -5,6 +5,7 @@
 #include "commandproperty.h"
 #include "commandtransformprivate.h"
 #include "commandutils.h"
+#include "materialutils.h"
 #include "tracelocks.h"
 #include "usdutils.h"
 #include <QSet>
@@ -32,6 +33,7 @@
 #include <pxr/usd/usdGeom/xformable.h>
 #include <pxr/usd/usdLux/lightAPI.h>
 #include <pxr/usd/usdShade/connectableAPI.h>
+#include <pxr/usd/usdShade/shader.h>
 #include <unordered_set>
 
 namespace stageviz {
@@ -661,6 +663,109 @@ removeAttributes(const QList<SdfPath>& paths)
 }
 
 Command
+setTextureColorSpace(const SdfPath& filenamePath, const TfToken& colorSpace)
+{
+    struct State {
+        UsdStageWeakPtr stage;
+        UsdEditTarget target;
+        SdfPath specPath;
+        TfToken field;
+        SdfValueTypeName type;
+        VtValue previous;
+        QList<SdfPath> missingPrims;
+        bool hadSpec = false;
+        bool captured = false;
+        bool applied = false;
+    };
+    auto state = std::make_shared<State>();
+    auto run = [filenamePath, colorSpace, state](Session* session, bool undo) {
+        if (!session || (undo && !state->applied))
+            return;
+        command::beginDeferred(session, undo ? "Undo texture color space" : "Set texture color space", 1);
+        command::runWorker([=]() {
+            QString error;
+            bool edited = false;
+            {
+                WRITE_LOCKER(locker, session->stageLock(), "stageLock");
+                const auto stage = session->stageUnsafe();
+                if (!state->captured && stage) {
+                    const UsdShadeShader shader(stage->GetPrimAtPath(filenamePath.GetPrimPath()));
+                    TfToken id;
+                    if (shader && !shader.GetPrim().IsInstanceProxy() && !shader.GetPrim().IsInPrototype()
+                        && shader.GetIdAttr().Get(&id)) {
+                        const bool preview = id == TfToken("UsdUVTexture");
+                        const auto path = preview ? filenamePath.GetPrimPath().AppendProperty(
+                                              TfToken("inputs:sourceColorSpace"))
+                                                  : filenamePath;
+                        state->type = preview ? SdfValueTypeNames->Token : SdfValueTypeNames->Asset;
+                        state->field = preview ? SdfFieldKeys->Default : SdfFieldKeys->ColorSpace;
+                        state->target = stage->GetEditTarget();
+                        const auto layer = state->target.GetLayer();
+                        const auto attribute = stage->GetAttributeAtPath(path);
+                        state->specPath = state->target.MapToSpecPath(path);
+                        if (layer && !state->specPath.IsEmpty()
+                            && (!attribute || attribute.GetTypeName() == state->type)) {
+                            state->stage = stage;
+                            state->hadSpec = bool(layer->GetAttributeAtPath(state->specPath));
+                            state->previous = layer->GetField(state->specPath, state->field);
+                            for (auto parent = state->specPath.GetParentPath(); !parent.IsAbsoluteRootPath();
+                                 parent = parent.GetParentPath()) {
+                                if (!layer->GetPrimAtPath(parent))
+                                    state->missingPrims.append(parent);
+                            }
+                            state->captured = true;
+                        }
+                    }
+                }
+
+                const auto layer = state->target.GetLayer();
+                if (!state->captured || !stage || stage != state->stage || !layer || !layer->PermissionToEdit())
+                    error = QStringLiteral("Cannot edit texture color space in the original edit target");
+                else {
+                    SdfChangeBlock block;
+                    if (undo && !state->hadSpec) {
+                        edited = removePropertySpec(layer, state->specPath);
+                        for (const auto& parent : state->missingPrims) {
+                            if (const auto spec = layer->GetPrimAtPath(parent))
+                                layer->RemovePrimIfInert(spec);
+                        }
+                    }
+                    else {
+                        const VtValue value = undo                   ? state->previous
+                                              : colorSpace.IsEmpty() ? VtValue()
+                                                                     : VtValue(colorSpace);
+                        if (value.IsEmpty()) {
+                            if (layer->HasField(state->specPath, state->field))
+                                layer->EraseField(state->specPath, state->field);
+                            edited = true;
+                        }
+                        else if (layer::ensureAttributeSpec(layer, state->specPath, state->type, SdfVariabilityVarying,
+                                                            false)) {
+                            layer->SetField(state->specPath, state->field, value);
+                            edited = true;
+                        }
+                    }
+                    if (edited)
+                        state->applied = !undo;
+                    else
+                        error = QStringLiteral("Could not update texture color space");
+                }
+            }
+            command::queueToSession(session, [session, filenamePath, edited, error, undo]() {
+                using Status = Session::Notify::Status;
+                command::finishDeferred(session,
+                                        error.isEmpty()
+                                            ? (undo ? "Texture color space restored" : "Texture color space set")
+                                            : error,
+                                        edited ? QList<SdfPath> { filenamePath.GetPrimPath() } : QList<SdfPath> {},
+                                        error.isEmpty() ? Status::Success : Status::Error);
+            });
+        });
+    };
+    return Command([run](Session* session) { run(session, false); }, [run](Session* session) { run(session, true); });
+}
+
+Command
 renameAttributes(const QList<SdfPath>& attributePaths, const TfToken& newName)
 {
     struct RenameState {
@@ -831,8 +936,8 @@ renameAttributes(const QList<SdfPath>& attributePaths, const TfToken& newName)
         });
 }
 
-Command
-setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
+static Command
+setAttributeDefaults(const std::map<SdfPath, VtValue>& attributeValues, bool createDeclaredInputs)
 {
     struct AttributeValueState {
         struct Item {
@@ -841,6 +946,9 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
             bool hadRootDefault = false;
             VtValue previousRootDefault;
             VtValue nextValue;
+            SdfValueTypeName declarationType;
+            QList<SdfPath> missingPrims;
+            bool createdInput = false;
             bool preservePivotTransform = false;
             GfMatrix4d previousLocalTransform { 1.0 };
             TransformPropertyState transformState;
@@ -855,7 +963,7 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
     auto state = std::make_shared<AttributeValueState>();
 
     return Command(
-        [attributeValues, state](Session* session) {
+        [attributeValues, createDeclaredInputs, state](Session* session) {
             if (!session || attributeValues.empty())
                 return;
 
@@ -872,7 +980,7 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
                 paths.append(entry.first);
             command::beginDeferred(session, "Set attribute values", static_cast<int>(paths.size()));
 
-            command::runWorker([session, paths, attributeValues, state]() {
+            command::runWorker([session, attributeValues, createDeclaredInputs, state]() {
                 QList<SdfPath> affected;
                 path::PathCollector affectedCollector(affected);
                 QStringList errors;
@@ -893,8 +1001,7 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
                         else {
                             if (!state->captured) {
                                 state->items.clear();
-
-                                for (const SdfPath& attributePath : paths) {
+                                for (const auto& [attributePath, value] : attributeValues) {
                                     if (attributePath.IsEmpty() || !attributePath.IsPropertyPath()) {
                                         errors.append(
                                             QString("invalid attribute path: %1").arg(pathText(attributePath)));
@@ -909,14 +1016,24 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
                                     }
 
                                     const UsdAttribute attr = stage->GetAttributeAtPath(attributePath);
-                                    if (!attr) {
+                                    SdfValueTypeName type = attr ? attr.GetTypeName() : SdfValueTypeName();
+                                    if (!attr && createDeclaredInputs && owner && !owner.IsInPrototype()) {
+                                        const auto node = MaterialUtils::nodeInfo(stage, owner.GetPath());
+                                        const auto input = std::find_if(node.inputs.cbegin(), node.inputs.cend(),
+                                                                        [&](const MaterialInputInfo& info) {
+                                                                            return info.declared
+                                                                                   && info.inputPath == attributePath;
+                                                                        });
+                                        if (input != node.inputs.cend())
+                                            type = input->typeName;
+                                    }
+                                    if (type.GetAsToken().IsEmpty()) {
                                         errors.append(QString("attribute missing: %1").arg(pathText(attributePath)));
                                         continue;
                                     }
 
                                     AttributeValueState::Item item;
                                     item.attributePath = attributePath;
-                                    const VtValue& value = attributeValues.at(attributePath);
                                     item.nextValue = value;
                                     if (value.IsEmpty()) {
                                         errors.append(
@@ -924,7 +1041,6 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
                                         continue;
                                     }
                                     // Python numbers arrive as int64/double. USD expects the exact property type.
-                                    const auto type = attr.GetTypeName();
                                     if (type == SdfValueTypeNames->Int && value.IsHolding<int64_t>()) {
                                         const auto number = value.UncheckedGet<int64_t>();
                                         if (number < std::numeric_limits<int>::min()
@@ -949,6 +1065,14 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
                                     if (item.specPath.IsEmpty()) {
                                         errors.append("attribute cannot be mapped into the edit target");
                                         continue;
+                                    }
+                                    if (!attr) {
+                                        item.declarationType = type;
+                                        for (auto parent = item.specPath.GetParentPath(); !parent.IsAbsoluteRootPath();
+                                             parent = parent.GetParentPath()) {
+                                            if (!editLayer->GetPrimAtPath(parent))
+                                                item.missingPrims.append(parent);
+                                        }
                                     }
                                     item.hadRootDefault = editLayer->HasField(item.specPath, SdfFieldKeys->Default);
 
@@ -1001,7 +1125,7 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
 
                             UsdEditContext context(stage, state->target);
 
-                            for (const AttributeValueState::Item& item : state->items) {
+                            for (AttributeValueState::Item& item : state->items) {
                                 const VtValue& value = item.nextValue;
                                 if (item.preservePivotTransform) {
                                     const UsdPrim prim = stage->GetPrimAtPath(item.attributePath.GetPrimPath());
@@ -1037,6 +1161,26 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
                                     continue;
                                 }
 
+                                if (!item.declarationType.GetAsToken().IsEmpty()) {
+                                    SdfChangeBlock block;
+                                    const auto spec = layer::ensureAttributeSpec(editLayer, item.specPath,
+                                                                                 item.declarationType,
+                                                                                 SdfVariabilityVarying, false);
+                                    item.createdInput = spec && spec->SetDefaultValue(value);
+                                    if (item.createdInput)
+                                        affectedCollector.append(item.attributePath.GetPrimPath());
+                                    else {
+                                        if (spec)
+                                            removePropertySpec(editLayer, item.specPath);
+                                        for (const auto& parent : item.missingPrims) {
+                                            if (const auto prim = editLayer->GetPrimAtPath(parent))
+                                                editLayer->RemovePrimIfInert(prim);
+                                        }
+                                        errors.append(QString("Could not author declared shader input: %1")
+                                                          .arg(pathText(item.attributePath)));
+                                    }
+                                    continue;
+                                }
                                 const UsdAttribute attr = stage->GetAttributeAtPath(item.attributePath);
                                 if (!attr) {
                                     errors.append(QString("attribute missing: %1").arg(pathText(item.attributePath)));
@@ -1090,7 +1234,24 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
                             errors.append("original attribute layer is not editable");
                         }
                         else {
-                            for (const AttributeValueState::Item& item : state->items) {
+                            for (AttributeValueState::Item& item : state->items) {
+                                if (!item.declarationType.GetAsToken().IsEmpty()) {
+                                    if (!item.createdInput)
+                                        continue;
+                                    SdfChangeBlock block;
+                                    if (!removePropertySpec(editLayer, item.specPath)) {
+                                        errors.append(QString("Could not remove shader input: %1")
+                                                          .arg(pathText(item.attributePath)));
+                                        continue;
+                                    }
+                                    for (const auto& parent : item.missingPrims) {
+                                        if (const auto prim = editLayer->GetPrimAtPath(parent))
+                                            editLayer->RemovePrimIfInert(prim);
+                                    }
+                                    item.createdInput = false;
+                                    affectedCollector.append(item.attributePath.GetPrimPath());
+                                    continue;
+                                }
                                 if (item.preservePivotTransform) {
                                     QString error;
                                     if (!restoreTransformPropertyState(editLayer, item.transformState, error)) {
@@ -1127,6 +1288,21 @@ setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
                 });
             });
         });
+}
+
+Command
+setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues)
+{
+    return setAttributeDefaults(attributeValues, false);
+}
+
+Command
+setShaderInputValues(const QList<SdfPath>& inputPaths, const VtValue& value)
+{
+    std::map<SdfPath, VtValue> values;
+    for (const auto& path : inputPaths)
+        values.emplace(path, value);
+    return setAttributeDefaults(values, true);
 }
 
 Command

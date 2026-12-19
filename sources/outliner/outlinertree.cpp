@@ -1294,12 +1294,14 @@ OutlinerTreePrivate::contextMenuEvent(QContextMenuEvent* event)
 
     QTreeWidgetItem* clickedItem = d.tree->itemAt(event->pos());
     QList<SdfPath> paths = list->paths();
+    SdfPath clickedPath;
+    if (clickedItem) {
+        const QString pathString = clickedItem->data(0, PrimItem::Path).toString();
+        if (!pathString.isEmpty())
+            clickedPath = SdfPath(qt::QStringToString(pathString));
+    }
 
     if (clickedItem && !d.tree->isItemSelected(clickedItem)) {
-        auto* item = static_cast<PrimItem*>(clickedItem);
-        const QString pathString = item->data(0, PrimItem::Path).toString();
-        const SdfPath clickedPath = pathString.isEmpty() ? SdfPath() : SdfPath(qt::QStringToString(pathString));
-
         if (!clickedPath.IsEmpty()) {
             paths = { clickedPath };
 
@@ -1321,7 +1323,7 @@ OutlinerTreePrivate::contextMenuEvent(QContextMenuEvent* event)
     }
 
     ContextMenu::exec(d.tree, d.context, d.stage, d.tree->mapToGlobal(event->pos()), paths, d.maskPaths,
-                      createParentPath, d.payloadEnabled);
+                      createParentPath, d.payloadEnabled, clickedPath);
 }
 
 void

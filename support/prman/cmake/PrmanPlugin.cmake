@@ -2,6 +2,8 @@
 # Copyright (c) 2024 - present Mikael Sundell
 # https://github.com/mikaelsundell/stageviz
 
+include("${CMAKE_CURRENT_LIST_DIR}/PrmanColorSpace.cmake")
+
 # Adapt the OpenUSD 25.11 plugin source lists to the installed CMake targets.
 function(pxr_plugin name)
     cmake_parse_arguments(PARSE_ARGV 1 plugin "DISABLE_PRECOMPILED_HEADERS" ""
@@ -16,6 +18,11 @@ function(pxr_plugin name)
     endforeach()
 
     if(name STREQUAL "hdPrman")
+        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/materialColorSpace.cpp")
+            stageviz_patch_hdprman_color(sources)
+            set(color_source_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/..")
+            list(APPEND sources "${color_source_dir}/materialColorSpace.cpp")
+        endif()
         # RenderMan 27.3 adds a ParamList argument to Display API v4's Rebind.
         # Keep the upstream file untouched, including when it is already patched.
         set(original "${CMAKE_CURRENT_SOURCE_DIR}/framebuffer.cpp")
@@ -50,6 +57,7 @@ function(pxr_plugin name)
         string(REPLACE "${sphere_scale}" [=[
 const float lightRadius = radius.UncheckedGet<float>();
                 geomScale *= (lightRadius == 0.0f ? 0.01f : lightRadius) / 0.5;]=] light "${light}")
+        stageviz_patch_hdprman_dome_color(light)
         set(patched "${CMAKE_CURRENT_BINARY_DIR}/light.cpp")
         file(CONFIGURE OUTPUT "${patched}" CONTENT "@light@" @ONLY)
         list(REMOVE_ITEM sources light.cpp)
@@ -76,6 +84,9 @@ const float lightRadius = radius.UncheckedGet<float>();
         file(CONFIGURE OUTPUT "${patched}" CONTENT "@camera@" @ONLY)
         list(REMOVE_ITEM sources camera.cpp)
         list(APPEND sources "${patched}")
+    elseif(name STREQUAL "RtxHioImage")
+        stageviz_patch_rtx_hio_color(sources)
+        list(APPEND plugin_LIBRARIES gf hio "${PRMAN_STATS_LIBRARY}")
     elseif(name STREQUAL "rmanOslParser")
         # Sdr can register parsers before the shelf script selects RenderMan.
         # Resolve the RenderMan entry point when a shader is actually parsed.
@@ -109,6 +120,9 @@ HMODULE library = GetModuleHandleW(L"libprman.dll");
     endif()
 
     add_library(${name} SHARED ${sources})
+    if(color_source_dir)
+        target_include_directories(${name} PRIVATE "${color_source_dir}")
+    endif()
     target_include_directories(${name} PRIVATE "${plugin_source}" ${plugin_INCLUDE_DIRS})
     target_link_libraries(${name} PRIVATE ${plugin_LIBRARIES})
     string(TOUPPER "${name}" export_prefix)

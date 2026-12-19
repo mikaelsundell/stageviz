@@ -3,8 +3,9 @@
 # https://github.com/mikaelsundell/stageviz
 
 option(STAGEVIZ_BUILD_HDPRMAN "Build the RenderMan delegate when a compatible SDK is available" ON)
-set(RENDERMAN_LOCATION "" CACHE PATH "Optional RenderMan Pro Server 27.3 SDK location")
+set(RENDERMAN_LOCATION "" CACHE PATH "Optional RenderMan Pro Server SDK location")
 set(OPENUSD_SOURCE_DIR "" CACHE PATH "Optional OpenUSD 25.11 source tree supplying the RenderMan plugin")
+include("${CMAKE_CURRENT_LIST_DIR}/FindRenderMan.cmake")
 
 function(stageviz_add_hdprman application)
     if(NOT STAGEVIZ_BUILD_HDPRMAN)
@@ -27,33 +28,18 @@ function(stageviz_add_hdprman application)
             set(usd_source "${usd_prefix}/src/openusd/OpenUSD-25.11")
         endif()
         get_filename_component(usd_source "${usd_source}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
+        set(delegate_source "${usd_source}/third_party/renderman-27/plugin/hdPrman")
         if(NOT EXISTS "${usd_prefix}/cmake/pxrTargets-release.cmake")
             set(reason "requires the x64 Release OpenUSD 25.11 install")
-        elseif(NOT EXISTS "${usd_source}/third_party/renderman-27/plugin/hdPrman/framebuffer.cpp")
-            set(reason "OpenUSD 25.11 RenderMan sources not found at ${usd_source}, set OPENUSD_SOURCE_DIR")
+        elseif(NOT EXISTS "${delegate_source}/framebuffer.cpp")
+            set(reason "OpenUSD 25.11 RenderMan delegate sources not found at ${delegate_source}, set OPENUSD_SOURCE_DIR")
         endif()
     endif()
 
     if(NOT reason)
-        foreach(candidate IN ITEMS "${RENDERMAN_LOCATION}" "$ENV{RENDERMAN_LOCATION}" "$ENV{RMANTREE}"
-                "$ENV{ProgramFiles}/Pixar/RenderManProServer-27.3")
-            if(NOT candidate OR NOT EXISTS "${candidate}/include/prmanapi.h" OR
-               NOT EXISTS "${candidate}/bin/prman.exe" OR
-               NOT EXISTS "${candidate}/bin/oslc.exe" OR
-               NOT EXISTS "${candidate}/lib/libprman.lib" OR
-               NOT EXISTS "${candidate}/lib/libpxrcore.lib" OR
-               NOT EXISTS "${candidate}/lib/libstats.lib")
-                continue()
-            endif()
-            file(STRINGS "${candidate}/include/prmanapi.h" version
-                REGEX "^#define _PRMANAPI_VERSION_(MAJOR|MINOR)_")
-            if(version MATCHES "MAJOR_[ \t]+27([^0-9]|$)" AND version MATCHES "MINOR_[ \t]+3([^0-9]|$)")
-                file(REAL_PATH "${candidate}" sdk)
-                break()
-            endif()
-        endforeach()
+        stageviz_find_renderman_sdk(sdk sdk_version)
         if(NOT sdk)
-            set(reason "RenderMan Pro Server 27.3 SDK was not found")
+            set(reason "RenderMan Pro Server 28.0 or 27.3 SDK was not found")
         endif()
     endif()
 
@@ -63,11 +49,12 @@ function(stageviz_add_hdprman application)
         return()
     endif()
 
-    message(STATUS "hdPrman: Release runtime enabled with ${sdk} (Release and RelWithDebInfo)")
+    message(STATUS "hdPrman: RenderMan ${sdk_version} SDK at ${sdk} (Release and RelWithDebInfo)")
+    message(STATUS "hdPrman: OpenUSD delegate sources at ${delegate_source}")
     add_custom_target(stageviz_hdprman
         COMMAND "${CMAKE_COMMAND}"
             "-Dconfiguration=$<CONFIG>"
-            "-Dbuild_dir=${CMAKE_BINARY_DIR}/prman$<$<CONFIG:RelWithDebInfo>:/symbols>"
+            "-Dbuild_dir=${CMAKE_BINARY_DIR}/prman/${sdk_version}$<$<CONFIG:RelWithDebInfo>:/symbols>"
             "-Dplugin_dir=$<TARGET_FILE_DIR:${application}>/plugin/usd/hdprman"
             "-Dgenerator=${CMAKE_GENERATOR}"
             "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"

@@ -72,10 +72,10 @@ extension must remain. Lists use simple extensions, are normalized and deduplica
 and may overlap within one registration. Another registration cannot claim an
 extension in either direction, nor can an adapter replace a native Sdf extension.
 
-Open, Merge into Stage and Merge Flattened show only read extensions. Export
+Open, Merge into stage and Merge flattened show only read extensions. Export
 All/Selected/Visible show only write extensions. The same restrictions apply to
 `readFile`/`writeFile` and core dispatch, so a hidden direction cannot be invoked
-by manually entering a filename. Merge Reference/Payload and Save Layer/Save As
+by manually entering a filename. Merge as reference or payload and Save layer or Save as
 continue to use native Sdf formats and their advertised capabilities.
 
 `fileFormats()` exposes effective `readExtensions` and `writeExtensions` tuples,
@@ -127,7 +127,7 @@ Cancellation returns None from `readFile` or False from `writeFile` and changes 
 ## Open, merge and export
 
 The four File > Merge dialogs accept multiple files. Files are processed in the
-selected order, with one undo step for the whole batch. Merge Reference and Merge Payload
+selected order, with one undo step for the whole batch. Merge as reference and Merge as payload
 apply every selected USD asset to the prim selected before the dialog opened.
 A single-file import can present the adapter's options UI. Multiple-file imports
 run silently using saved options for each format, or defaults when none exist.
@@ -157,7 +157,7 @@ asset paths relative to the external source or use absolute paths in generated
 USD. Flattening anchors USD assets, but does not copy texture/resource bytes.
 Converter-generated resources must remain available for the document lifetime.
 
-Merge and Merge Flattened convert before dispatching the existing undoable USD
+Merge and Merge flattened convert before dispatching the existing undoable USD
 merge commands; redo reuses the snapshot rather than re-running the plugin or
 showing options. Reference/Payload remain USD-only because their dependencies
 are persistent composition arcs, whereas adapters return imported stage data.

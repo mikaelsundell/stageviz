@@ -20,6 +20,7 @@
 #include "viewcontext.h"
 #include "viewporthost.h"
 #include "viewportwidget.h"
+#include "viewstate.h"
 #include <QStringList>
 #include <QVariant>
 #include <algorithm>
@@ -50,6 +51,7 @@ public:
     GfMatrix4d absoluteNumericDelta(const GfVec3d& values) const;
     GfMatrix4d numericDelta(const GfVec3d& values, const GfMatrix4d& orientation, const GfVec3d& pivot) const;
     bool prepareFrame();
+    bool isLookingThroughSelection() const;
     int hitTest(const QPointF& pos);
     double worldPerPixel(const GfVec3d& pivot);
     GfVec3d axisVector(int axis);
@@ -210,7 +212,7 @@ ViewportTransformPrivate::dragFrame() const
 int
 ViewportTransformPrivate::hitTest(const QPointF& pos)
 {
-    return prepareFrame() ? d.gizmo->hitTest(d.frame, pos) : 0;
+    return !isLookingThroughSelection() && prepareFrame() ? d.gizmo->hitTest(d.frame, pos) : 0;
 }
 
 double
@@ -350,7 +352,7 @@ ViewportTransformPrivate::referenceOrientation(const QList<SdfPath>& targetPaths
 {
     switch (d.frame.referenceFrame) {
     case ViewportGizmo::ReferenceFrame::World: return GfMatrix4d(1.0);
-    case ViewportGizmo::ReferenceFrame::Camera: return frameWithoutScale(d.host->viewCamera()->camera().GetTransform());
+    case ViewportGizmo::ReferenceFrame::Camera: return frameWithoutScale(d.host->viewportCamera().GetTransform());
     case ViewportGizmo::ReferenceFrame::Parent:
         if (targetPaths.size() == 1 && d.host->stage()) {
             const UsdPrim prim = d.host->stage()->GetPrimAtPath(targetPaths.first());
@@ -721,7 +723,7 @@ ViewportTransformPrivate::updateDrag(const QPointF& pos)
             const QRectF gate = d.host->cameraGateRect();
             if (gate.width() <= 0.0 || gate.height() <= 0.0)
                 return;
-            const auto frustum = d.host->viewCamera()->camera().GetFrustum();
+            const auto frustum = d.host->viewportCamera().GetFrustum();
             auto intersect = [&](const QPointF& point, GfVec3d& world) {
                 const GfVec2d ndc(2.0 * (point.x() - gate.left()) / gate.width() - 1.0,
                                   1.0 - 2.0 * (point.y() - gate.top()) / gate.height());
@@ -792,7 +794,7 @@ ViewportTransformPrivate::updateDrag(const QPointF& pos)
         // through the starting pivot. Using the projected camera right/up basis
         // keeps the gizmo center exactly under the mouse instead of relying on
         // an approximate world-units-per-pixel conversion.
-        const GfCamera camera = d.host->viewCamera()->camera();
+        const GfCamera camera = d.host->viewportCamera();
         const GfMatrix4d cameraTransform = camera.GetTransform();
         const GfVec3d right = cameraTransform.TransformDir(GfVec3d::XAxis()).GetNormalized();
         const GfVec3d up = cameraTransform.TransformDir(GfVec3d::YAxis()).GetNormalized();
@@ -838,7 +840,7 @@ ViewportTransformPrivate::updateDrag(const QPointF& pos)
     }
     else if (d.frame.activeAxis == 10) {
         const QPointF mouseDelta = pos - d.startPosition;
-        const GfCamera camera = d.host->viewCamera()->camera();
+        const GfCamera camera = d.host->viewportCamera();
         const GfMatrix4d cameraTransform = camera.GetTransform();
         const GfVec3d right = cameraTransform.TransformDir(GfVec3d::XAxis()).GetNormalized();
         const GfVec3d up = cameraTransform.TransformDir(GfVec3d::YAxis()).GetNormalized();
@@ -1190,6 +1192,14 @@ ViewportTransformPrivate::updateHover(const QPointF& pos)
     d.gizmo->invalidate();
     d.host->widget()->update();
     d.host->updateOverlay();
+}
+
+bool
+ViewportTransformPrivate::isLookingThroughSelection() const
+{
+    const auto& paths = d.host->selectedPaths();
+    const auto* state = d.host->viewState();
+    return paths.size() == 1 && state && paths.front() == state->cameraPath();
 }
 
 bool
@@ -1641,7 +1651,7 @@ ViewportTransform::selectionChanged(bool empty)
 void
 ViewportTransform::updateGeometry()
 {
-    if (!p->prepareFrame()) {
+    if (p->isLookingThroughSelection() || !p->prepareFrame()) {
         if (PerfScope::enabled())
             p->d.host->widget()->setProperty("transformPivotValid", false);
         p->d.gizmo->clear();
@@ -1652,7 +1662,8 @@ ViewportTransform::updateGeometry()
 void
 ViewportTransform::draw(QPainter& painter)
 {
-    p->d.gizmo->draw(p->d.frame, painter);
+    if (!p->isLookingThroughSelection())
+        p->d.gizmo->draw(p->d.frame, painter);
 }
 void
 ViewportTransform::close()

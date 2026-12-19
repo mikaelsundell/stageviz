@@ -6,6 +6,7 @@
 #include "pysession.h"
 #include "pyui.h"
 
+#include <QMainWindow>
 #include <QTimer>
 #include <vector>
 
@@ -282,7 +283,7 @@ PyApplication_window(PyApplicationObject* self, PyObject*)
     if (!window)
         Py_RETURN_NONE;
 
-    return wrapQtObject(window, "QWidget");
+    return wrapQtObject(window, qobject_cast<QMainWindow*>(window) ? "QMainWindow" : "QWidget");
 }
 
 static PyObject*

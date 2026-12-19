@@ -83,6 +83,14 @@ Command
 removeAttributes(const QList<SdfPath>& attributePaths);
 
 /**
+ * @brief Authors the texture color space in the current edit target, or clears it when empty.
+ *
+ * MaterialX uses metadata on the asset input. UsdUVTexture uses its sourceColorSpace input.
+ */
+Command
+setTextureColorSpace(const SdfPath& filenamePath, const TfToken& colorSpace);
+
+/**
  * @brief Creates an undoable command that renames custom attributes.
  *
  * Schema-defined built-in attributes cannot be renamed. The new name must
@@ -140,6 +148,12 @@ setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value);
  */
 Command
 setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues);
+
+/**
+ * @brief Authors shader input values and creates any missing declared inputs in the same undo step.
+ */
+Command
+setShaderInputValues(const QList<SdfPath>& inputPaths, const VtValue& value);
 
 /**
  * @brief Creates one undoable command that clears edit-layer default values.

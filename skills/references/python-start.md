@@ -125,7 +125,7 @@ assert session.stage().GetPrimAtPath(moon).GetAttribute("radius").Get() == 1.0
 run_command(stageviz.command.redo)
 assert session.stage().GetPrimAtPath(moon).GetAttribute("radius").Get() == 2.0
 
-session.viewState().camera().frame(session.boundingBox([moon]))
+session.viewState().viewCamera().frame(session.boundingBox([moon]))
 ```
 
 Commands return `None`; creation does not return a prim. Read selection or query
@@ -228,7 +228,7 @@ run_command(stageviz.command.set_transforms, paths, before, after)
 The delta is one stage unit along world X (one millimeter in a new Stageviz
 document; loaded files may use other units). `copy_transforms(paths, rows(delta))`
 creates moved sibling copies instead. Neither operation accepts a flat 16-number
-list. Camera movements are separate: `session.viewState().camera()` controls the
+list. Camera movements are separate: `session.viewState().viewCamera()` controls the
 viewport camera and does not author a USD camera prim.
 
 ## Attributes: start with simple values
@@ -275,7 +275,7 @@ path, then call `render(filename)`. That renderer has its own settings; changing
 ViewState does not configure it. Both require supported graphics facilities.
 
 For a live Hydra preview, see [Hydra rendering](../../docs/hydra-renderer.md)
-and the [RenderMan example](../../support/prman/prman_ipr.py).
+and the [RenderMan example](../../support/prman/prmanipr.py).
 
 To collect visible objects across camera views, use the same scan and collection
 as the Edit menu: `view = stageviz.render()`, then `view.capturePaths()` after

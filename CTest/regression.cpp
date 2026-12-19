@@ -1138,7 +1138,7 @@ void
 materialContainerLayers()
 {
     for (const auto type : { stageviz::MaterialType::PreviewSurface, stageviz::MaterialType::StandardSurface,
-                             stageviz::MaterialType::OpenPBRSurface }) {
+                             stageviz::MaterialType::OpenPBRSurface, stageviz::MaterialType::GltfPbr }) {
         for (int mode = 0; mode < 3; ++mode) {
             Session current;
             require(current.newStage(), "new layered material fixture");
@@ -1178,6 +1178,23 @@ materialContainerLayers()
             const auto material = stage->GetPrimAtPath(created);
             require(material && material.IsDefined() && material.IsA<UsdShadeMaterial>(),
                     "new material survives muting the original container layer");
+            const bool preview = type == stageviz::MaterialType::PreviewSurface;
+            const auto surface = UsdShadeMaterial(material).GetSurfaceOutput(preview ? TfToken() : TfToken("mtlx"));
+            SdfPathVector connections;
+            require(surface.GetAttr().GetConnections(&connections) && connections.size() == 1,
+                    "new material has a connected surface shader");
+            const auto shader = stageviz::MaterialUtils::nodeInfo(stage, connections.front().GetPrimPath());
+            const TfToken colorName(preview ? "diffuseColor" : "base_color");
+            const float stockColor = preview ? 0.18f : (type == stageviz::MaterialType::GltfPbr ? 1.0f : 0.8f);
+            const auto color = std::find_if(shader.inputs.cbegin(), shader.inputs.cend(),
+                                            [&](const auto& input) { return input.inputName == colorName; });
+            require(color != shader.inputs.cend() && color->value == VtValue(GfVec3f(stockColor)),
+                    "new material uses the shader's stock base color");
+            for (const auto& input : shader.inputs) {
+                if (input.hasAuthoredValue)
+                    require(input.hasDefaultValue && input.value == input.defaultValue,
+                            "authored starter input matches its shader definition");
+            }
             require(!stage->GetPrimAtPath(SdfPath("/Materials/Original")), "original material is muted");
             stage->UnmuteLayer(second->GetIdentifier());
             undoCommand(command, current);
@@ -2405,7 +2422,7 @@ void
 viewStateApi()
 {
     ViewState state;
-    require(state.camera() != nullptr, "view state exposes camera");
+    require(state.viewCamera() != nullptr, "view state exposes the Default camera");
 
     int backgroundChanges = 0;
     QObject::connect(&state, &ViewState::backgroundColorChanged, &state, [&](const QColor&) { ++backgroundChanges; });
@@ -2495,10 +2512,10 @@ sessionCoreApi()
     session.setMask({ SdfPath("/World") });
     require(session.mask() == QList<SdfPath>({ SdfPath("/World") }), "session mask roundtrip");
     session.setStageUp(Session::Y);
-    require(session.stageUp() == Session::Y && session.viewState()->camera()->cameraUp() == ViewCamera::Y,
+    require(session.stageUp() == Session::Y && session.viewState()->viewCamera()->cameraUp() == ViewCamera::Y,
             "session stage-up synchronizes camera");
     session.setStageUp(Session::Z);
-    require(session.stageUp() == Session::Z && session.viewState()->camera()->cameraUp() == ViewCamera::Z,
+    require(session.stageUp() == Session::Z && session.viewState()->viewCamera()->cameraUp() == ViewCamera::Z,
             "session stage-up restores z");
 
     session.setPrimsUpdate(Session::Deferred);
@@ -3578,25 +3595,25 @@ sessionStateApi()
     state->setRenderMode(ViewState::Wireframe);
     state->setComplexityLevel(ViewState::High);
     state->setRendererAov("depth");
-    state->camera()->setAspectRatio(2.39);
-    state->camera()->setAspectRatioLocked(true);
-    state->camera()->setFov(47.0);
+    state->viewCamera()->setAspectRatio(2.39);
+    state->viewCamera()->setAspectRatioLocked(true);
+    state->viewCamera()->setFov(47.0);
     require(session.saveState(statePath), "save explicit session state");
 
     state->setGridEnabled(true);
     state->setRenderMode(ViewState::Shaded);
     state->setComplexityLevel(ViewState::Low);
     state->setRendererAov("color");
-    state->camera()->setAspectRatio(1.0);
-    state->camera()->setAspectRatioLocked(false);
-    state->camera()->setFov(25.0);
+    state->viewCamera()->setAspectRatio(1.0);
+    state->viewCamera()->setAspectRatioLocked(false);
+    state->viewCamera()->setFov(25.0);
 
     require(session.loadState(statePath), "load explicit session state");
     require(!state->gridEnabled() && state->renderMode() == ViewState::Wireframe
                 && state->complexityLevel() == ViewState::High && state->rendererAov() == "depth",
             "view state restored");
-    require(closeEnough(state->camera()->aspectRatio(), 2.39) && state->camera()->aspectRatioLocked()
-                && closeEnough(state->camera()->fov(), 47.0),
+    require(closeEnough(state->viewCamera()->aspectRatio(), 2.39) && state->viewCamera()->aspectRatioLocked()
+                && closeEnough(state->viewCamera()->fov(), 47.0),
             "camera state restored");
 
     const QString restrictedDirectory = dir.filePath("restricted");
@@ -3766,11 +3783,11 @@ sessionStateDirtyApi()
     Session current;
     require(current.newStage(), "new companion state fixture");
     require(!current.isStateDirty(), "new stage camera initialization is clean");
-    current.viewState()->camera()->setCameraDistance(8);
+    current.viewState()->viewCamera()->setCameraDistance(8);
     current.viewState()->setGridEnabled(!current.viewState()->gridEnabled());
     require(!current.isStateDirty(), "camera and view changes alone do not dirty a pristine Untitled stage");
     current.stage()->DefinePrim(SdfPath("/World/Cube"), TfToken("Cube"));
-    current.viewState()->camera()->setCameraDistance(9);
+    current.viewState()->viewCamera()->setCameraDistance(9);
     require(current.isStateDirty(), "authored stage changes establish companion state tracking");
     require(current.newStage() && !current.isStateDirty(), "New resets state tracking eligibility");
     const QString filename = dir.filePath("state-root.usda");
@@ -3782,7 +3799,7 @@ sessionStateDirtyApi()
         return file.readAll();
     };
     const auto usdBytes = read(filename);
-    auto* camera = current.viewState()->camera();
+    auto* camera = current.viewState()->viewCamera();
     int dirtyNotifications = 0;
     QObject::connect(&current, &Session::stateDirtyChanged, &current, [&](bool dirty) {
         if (dirty)
@@ -6448,7 +6465,7 @@ void
 rootPrimEditingOrder()
 {
     for (bool explicitOrder : { false, true }) {
-        for (int operation = 0; operation < 4; ++operation) {
+        for (int operation = 0; operation < 5; ++operation) {
             Session session;
             require(session.newStage(), "root editing fixture");
             const auto stage = session.stage();
@@ -6465,7 +6482,7 @@ rootPrimEditingOrder()
                 return result;
             };
             const auto before = order();
-            session.viewState()->camera()->setCameraUp(ViewCamera::Y);
+            session.viewState()->viewCamera()->setCameraUp(ViewCamera::Y);
             const auto opinion = root->GetField(SdfPath::AbsoluteRootPath(), SdfFieldKeys->PrimOrder);
             int begins = 0, ends = 0;
             QObject::connect(&session, &Session::stageRetargeting,
@@ -6481,12 +6498,21 @@ rootPrimEditingOrder()
             auto command = operation == 0   ? stageviz::deletePaths({ SdfPath("/Root1") })
                            : operation == 1 ? stageviz::copyPaths({ SdfPath("/Root1") })
                            : operation == 2 ? stageviz::instancePaths({ SdfPath("/Root1") })
-                                            : stageviz::movePath({ SdfPath("/Root1") }, SdfPath::AbsoluteRootPath(), 0);
+                           : operation == 3 ? stageviz::movePath({ SdfPath("/Root1") }, SdfPath::AbsoluteRootPath(), 0)
+                                            : stageviz::renamePath(SdfPath("/Root2"), QStringLiteral("Renamed"));
             executeCommand(command, session);
             const auto after = order();
             require(after != before, "root edit changes hierarchy or order");
             if (operation == 3)
                 require(after.front() == TfToken("Root1"), "reorder moves to requested index");
+            if (operation == 4) {
+                auto renamedOrder = before;
+                std::replace(renamedOrder.begin(), renamedOrder.end(), TfToken("Root2"), TfToken("Renamed"));
+                require(after == renamedOrder, "rename preserves the sibling slot");
+                if (!explicitOrder)
+                    require(root->GetField(SdfPath::AbsoluteRootPath(), SdfFieldKeys->PrimOrder) == opinion,
+                            "rename does not author a redundant root order opinion");
+            }
             undoCommand(command, session);
             require(order() == before, "undo restores composed root order");
             if (operation == 1 || operation == 2)
@@ -6496,10 +6522,12 @@ rootPrimEditingOrder()
             require(order() == after, "redo restores edited root order");
             undoCommand(command, session);
             require(order() == before && begins == ends, "root order transactions remain paired");
-            require(session.viewState()->camera()->cameraUp() == ViewCamera::Y,
+            require(session.viewState()->viewCamera()->cameraUp() == ViewCamera::Y,
                     "root metadata preserves the independent camera up axis");
             if (operation == 3)
                 require(begins == 4, "each genuine root reorder retains renderer resources");
+            if (operation == 4 && explicitOrder)
+                require(begins > 0, "rename repairs authored order while retaining renderer resources");
         }
     }
 }

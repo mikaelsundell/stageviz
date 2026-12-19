@@ -411,7 +411,8 @@ build_stageviz() {
         mkdir -p "$deploy_dir/support/prman"
         rsync -a --exclude='__pycache__' --exclude='*.pyc' \
             "$script_dir/support/fileformats" "$script_dir/support/python" "$deploy_dir/support/"
-        cp "$script_dir/support/prman/prman_ipr.py" "$deploy_dir/support/prman/"
+        cp "$script_dir/support/prman/README.md" "$script_dir/support/prman/prmanipr.py" \
+            "$script_dir/support/prman/prmanattribs.py" "$deploy_dir/support/prman/"
 
         echo "Create zip archive: $archive_file"
         local staging_archive="$build_dir/$(basename "$archive_file")"

@@ -256,6 +256,7 @@ newMaterial(MaterialType type)
         case MaterialType::PreviewSurface: return QStringLiteral("New USD Preview Surface material");
         case MaterialType::StandardSurface: return QStringLiteral("New MaterialX Standard Surface material");
         case MaterialType::OpenPBRSurface: return QStringLiteral("New MaterialX OpenPBR Surface material");
+        case MaterialType::GltfPbr: return QStringLiteral("New MaterialX glTF PBR material");
         }
         return QStringLiteral("New material");
     };
@@ -310,6 +311,9 @@ newMaterial(MaterialType type)
                                 break;
                             case MaterialType::OpenPBRSurface:
                                 createdPath = MaterialUtils::createOpenPBRSurfaceMaterial(stage);
+                                break;
+                            case MaterialType::GltfPbr:
+                                createdPath = MaterialUtils::createGltfPbrMaterial(stage);
                                 break;
                             }
 
@@ -506,6 +510,9 @@ replaceMaterialNetwork(const QList<SdfPath>& paths, MaterialType type)
                                 break;
                             case MaterialType::OpenPBRSurface:
                                 sourcePath = MaterialUtils::createOpenPBRSurfaceMaterial(source);
+                                break;
+                            case MaterialType::GltfPbr:
+                                sourcePath = MaterialUtils::createGltfPbrMaterial(source);
                                 break;
                             }
                             const UsdShadeMaterial prototype(source->GetPrimAtPath(sourcePath));

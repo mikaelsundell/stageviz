@@ -37,11 +37,13 @@
 #include <QMap>
 #include <QMenu>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QScrollBar>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTimer>
+#include <QTreeWidgetItemIterator>
 #include <algorithm>
 #include <climits>
 #include <cstdint>
@@ -144,6 +146,9 @@ public:
     void close();
     void updateStage(UsdStageRefPtr stage);
     void updatePrims(const NoticeBatch& batch);
+    bool refreshAttributeValues(const QSet<SdfPath>& changedPaths);
+    void setFilter(const QString& filter);
+    void applyFilter();
     SpinBox* focusedNumericEditor() const;
     bool refreshNumericEditor(SpinBox* spin);
     void flushPendingRefresh();
@@ -247,7 +252,9 @@ public:
 
     struct TreeState {
         QString current;
-        int scrollValue = 0;
+        int currentColumn = 0;
+        int verticalScroll = 0;
+        int horizontalScroll = 0;
         QMap<QString, bool> expanded;
     };
 
@@ -288,6 +295,7 @@ public:
     void browseAsset(PropertyItem* item);
     void itemExpanded(QTreeWidgetItem* item);
     void itemCollapsed(QTreeWidgetItem* item);
+    static bool itemValueText(const PropertyItem* item, const QList<VtValue>& values, QString& text, bool& mixed);
     void restoreItemText(PropertyItem* item);
     bool currentAttributeValue(const SdfPath& propertyPath, VtValue& value) const;
     bool currentAttributeValues(const QList<SdfPath>& propertyPaths, QList<VtValue>& values) const;
@@ -448,6 +456,7 @@ public:
         SdfPath path;
         QList<SdfPath> paths;
         QMap<QString, bool> expansionState;
+        QString filter;
         UsdStageRefPtr stage;
         QPointer<ViewContext> context;
         QPointer<PropertyTree> tree;
@@ -1789,8 +1798,9 @@ PropertyTreePrivate::captureTreeState() const
     if (!d.tree)
         return state;
 
-    if (QScrollBar* scrollBar = d.tree->verticalScrollBar())
-        state.scrollValue = scrollBar->value();
+    state.verticalScroll = d.tree->verticalScrollBar()->value();
+    state.horizontalScroll = d.tree->horizontalScrollBar()->value();
+    state.currentColumn = d.tree->currentColumn();
 
     if (auto* current = dynamic_cast<PropertyItem*>(d.tree->currentItem()))
         state.current = itemKey(current);
@@ -1867,11 +1877,14 @@ PropertyTreePrivate::restoreTreeState(const TreeState& state)
 
     restore(d.tree->invisibleRootItem());
 
+    if (!d.filter.isEmpty())
+        applyFilter();
     if (currentItem)
-        d.tree->setCurrentItem(currentItem);
+        d.tree->setCurrentItem(currentItem, state.currentColumn);
 
-    if (QScrollBar* scrollBar = d.tree->verticalScrollBar())
-        scrollBar->setValue(state.scrollValue);
+    d.tree->doItemsLayout();
+    d.tree->verticalScrollBar()->setValue(state.verticalScroll);
+    d.tree->horizontalScrollBar()->setValue(state.horizontalScroll);
 }
 
 void
@@ -3243,6 +3256,8 @@ PropertyTreePrivate::updateStage(UsdStageRefPtr stage)
         ->setData(PropertyItem::Value, PropertyItem::FilePathRole, StringToQString(filePath));
 
     restoreExpansionState();
+    if (!d.filter.isEmpty())
+        applyFilter();
 
     d.update = false;
 }
@@ -3319,6 +3334,116 @@ PropertyTreePrivate::flushPendingRefresh()
 }
 
 void
+PropertyTreePrivate::setFilter(const QString& filter)
+{
+    const auto text = filter.trimmed();
+    if (text == d.filter)
+        return;
+    d.filter = text;
+    applyFilter();
+}
+
+void
+PropertyTreePrivate::applyFilter()
+{
+    const std::function<bool(QTreeWidgetItem*, bool)> visit = [&](QTreeWidgetItem* item, bool keepDescendants) {
+        bool matches = d.filter.isEmpty();
+        for (int column = 0; !matches && column < d.tree->columnCount(); ++column)
+            matches = item->text(column).contains(d.filter, Qt::CaseInsensitive);
+
+        const auto* property = dynamic_cast<PropertyItem*>(item);
+        const bool keepChildren = keepDescendants || (matches && property && property->kind() != PropertyItem::Group);
+        bool show = keepDescendants || matches;
+        for (int i = 0; i < item->childCount(); ++i)
+            show |= visit(item->child(i), keepChildren);
+        item->setHidden(!show);
+        return show;
+    };
+    for (int i = 0; i < d.tree->topLevelItemCount(); ++i)
+        visit(d.tree->topLevelItem(i), false);
+}
+
+bool
+PropertyTreePrivate::refreshAttributeValues(const QSet<SdfPath>& changedPaths)
+{
+    if (!d.stage)
+        return false;
+
+    struct RowUpdate {
+        PropertyItem* item;
+        QString text;
+        bool mixed;
+    };
+    QList<RowUpdate> updates;
+    {
+        READ_LOCKER(locker, d.context ? d.context->stageLock() : session()->stageLock(), "stageLock");
+        QHash<SdfPath, VtValue> cache;
+        for (QTreeWidgetItemIterator it(d.tree.data()); *it; ++it) {
+            auto* item = dynamic_cast<PropertyItem*>(*it);
+            if (!item || (item->kind() != PropertyItem::Attribute && item->kind() != PropertyItem::ArrayElement))
+                continue;
+            const auto paths = item->propertyPaths();
+            if (std::none_of(paths.cbegin(), paths.cend(),
+                             [&](const auto& path) { return changedPaths.contains(path); }))
+                continue;
+
+            QList<VtValue> values;
+            for (const auto& path : paths) {
+                auto cached = cache.constFind(path);
+                if (cached == cache.cend()) {
+                    const auto attr = d.stage->GetAttributeAtPath(path);
+                    VtValue value;
+                    if (!attr || !attr.Get(&value))
+                        return false;
+                    cache.insert(path, std::move(value));
+                    cached = cache.constFind(path);
+                }
+                values.append(*cached);
+            }
+
+            const auto previous = item->text(PropertyItem::Value);
+            if (previous == QStringLiteral("<no default>"))
+                return false;
+            int arraySize = 0;
+            if (item->kind() == PropertyItem::Attribute && item->arrayIndex() < 0
+                && arrayInfo(values.first(), arraySize)) {
+                // A different array length changes the children or chunk ranges.
+                if (previous != QStringLiteral("%1 values").arg(arraySize))
+                    return false;
+                continue;
+            }
+            QString text;
+            bool mixed = false;
+            if (!itemValueText(item, values, text, mixed))
+                return false;
+            if (text != previous || mixed != item->mixedValue())
+                updates.append({ item, std::move(text), mixed });
+        }
+    }
+
+    const QSignalBlocker blocker(d.tree.data());
+    bool filterChanged = false;
+    for (const auto& update : updates) {
+        auto* item = update.item;
+        if (!d.filter.isEmpty())
+            filterChanged |= item->text(PropertyItem::Value).contains(d.filter, Qt::CaseInsensitive)
+                             != update.text.contains(d.filter, Qt::CaseInsensitive);
+        item->setMixedValue(update.mixed);
+        item->setText(PropertyItem::Value, update.text);
+        if (auto* editor = qobject_cast<QAbstractSpinBox*>(d.tree->itemWidget(item, PropertyItem::Value))) {
+            const QSignalBlocker editorBlocker(editor);
+            if (auto* floating = qobject_cast<QDoubleSpinBox*>(editor))
+                floating->setValue(update.text.toDouble());
+            else if (auto* integral = qobject_cast<QSpinBox*>(editor))
+                integral->setValue(update.text.toInt());
+        }
+    }
+    if (filterChanged)
+        applyFilter();
+    return true;
+}
+
+void
 PropertyTreePrivate::updatePrims(const NoticeBatch& batch)
 {
     PerfScope perfScope("ui.property_prims");
@@ -3328,8 +3453,15 @@ PropertyTreePrivate::updatePrims(const NoticeBatch& batch)
     if (d.componentScrubbing)
         return;
 
-    if (d.paths.isEmpty() || batch.entries.isEmpty())
+    if (batch.entries.isEmpty())
         return;
+    if (d.paths.isEmpty()) {
+        if (d.stage && std::any_of(batch.entries.begin(), batch.entries.end(), [](const auto& entry) {
+                return entry.path.IsAbsoluteRootPath();
+            }))
+            updateStage(d.stage);
+        return;
+    }
 
     const path::PathRelations selectionRelations(d.paths);
     auto affectsSelection = [&](const SdfPath& inputPath) {
@@ -3341,16 +3473,33 @@ PropertyTreePrivate::updatePrims(const NoticeBatch& batch)
         return selectionRelations.intersects(entryPath);
     };
 
-    for (const NoticeEntry& entry : batch.entries) {
-        if (affectsSelection(entry.path) || affectsSelection(entry.associatedPath)) {
-            if (auto* spin = focusedNumericEditor(); spin && refreshNumericEditor(spin)) {
-                d.pendingEditorRefresh = true;
-                return;
-            }
-            updateSelection(d.paths);
-            return;
+    QSet<SdfPath> changedPaths;
+    bool rebuild = false;
+    for (const auto& entry : batch.entries) {
+        if (!affectsSelection(entry.path) && !affectsSelection(entry.associatedPath))
+            continue;
+        if (!entry.changedInfoOnly || !entry.associatedPath.IsEmpty() || entry.resolvedAssetPathsResynced
+            || !entry.path.IsPropertyPath() || entry.changedFields != TfTokenVector { SdfFieldKeys->Default }
+            || entry.path.GetNameToken() == UsdShadeTokens->infoId
+            || std::none_of(d.paths.cbegin(), d.paths.cend(),
+                            [&](const auto& selected) { return selected.GetPrimPath() == entry.path.GetPrimPath(); })) {
+            rebuild = true;
+            break;
         }
+        changedPaths.insert(entry.path);
     }
+    if (!rebuild && changedPaths.isEmpty())
+        return;
+
+    auto* spin = focusedNumericEditor();
+    if (!rebuild && !(spin && (spin->isTextEditing() || spin->isScrubbing())) && refreshAttributeValues(changedPaths))
+        return;
+
+    if (spin && refreshNumericEditor(spin)) {
+        d.pendingEditorRefresh = true;
+        return;
+    }
+    updateSelection(d.paths);
 }
 
 void
@@ -3556,6 +3705,13 @@ PropertyTreePrivate::updateSelection(const QList<SdfPath>& paths)
     const bool sameSelection = !d.paths.isEmpty() && d.paths.size() == paths.size()
                                && (d.paths == paths || normalizedPrimPaths(d.paths) == normalizedPrimPaths(paths));
     const TreeState treeState = sameSelection ? captureTreeState() : TreeState();
+    const bool updatesEnabled = d.tree->updatesEnabled();
+    if (sameSelection)
+        d.tree->setUpdatesEnabled(false);
+    const auto restoreUpdates = qScopeGuard([&]() {
+        if (sameSelection)
+            d.tree->setUpdatesEnabled(updatesEnabled);
+    });
 
     // Expansion state is shared across selections, including expanded
     // attribute and array rows. Lazy values are repopulated for the new prim
@@ -3629,6 +3785,8 @@ PropertyTreePrivate::updateSelection(const QList<SdfPath>& paths)
 
         if (sameSelection)
             restoreTreeState(treeState);
+        else if (!d.filter.isEmpty())
+            applyFilter();
 
         d.update = false;
         return;
@@ -3800,10 +3958,14 @@ PropertyTreePrivate::itemExpanded(QTreeWidgetItem* baseItem)
             populateGeometrySubsetsSection(prims);
         }
         d.update = previousUpdate;
+        if (!d.filter.isEmpty())
+            applyFilter();
         return;
     }
     populateArrayAttribute(item);
     populateChunk(item);
+    if (!d.filter.isEmpty())
+        applyFilter();
 }
 
 void
@@ -3819,62 +3981,52 @@ PropertyTreePrivate::itemCollapsed(QTreeWidgetItem* baseItem)
     d.expansionState[itemKey(item)] = false;
 }
 
-void
-PropertyTreePrivate::restoreItemText(PropertyItem* item)
+bool
+PropertyTreePrivate::itemValueText(const PropertyItem* item, const QList<VtValue>& values, QString& text, bool& mixed)
 {
-    if (!item)
-        return;
-
-    const QList<SdfPath> propertyPaths = item->propertyPaths();
-    QList<VtValue> values;
-
-    if (!currentAttributeValues(propertyPaths, values))
-        return;
-
-    QString text;
-    bool mixed = false;
-
     const int componentKind = item->data(PropertyItem::Value, ComponentKindRole).toInt();
     const int component = item->data(PropertyItem::Value, ComponentIndexRole).toInt();
     const int componentColumn = item->data(PropertyItem::Value, ComponentColumnRole).toInt();
 
     if (componentKind == VectorComponent) {
-        if (!vectorComponentText(values.first(), component, text))
-            return;
+        return vectorComponentText(values.first(), component, text);
     }
     else if (componentKind == ArrayVectorComponent) {
         VtValue elementValue;
-        if (!arrayElementValue(values.first(), item->arrayIndex(), elementValue) || elementValue.IsEmpty()
-            || !vectorComponentText(elementValue, component, text))
-            return;
+        return arrayElementValue(values.first(), item->arrayIndex(), elementValue)
+               && vectorComponentText(elementValue, component, text);
     }
     else if (componentKind == MatrixComponent) {
-        if (!matrixComponentText(values.first(), component, componentColumn, text))
-            return;
+        return matrixComponentText(values.first(), component, componentColumn, text);
     }
     else if (item->kind() == PropertyItem::ArrayElement) {
-        if (!arrayElementText(values.first(), item->arrayIndex(), text))
-            return;
+        return arrayElementText(values.first(), item->arrayIndex(), text);
     }
     else if (item->kind() == PropertyItem::Attribute && item->arrayIndex() >= 0) {
-        if (!matrixRowText(values.first(), item->arrayIndex(), text))
-            return;
-    }
-    else {
-        text = scalarText(values.first());
-
-        for (int i = 1; i < values.size(); ++i) {
-            if (values.at(i) != values.first()) {
-                mixed = true;
-                break;
-            }
-        }
-
-        if (mixed)
-            text = QStringLiteral("<mixed>");
+        return matrixRowText(values.first(), item->arrayIndex(), text);
     }
 
-    QSignalBlocker blocker(d.tree.data());
+    int matrixSize = 0;
+    if (matrixInfo(values.first(), matrixSize)) {
+        text = QStringLiteral("%1 x %1 values").arg(matrixSize);
+        return true;
+    }
+
+    mixed = std::any_of(values.cbegin() + 1, values.cend(), [&](const auto& value) { return value != values.first(); });
+    text = mixed ? QStringLiteral("<mixed>") : scalarText(values.first());
+    return true;
+}
+
+void
+PropertyTreePrivate::restoreItemText(PropertyItem* item)
+{
+    QList<VtValue> values;
+    QString text;
+    bool mixed = false;
+    if (!item || !currentAttributeValues(item->propertyPaths(), values) || !itemValueText(item, values, text, mixed))
+        return;
+
+    const QSignalBlocker blocker(d.tree.data());
     item->setMixedValue(mixed);
     item->setText(PropertyItem::Value, text);
 }
@@ -4127,13 +4279,13 @@ PropertyTree::contextMenuEvent(QContextMenuEvent* event)
         if (primPaths.isEmpty())
             return;
         QMenu menu(this);
-        QMenu* addMenu = candidates.isEmpty() ? &menu : menu.addMenu("Add Attribute");
+        QMenu* addMenu = candidates.isEmpty() ? &menu : menu.addMenu("Add attribute");
         QMap<QAction*, QString> schemaActions;
         for (auto it = candidates.cbegin(); it != candidates.cend(); ++it)
             schemaActions.insert(addMenu->addAction(it.key()), it.key());
         if (!candidates.isEmpty())
             addMenu->addSeparator();
-        QMenu* customMenu = addMenu->addMenu("Custom Attribute");
+        QMenu* customMenu = addMenu->addMenu("Custom attribute");
         QMap<QAction*, SdfValueTypeName> customActions;
         const QList<QPair<QString, SdfValueTypeName>> types
             = { { "Bool", SdfValueTypeNames->Bool },     { "Int", SdfValueTypeNames->Int },
@@ -4211,10 +4363,10 @@ PropertyTree::contextMenuEvent(QContextMenuEvent* event)
     }
 
     if (!item->text(PropertyItem::Name).isEmpty())
-        copyNameAction = menu.addAction("Copy Name");
+        copyNameAction = menu.addAction("Copy name");
 
     if (!item->text(PropertyItem::Value).isEmpty())
-        copyValueAction = menu.addAction("Copy Value");
+        copyValueAction = menu.addAction("Copy value");
 
     const bool component = item->data(PropertyItem::Value, ComponentKindRole).toInt() != NoComponent;
     const int channel = item->data(PropertyItem::Value, ComponentIndexRole).toInt();
@@ -4246,7 +4398,7 @@ PropertyTree::contextMenuEvent(QContextMenuEvent* event)
 
     if (!component && item->kind() == PropertyItem::Attribute && !item->propertyPaths().isEmpty()) {
         menu.addSeparator();
-        removeAttributeAction = menu.addAction("Remove Attribute");
+        removeAttributeAction = menu.addAction("Remove attribute");
     }
 
     if (QFileInfo(revealPath).isFile()) {
@@ -4350,6 +4502,12 @@ void
 PropertyTree::updatePrims(const NoticeBatch& batch)
 {
     p->updatePrims(batch);
+}
+
+void
+PropertyTree::setFilter(const QString& filter)
+{
+    p->setFilter(filter);
 }
 
 void

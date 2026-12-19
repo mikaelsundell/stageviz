@@ -4,6 +4,7 @@
 
 #include "pyviewcamera.h"
 #include "pyutils.h"
+#include <memory>
 
 namespace stageviz::python {
 
@@ -67,6 +68,16 @@ PyGfCameraCapsule_destructor(PyObject* capsule)
 {
     auto* camera = static_cast<GfCamera*>(PyCapsule_GetPointer(capsule, "stageviz.GfCamera"));
     delete camera;
+}
+
+PyObject*
+createGfCameraCapsule(const GfCamera& camera)
+{
+    auto copy = std::make_unique<GfCamera>(camera);
+    auto* capsule = PyCapsule_New(copy.get(), "stageviz.GfCamera", PyGfCameraCapsule_destructor);
+    if (capsule)
+        copy.release();
+    return capsule;
 }
 
 static void
@@ -170,8 +181,7 @@ PyViewCamera_camera(PyViewCameraObject* self, PyObject*)
     if (!checkViewCamera(self->camera))
         return nullptr;
 
-    auto* camera = new GfCamera(self->camera->camera());
-    return PyCapsule_New(camera, "stageviz.GfCamera", PyGfCameraCapsule_destructor);
+    return createGfCameraCapsule(self->camera->camera());
 }
 
 static PyObject*

@@ -62,6 +62,7 @@ namespace {
     constexpr int kGroupPopulatedRole = Qt::UserRole + 23;
     constexpr int kColorChannelRole = Qt::UserRole + 24;
     enum TreeAction { NoTreeAction = 0, AddNodeAction = 1, OpenNodeAction = 2 };
+
 }  // namespace
 
 class MaterialTreePrivate : public QObject {
@@ -73,6 +74,7 @@ public:
     bool sameNodeStructure(const MaterialNodeInfo& a, const MaterialNodeInfo& b) const;
     QTreeWidgetItem* inputItem(const SdfPath& path) const;
     void refreshInputItem(QTreeWidgetItem* item, const MaterialInputInfo& info);
+    void updateTextureColorSpace(QComboBox* combo, const MaterialInputInfo& info);
     void rebuildSingle();
     void rebuildMulti();
     void populateGroup(QTreeWidgetItem* group);
@@ -187,6 +189,7 @@ MaterialTreePrivate::init()
     connect(d.tree->header(), &QHeaderView::sectionResized, this, [this]() { updateColumnWidths(); });
     d.tree->viewport()->installEventFilter(this);
     QTimer::singleShot(0, d.tree.data(), [this]() { updateColumnWidths(); });
+    connect(session(), &Session::editLayerChanged, this, [this]() { refreshSingleValues(); });
 
     connect(d.tree.data(), &QTreeWidget::itemExpanded, d.tree.data(), [this](QTreeWidgetItem* item) {
         if (!item || !item->data(0, kGroupPopulatedRole).isValid() || d.currentNode.IsEmpty())
@@ -665,6 +668,23 @@ MaterialTreePrivate::addInputRow(QTreeWidgetItem* group, const MaterialInputInfo
         container->show();
         item->setSizeHint(1, QSize(0, 30));
         addNodeButton();
+        if (info.textureColorSpace != MaterialInputInfo::TextureColorSpace::None && editPaths.size() == 1) {
+            auto* colorSpaceRow = new QTreeWidgetItem(group);
+            colorSpaceRow->setText(0, tr("Color space"));
+            applyNextRowBackground(colorSpaceRow);
+            auto* combo = new QComboBox(d.tree.data());
+            combo->setObjectName("materialTextureColorSpace");
+            combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            prepareRowWidget(combo);
+            updateTextureColorSpace(combo, info);
+            const auto path = editPaths.constFirst();
+            connect(combo, &QComboBox::activated, d.tree.data(), [combo, path](int index) {
+                const TfToken colorSpace(combo->itemData(index).toString().toStdString());
+                session()->commandStack()->execute(new Command(setTextureColorSpace(path, colorSpace)));
+            });
+            d.tree->setItemWidget(colorSpaceRow, 1, combo);
+            colorSpaceRow->setSizeHint(1, QSize(0, 30));
+        }
         return;
     }
 
@@ -918,20 +938,7 @@ MaterialTreePrivate::setInputValues(const QList<SdfPath>& inputPaths, const VtVa
     if (inputPaths.isEmpty() || value.IsEmpty())
         return;
 
-    {
-        WRITE_LOCKER(locker, session()->stageLock(), "stageLock");
-        const UsdStageRefPtr stage = session()->stageUnsafe();
-        if (!stage)
-            return;
-        for (const SdfPath& path : inputPaths) {
-            if (!stage->GetAttributeAtPath(path)) {
-                if (!MaterialUtils::ensureShaderInput(stage, path))
-                    return;
-            }
-        }
-    }
-
-    session()->commandStack()->execute(new Command(setAttributeValues(inputPaths, value)));
+    session()->commandStack()->execute(new Command(setShaderInputValues(inputPaths, value)));
 }
 
 QColor
@@ -955,7 +962,8 @@ MaterialTreePrivate::sameNodeStructure(const MaterialNodeInfo& a, const Material
         const MaterialInputInfo& lhs = a.inputs[i];
         const MaterialInputInfo& rhs = b.inputs[i];
         if (lhs.inputPath != rhs.inputPath || lhs.inputName != rhs.inputName || lhs.typeName != rhs.typeName
-            || lhs.label != rhs.label || lhs.group != rhs.group || lhs.connected != rhs.connected) {
+            || lhs.label != rhs.label || lhs.group != rhs.group || lhs.connected != rhs.connected
+            || lhs.textureColorSpace != rhs.textureColorSpace) {
             return false;
         }
         if (lhs.connected
@@ -994,6 +1002,35 @@ MaterialTreePrivate::inputItem(const SdfPath& path) const
 }
 
 void
+MaterialTreePrivate::updateTextureColorSpace(QComboBox* combo, const MaterialInputInfo& info)
+{
+    const QSignalBlocker blocker(combo);
+    const bool preview = info.textureColorSpace == MaterialInputInfo::TextureColorSpace::PreviewSurface;
+    combo->clear();
+    combo->addItem(QObject::tr("Inherit"), QString());
+    if (preview) {
+        combo->addItem(QObject::tr("Auto"), QStringLiteral("auto"));
+        combo->addItem(QStringLiteral("sRGB"), QStringLiteral("sRGB"));
+    }
+    else {
+        const auto& spaces = MaterialUtils::materialXTextureColorSpaces();
+        for (auto space = spaces.cbegin(); space != spaces.cend(); ++space)
+            combo->addItem(space.key(), space.value());
+    }
+    combo->addItem(QObject::tr("Raw"), preview ? QStringLiteral("raw") : QStringLiteral("none"));
+    const auto localSpace = preview ? info.localColorSpace
+                                    : MaterialUtils::canonicalMaterialXColorSpace(info.localColorSpace);
+    int index = combo->findData(localSpace);
+    if (index < 0) {
+        combo->addItem(info.localColorSpace, info.localColorSpace);
+        index = combo->count() - 1;
+    }
+    combo->setCurrentIndex(index);
+    combo->setToolTip(info.colorSpace.isEmpty() ? QObject::tr("Texture color space")
+                                                : QObject::tr("Composed color space: %1").arg(info.colorSpace));
+}
+
+void
 MaterialTreePrivate::refreshInputItem(QTreeWidgetItem* item, const MaterialInputInfo& info)
 {
     if (!item || !d.tree || info.connected)
@@ -1027,6 +1064,15 @@ MaterialTreePrivate::refreshInputItem(QTreeWidgetItem* item, const MaterialInput
                                        : SdfAssetPath();
         const QSignalBlocker blocker(edit);
         edit->setText(QString::fromStdString(asset.GetAssetPath()));
+        if (info.textureColorSpace != MaterialInputInfo::TextureColorSpace::None) {
+            auto* group = item->parent();
+            auto* row = group ? group->child(group->indexOfChild(item) + 1) : nullptr;
+            if (row) {
+                auto* combo = qobject_cast<QComboBox*>(d.tree->itemWidget(row, 1));
+                if (combo && combo->objectName() == QStringLiteral("materialTextureColorSpace"))
+                    updateTextureColorSpace(combo, info);
+            }
+        }
         return;
     }
 
@@ -1570,9 +1616,9 @@ MaterialTreePrivate::showInputMenu(const QPoint& position)
     else {
         const bool color = info.typeName.GetRole() == SdfValueRoleNames->Color;
         QAction* clear = menu.addAction(!color && info.declared && info.hasDefaultValue
-                                            ? QStringLiteral("Default Value")
-                                            : QStringLiteral("Clear Value"));
-        // For NodeDef-declared inputs, Default Value means restore to the NodeDef default,
+                                            ? QStringLiteral("Default value")
+                                            : QStringLiteral("Clear value"));
+        // For NodeDef-declared inputs, Default value means restore to the NodeDef default,
         // even when the currently composed value originates in an imported/weaker
         // layer. Clearing only the edit-layer opinion would simply reveal that same
         // imported value again. For custom/non-NodeDef inputs, keep the original

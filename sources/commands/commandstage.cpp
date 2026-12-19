@@ -7,10 +7,15 @@
 #include "tracelocks.h"
 #include "usdutils.h"
 #include <memory>
+#include <pxr/usd/sdf/attributeSpec.h>
+#include <pxr/usd/sdf/changeBlock.h>
 #include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/usd/editContext.h>
 #include <pxr/usd/usd/editTarget.h>
 #include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usdRender/settings.h>
+#include <pxr/usd/usdRender/tokens.h>
 
 namespace stageviz {
 
@@ -57,6 +62,107 @@ stageUp(Session::StageUp stageUp)
                 });
             });
         });
+}
+
+Command
+setStageRenderingColorSpace(const TfToken& colorSpace)
+{
+    struct State {
+        SdfPath createdSettings;
+        SdfPathVector createdOvers;
+        VtValue previousSettingsPath;
+        command::RootPropertyState property;
+        bool applied = false;
+    };
+    auto state = std::make_shared<State>();
+    auto restore = [state](const SdfLayerHandle& root) {
+        SdfChangeBlock block;
+        if (!state->createdSettings.IsEmpty()) {
+            const auto& key = UsdRenderTokens->renderSettingsPrimPath;
+            if (state->previousSettingsPath.IsEmpty())
+                root->EraseField(SdfPath::AbsoluteRootPath(), key);
+            else
+                root->SetField(SdfPath::AbsoluteRootPath(), key, state->previousSettingsPath);
+            const auto prim = root->GetPrimAtPath(state->createdSettings);
+            return !prim || root->GetPseudoRoot()->RemoveNameChild(prim);
+        }
+        const bool restored = command::restoreRootPropertyState(root, state->property);
+        for (const auto& path : state->createdOvers) {
+            if (const auto prim = root->GetPrimAtPath(path))
+                root->RemovePrimIfInert(prim);
+        }
+        return restored;
+    };
+    auto run = [colorSpace, state, restore](Session* session, bool undo) {
+        if (!session || (undo && !state->applied))
+            return;
+        command::beginDeferred(session, undo ? "Undo rendering space" : "Set rendering space", 1);
+        command::runWorker([=]() {
+            bool success = false;
+            {
+                WRITE_LOCKER(locker, session->stageLock(), "stageLock");
+                const auto stage = session->stageUnsafe();
+                const auto root = stage ? stage->GetRootLayer() : SdfLayerHandle();
+                if (root && root->PermissionToEdit()) {
+                    if (undo) {
+                        success = restore(root);
+                    }
+                    else {
+                        *state = {};
+                        const auto settings = UsdRenderSettings::GetStageRenderSettings(stage);
+                        auto path = settings ? settings.GetPath() : SdfPath("/RenderSettings");
+                        if (!settings) {
+                            for (int suffix = 1; stage->GetPrimAtPath(path) || root->GetPrimAtPath(path); ++suffix)
+                                path = SdfPath("/RenderSettings_" + std::to_string(suffix));
+                            state->createdSettings = path;
+                            state->previousSettingsPath = root->GetField(SdfPath::AbsoluteRootPath(),
+                                                                         UsdRenderTokens->renderSettingsPrimPath);
+                        }
+                        for (auto parent = path; parent.IsPrimPath() && !root->GetPrimAtPath(parent);
+                             parent = parent.GetParentPath())
+                            state->createdOvers.push_back(parent);
+                        const auto attributePath = path.AppendProperty(UsdRenderTokens->renderingColorSpace);
+                        state->property = command::captureRootPropertyState(root, attributePath);
+                        {
+                            SdfChangeBlock block;
+                            const auto prim = settings ? SdfCreatePrimInLayer(root, path)
+                                                       : SdfPrimSpec::New(root, path.GetName(), SdfSpecifierDef,
+                                                                          "RenderSettings");
+                            if (prim) {
+                                auto attribute = root->GetAttributeAtPath(attributePath);
+                                if (!attribute)
+                                    attribute = SdfAttributeSpec::New(prim,
+                                                                      UsdRenderTokens->renderingColorSpace.GetString(),
+                                                                      SdfValueTypeNames->Token, SdfVariabilityUniform);
+                                success = attribute && attribute->SetDefaultValue(VtValue(colorSpace));
+                                if (success && !settings)
+                                    root->SetField(SdfPath::AbsoluteRootPath(), UsdRenderTokens->renderSettingsPrimPath,
+                                                   VtValue(path.GetString()));
+                            }
+                        }
+                        TfToken composed;
+                        const auto current = UsdRenderSettings::GetStageRenderSettings(stage);
+                        if (!success || !current || current.GetPath() != path
+                            || !current.GetRenderingColorSpaceAttr().Get(&composed) || composed != colorSpace) {
+                            restore(root);
+                            success = false;
+                        }
+                    }
+                    state->applied = success && !undo;
+                }
+            }
+            command::queueToSession(session, [=]() {
+                using Status = Session::Notify::Status;
+                command::finishDeferred(session,
+                                        success ? (undo ? "Rendering space restored" : "Rendering space set")
+                                                : "Could not edit the stage rendering space",
+                                        {}, success ? Status::Success : Status::Error, 1);
+                if (success)
+                    session->notifyRedraw();
+            });
+        });
+    };
+    return Command([run](Session* session) { run(session, false); }, [run](Session* session) { run(session, true); });
 }
 
 Command

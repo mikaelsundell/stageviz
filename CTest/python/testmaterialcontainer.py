@@ -43,12 +43,18 @@ class MaterialContainerTest(_helpers['TooltipsTest']):
         dialog = next(w for w in tb.all_widgets() if w.objectName() == 'materialDialog' and w.isVisible())
         browser = dialog.findChild(QtWidgets.QWidget, 'browserWidget')
         assert browser is not None
-        browser.createMaterialRequested.emit('UsdPreviewSurface')
+        browser.createMaterialRequested.emit('MaterialXGltfPbr')
         assert tb.wait_for_commands()
         stage = stageviz.session().stage()
         children = [p for p in stage.GetPrimAtPath('/Materials').GetChildren() if p.GetName() != 'Original']
         assert len(children) == 1
         self.path = str(children[0].GetPath())
+        surface = UsdShade.Material(children[0]).GetSurfaceOutput('mtlx')
+        connections = surface.GetAttr().GetConnections()
+        assert len(connections) == 1
+        shader = UsdShade.Shader(stage.GetPrimAtPath(connections[0].GetPrimPath()))
+        assert shader.GetIdAttr().Get() == 'ND_gltf_pbr_surfaceshader'
+        assert not shader.GetInput('base_color'), 'glTF PBR inherits its stock base color'
         self.created = stage.GetEditTarget().GetLayer().ExportToString()
         assert stage.GetEditTarget().GetLayer().GetPrimAtPath('/Materials').specifier == Sdf.SpecifierDef
         stageviz.command.undo()

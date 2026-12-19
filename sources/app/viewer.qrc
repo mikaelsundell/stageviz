@@ -6,6 +6,7 @@
     <file>../../resources/BranchClosed.png</file>
     <file>../../resources/Checked.png</file>
     <file>../../resources/Clear.png</file>
+    <file>../../resources/Close.png</file>
     <file>../../resources/Closed.png</file>
     <file>../../resources/Code.png</file>
     <file>../../resources/Collapse.png</file>
@@ -26,6 +27,7 @@
     <file>../../resources/EditLayer.png</file>
     <file>../../resources/Left.png</file>
     <file>../../resources/Light.png</file>
+    <file>../../resources/Camera.png</file>
     <file>../../resources/List.png</file>
     <file>../../resources/Lock.png</file>
     <file>../../resources/Material.png</file>
@@ -44,9 +46,12 @@
     <file>../../resources/Right.png</file>
     <file>../../resources/Rotate.png</file>
     <file>../../resources/Run.png</file>
+    <file>../../resources/Play.png</file>
+    <file>../../resources/Pause.png</file>
     <file>../../resources/Scale.png</file>
     <file>../../resources/Select.png</file>
     <file>../../resources/Shaded.png</file>
+    <file>../../resources/Undock.png</file>
     <file>../../resources/Undo.png</file>
     <file>../../resources/Unlock.png</file>
     <file>../../resources/Up.png</file>

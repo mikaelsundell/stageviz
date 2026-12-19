@@ -604,7 +604,7 @@ MaterialBrowserPrivate::showContextMenu(QAbstractItemView* view, const QPoint& p
 
     QMenu* exportMenu = menu.addMenu(tr("Export"));
     exportMenu->setAttribute(Qt::WA_NoMouseReplay);
-    QAction* exportMaterialX = exportMenu->addAction(tr("MaterialX File..."));
+    QAction* exportMaterialX = exportMenu->addAction(tr("MaterialX file..."));
     exportMaterialX->setEnabled(contextMaterial.shaderId.startsWith(QStringLiteral("ND_")));
 
     menu.addSeparator();
@@ -1735,7 +1735,7 @@ MaterialBrowser::eventFilter(QObject* object, QEvent* event)
                 auto* drag = new QDrag(this);
                 drag->setMimeData(mime);
 
-
+                Q_EMIT materialDragStarted();
                 drag->exec(Qt::CopyAction, Qt::CopyAction);
 
                 p->d.materialDragActive = false;

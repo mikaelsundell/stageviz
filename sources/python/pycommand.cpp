@@ -4,6 +4,7 @@
 
 #include "pycommand.h"
 #include "application.h"
+#include "colormanagement.h"
 #include "commandcomposition.h"
 #include "commandlayer.h"
 #include "commandlight.h"
@@ -878,6 +879,23 @@ PyCommand_setStageUp(PyObject*, PyObject* args)
         return nullptr;
 
     return runCommand(stageUp(toStageUp(value)));
+}
+
+static PyObject*
+PyCommand_setRenderingColorSpace(PyObject*, PyObject* args)
+{
+    const char* value = nullptr;
+    if (!PyArg_ParseTuple(args, "s:set_rendering_color_space", &value))
+        return nullptr;
+
+    const TfToken space(value);
+    if (space != renderingSpaceToken(RenderingSpace::LinearRec709)
+        && space != renderingSpaceToken(RenderingSpace::ACEScg)) {
+        PyErr_SetString(PyExc_ValueError, "Expected lin_rec709_scene or lin_ap1_scene");
+        return nullptr;
+    }
+
+    return runCommand(setStageRenderingColorSpace(space));
 }
 
 static PyObject*
@@ -1803,6 +1821,8 @@ static PyMethodDef PyCommand_methods[] = {
     { "set_edit_layer", reinterpret_cast<PyCFunction>(PyCommand_setEditLayer), METH_VARARGS,
       "Set the active local edit layer by SdfLayer identifier with undo support." },
     { "set_stage_up", reinterpret_cast<PyCFunction>(PyCommand_setStageUp), METH_VARARGS, "Set the stage up axis." },
+    { "set_rendering_color_space", reinterpret_cast<PyCFunction>(PyCommand_setRenderingColorSpace), METH_VARARGS,
+      "Set the active USD RenderSettings working color space with undo support." },
     { "set_default_prim", reinterpret_cast<PyCFunction>(PyCommand_setDefaultPrim), METH_VARARGS,
       "Set the default prim." },
     { "clear_default_prim", reinterpret_cast<PyCFunction>(PyCommand_clearDefaultPrim), METH_NOARGS,

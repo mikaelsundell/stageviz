@@ -22,6 +22,7 @@
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 #include <QPainter>
+#include <QScopeGuard>
 #include <QSet>
 #include <algorithm>
 #include <array>
@@ -376,22 +377,35 @@ public:
 SdfPath
 ViewportSelectionPrivate::pickNearestPath(const QPoint& pos)
 {
-    const auto light = d.host->widget()->pickLight(pos);
+    const auto light = d.host->widget()->pickGuide(pos);
     if (!light.IsEmpty())
         return light;
-    d.host->widget()->makeCurrent();
-    if (!d.host->stage() || !d.host->renderEngine())
+
+    auto* viewportWidget = d.host->widget();
+    if (!d.host->stage() || !d.host->renderEngine() || !viewportWidget->isValid())
+        return {};
+    auto* previous = QOpenGLContext::currentContext();
+    auto* surface = previous ? previous->surface() : nullptr;
+    viewportWidget->makeCurrent();
+    const auto restore = qScopeGuard([&]() {
+        viewportWidget->doneCurrent();
+        if (previous && surface)
+            previous->makeCurrent(surface);
+    });
+    if (QOpenGLContext::currentContext() != viewportWidget->QOpenGLWidget::context())
         return {};
 #ifdef WIN32
     d.host->widget()->QOpenGLWidget::context()->functions()->glDepthMask(GL_TRUE);
 #endif
     const QPoint devicePos = deviceRatio(pos);
     const GfVec4d viewport = d.host->widgetViewport();
+    if (viewport[2] <= 0.0 || viewport[3] <= 0.0)
+        return {};
     GfVec2d center((devicePos.x() - viewport[0]) / viewport[2], (devicePos.y() - viewport[1]) / viewport[3]);
     center[0] = center[0] * 2.0 - 1.0;
     center[1] = -1.0 * (center[1] * 2.0 - 1.0);
     const GfVec2d size(1.0 / viewport[2], 1.0 / viewport[3]);
-    const GfCamera camera = d.host->viewCamera()->camera();
+    const GfCamera camera = d.host->viewportCamera();
     const GfFrustum pickFrustum = camera.GetFrustum().ComputeNarrowedFrustum(center, size);
     const GfMatrix4d viewMatrix = pickFrustum.ComputeViewMatrix();
     const GfMatrix4d projectionMatrix = pickFrustum.ComputeProjectionMatrix();
@@ -450,9 +464,9 @@ ViewportSelectionPrivate::sweepEvent(const QRect& rect, QMouseEvent* event)
     QList<SdfPath> selectedPaths;
     QList<SdfPath> selection = d.host->selectedPaths();
 
-    const SdfPath lightHit = isClick ? d.host->widget()->pickLight(logicalRect.center()) : SdfPath();
-    if (!lightHit.IsEmpty()) {
-        selectedPaths.append(lightHit);
+    const SdfPath guideHit = isClick ? d.host->widget()->pickGuide(logicalRect.center()) : SdfPath();
+    if (!guideHit.IsEmpty()) {
+        selectedPaths.append(guideHit);
         d.lastPickPaths.clear();
         d.lastPickIndex = -1;
     }
@@ -517,7 +531,7 @@ ViewportSelectionPrivate::sweepEvent(const QRect& rect, QMouseEvent* event)
         center[1] = -(center[1] * 2.0 - 1.0);
 
         const GfVec2d size(double(deviceRect.width()) / viewport[2], double(deviceRect.height()) / viewport[3]);
-        const GfFrustum pickFrustum = d.host->viewCamera()->camera().GetFrustum().ComputeNarrowedFrustum(center, size);
+        const GfFrustum pickFrustum = d.host->viewportCamera().GetFrustum().ComputeNarrowedFrustum(center, size);
         {
             READ_LOCKER(locker, d.host->context()->stageLock(), "stageLock");
 
@@ -566,7 +580,7 @@ ViewportSelectionPrivate::sweepEvent(const QRect& rect, QMouseEvent* event)
                                                }),
                                 selectedPaths.end());
         }
-        selectedPaths.append(d.host->widget()->lightPathsInRect(logicalRect));
+        selectedPaths.append(d.host->widget()->guidePathsInRect(logicalRect));
         selectedPaths = path::uniquePaths(selectedPaths);
         d.lastPickPosition = QPoint();
         d.lastPickPaths.clear();

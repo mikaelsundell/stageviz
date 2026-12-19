@@ -20,7 +20,7 @@ struct MaterialXNodeDefinition;
 /**
  * @brief Built-in material network type created by newMaterial().
  */
-enum class MaterialType { PreviewSurface = 0, StandardSurface, OpenPBRSurface };
+enum class MaterialType { PreviewSurface = 0, StandardSurface, OpenPBRSurface, GltfPbr };
 
 /**
  * @brief Creates one built-in material network in the stage material scope.

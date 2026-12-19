@@ -5,15 +5,16 @@
 
 #include "colormanagement.h"
 #include "stageviz.h"
+#include "viewcamera.h"
 #include <QColor>
 #include <QObject>
 #include <QScopedPointer>
 #include <QString>
+#include <pxr/base/gf/bbox3d.h>
 #include <pxr/usd/sdf/path.h>
 
 namespace stageviz {
 
-class ViewCamera;
 class ViewStatePrivate;
 
 /**
@@ -176,9 +177,52 @@ public:
      */
 
     /**
-     * @brief Returns the interactive view camera.
+     * @brief Returns the viewport camera controller.
+     *
+     * The controller drives the Default view and holds viewport presentation
+     * settings shared with scene cameras.
      */
-    ViewCamera* camera() const;
+    ViewCamera* viewCamera() const;
+
+    /**
+     * @brief Returns the requested USD camera prim path.
+     *
+     * An empty path selects Default. Consumers resolve the path on their
+     * current stage and check that it identifies a valid camera.
+     */
+    pxr::SdfPath cameraPath() const;
+
+    /**
+     * @brief Sets the viewport camera path without authoring USD.
+     *
+     * @param path Absolute path to a camera prim, or an empty path for Default.
+     */
+    void setCameraPath(const pxr::SdfPath& path);
+
+    /**
+     * @brief Requests that the viewport frame the supplied world-space bounds.
+     */
+    void frameCamera(const pxr::GfBBox3d& bounds);
+
+    /**
+     * @brief Requests a view preset for the active viewport camera.
+     */
+    void setCameraView(ViewCamera::CameraView preset);
+
+    /**
+     * @brief Resets the active viewport camera pose.
+     */
+    void resetCamera();
+
+    /**
+     * @brief Returns the time code displayed by the viewport.
+     */
+    double viewportTime() const;
+
+    /**
+     * @brief Updates the viewport time shared with preview renderers.
+     */
+    void setViewportTime(double time);
 
     /**
      * @}
@@ -484,6 +528,26 @@ public:
     void setPerformanceStatsEnabled(bool enabled);
 
     /**
+     * @brief Returns whether the rendering space is displayed in the viewport.
+     */
+    bool renderingSpaceVisible() const;
+
+    /**
+     * @brief Shows or hides the rendering-space readout.
+     */
+    void setRenderingSpaceVisible(bool visible);
+
+    /**
+     * @brief Returns whether the view transform is displayed in the viewport.
+     */
+    bool viewTransformVisible() const;
+
+    /**
+     * @brief Shows or hides the view transform readout.
+     */
+    void setViewTransformVisible(bool visible);
+
+    /**
      * @brief Returns whether the camera axis is displayed.
      */
     bool cameraAxisEnabled() const;
@@ -494,38 +558,84 @@ public:
     void setCameraAxisEnabled(bool enabled);
 
     /**
+     * @brief Returns whether the camera name is displayed.
+     */
+    bool cameraNameEnabled() const;
+
+    /**
+     * @brief Enables or disables the camera name.
+     */
+    void setCameraNameEnabled(bool enabled);
+
+    /**
+     * @brief Returns whether camera lens and motion blur details are displayed.
+     */
+    bool cameraFilmbackLensEnabled() const;
+
+    /**
+     * @brief Enables or disables the camera lens and motion blur row.
+     */
+    void setCameraFilmbackLensEnabled(bool enabled);
+
+    /**
+     * @brief Returns whether the camera exposure row is displayed.
+     */
+    bool cameraExposureEnabled() const;
+
+    /**
+     * @brief Enables or disables the camera exposure row.
+     */
+    void setCameraExposureEnabled(bool enabled);
+
+    /**
      * @}
      */
-
 
     /**
      * @brief Returns viewport exposure in stops.
      */
     float exposure() const;
+
     /**
      * @brief Sets finite viewport exposure, clamped to -20 through 20 stops.
      */
     void setExposure(float value);
+
+    /**
+     * @brief Returns whether viewers apply physical exposure from a scene camera.
+     */
+    bool cameraSettingsEnabled() const;
+
+    /**
+     * @brief Enables or disables scene camera exposure in the viewport and IPR.
+     */
+    void setCameraSettingsEnabled(bool enabled);
+
     /**
      * @brief Returns the extra display gamma adjustment (neutral is one).
      */
     float gamma() const;
+
     /**
      * @brief Sets finite viewing gamma, clamped to 0.1 through 4.
      */
     void setGamma(float value);
+
     /**
      * @brief Returns the OCIO view for the sRGB display.
      */
     QString colorView() const;
+
     /**
      * @brief Selects a supported view; Raw bypasses OCIO while retaining exposure/gamma.
      */
     void setColorView(const QString& view);
+
     /**
      * @brief Returns all supported OCIO views for the sRGB display.
      */
     QStringList colorViews() const;
+
     /**
      * @brief Returns the viewport's color settings for rendering.
      */
@@ -533,10 +643,29 @@ public:
 
 Q_SIGNALS:
     /**
-     * @brief Emitted when exposure, gamma or the OCIO view changes.
+     * @brief Reports a change in the viewport camera source.
+     */
+    void cameraPathChanged(const pxr::SdfPath& path);
+
+    /**
+     * @brief Requests framing through the active viewport camera.
+     */
+    void frameCameraRequested(const pxr::GfBBox3d& bounds);
+
+    /**
+     * @brief Requests a preset change through the active viewport camera.
+     */
+    void cameraViewRequested(ViewCamera::CameraView preset);
+
+    /**
+     * @brief Requests a reset through the active viewport camera.
+     */
+    void cameraResetRequested();
+
+    /**
+     * @brief Emitted when camera exposure usage, display exposure, gamma or the OCIO view changes.
      */
     void colorManagementChanged();
-
 
     /**
      * @brief Emitted when the viewport background color changes.
@@ -642,9 +771,34 @@ Q_SIGNALS:
     void performanceStatsEnabledChanged(bool enabled);
 
     /**
+     * @brief Emitted when the rendering-space readout visibility changes.
+     */
+    void renderingSpaceVisibleChanged(bool visible);
+
+    /**
+     * @brief Emitted when the view transform readout visibility changes.
+     */
+    void viewTransformVisibleChanged(bool visible);
+
+    /**
      * @brief Emitted when the camera axis display state changes.
      */
     void cameraAxisEnabledChanged(bool enabled);
+
+    /**
+     * @brief Emitted when the camera name display state changes.
+     */
+    void cameraNameEnabledChanged(bool enabled);
+
+    /**
+     * @brief Emitted when the lens and motion blur row display state changes.
+     */
+    void cameraFilmbackLensEnabledChanged(bool enabled);
+
+    /**
+     * @brief Emitted when the camera exposure row display state changes.
+     */
+    void cameraExposureEnabledChanged(bool enabled);
 
 private:
     Q_DISABLE_COPY_MOVE(ViewState)

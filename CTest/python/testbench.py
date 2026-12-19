@@ -259,7 +259,7 @@ def status_message(object_name="statusbar"):
 
 def progress_state(dialog_name="progressDialog", status_name="status", tree_name="progressTree"):
     _, _, _, QtWidgets = qt()
-    dialog = find_widget(dialog_name, QtWidgets.QDialog)
+    dialog = find_widget(dialog_name)
     if dialog is None:
         return None, None, None
     return (

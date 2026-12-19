@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/gprim.h>
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/scope.h>
@@ -54,6 +55,7 @@ public:
         bool isRoot = false;
         bool isGprim = false;
         bool isLight = false;
+        bool isCamera = false;
         bool isGroup = false;
         bool isInstance = false;
         bool isInstanceProxy = false;
@@ -92,6 +94,7 @@ PrimItemPrivate::updateCache()
     d.isRoot = false;
     d.isGprim = false;
     d.isLight = false;
+    d.isCamera = false;
     d.isGroup = false;
     d.isInstance = false;
     d.isInstanceProxy = false;
@@ -119,6 +122,7 @@ PrimItemPrivate::updateCache()
         d.isAuthoredInEditTarget = editLayer && stage::isAuthoredInLayer(d.stage, editLayer, d.path);
         d.isGprim = prim.IsA<UsdGeomGprim>();
         d.isLight = prim.HasAPI<UsdLuxLightAPI>() || prim.IsA<UsdLuxLightFilter>();
+        d.isCamera = prim.IsA<UsdGeomCamera>();
         d.isGroup = d.isRoot || d.typeName.isEmpty() || prim.IsA<UsdGeomXform>() || prim.IsA<UsdGeomScope>();
         d.isInstance = prim.IsInstance();
         d.isInstanceProxy = prim.IsInstanceProxy();
@@ -274,6 +278,8 @@ PrimItem::data(int column, int role) const
             iconRole = UI::IconRole::Material;
         else if (p->d.isLight)
             iconRole = UI::IconRole::Light;
+        else if (p->d.isCamera)
+            iconRole = UI::IconRole::Camera;
         else if (p->d.isGprim)
             iconRole = UI::IconRole::Geometry;
 

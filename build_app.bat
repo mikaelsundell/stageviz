@@ -143,6 +143,15 @@ exit /b 1
 :build_stageviz
 set "current_build_type=%~1"
 set "build_dir=%app_dir%build.%current_build_type%"
+if not defined THIRDPARTY_DIR (
+    echo Could not find 3rdparty project environment variable THIRDPARTY_DIR 1>&2
+    exit /b 1
+)
+if /I "%current_build_type%"=="Debug" if exist "%THIRDPARTY_DIR%\cmake\pxrTargets-release.cmake" if not exist "%THIRDPARTY_DIR%\cmake\pxrTargets-debug.cmake" (
+    echo Debug requires the x64 Debug dependency prefix. THIRDPARTY_DIR points to a Release-only prefix: "%THIRDPARTY_DIR%" 1>&2
+    echo Set THIRDPARTY_DIR to the Debug prefix ^(typically 3rdparty\build\win\x64.debug^) and retry. 1>&2
+    exit /b 1
+)
 set "release_debug=OFF"
 if /I "%current_build_type%"=="release-debug" (
     set "current_build_type=RelWithDebInfo"
@@ -163,13 +172,6 @@ if not exist "%build_dir%" mkdir "%build_dir%"
 pushd "%build_dir%"
 if errorlevel 1 (
     echo Failed to enter build directory: %build_dir%
-    goto :error
-)
-
-REM prefix directory
-if not defined THIRDPARTY_DIR (
-    echo Could not find 3rdparty project environment variable THIRDPARTY_DIR
-    popd
     goto :error
 )
 
@@ -209,11 +211,6 @@ popd
 exit /b 0
 
 :deploy_existing_stageviz
-if not defined THIRDPARTY_DIR (
-    echo Could not find 3rdparty project environment variable THIRDPARTY_DIR 1>&2
-    exit /b 1
-)
-
 findstr /L /X /C:"DEPLOY_BUILD:BOOL=ON" "%build_dir%\CMakeCache.txt" >nul 2>&1
 if errorlevel 1 (
     echo No deployment build is configured in "%build_dir%". Build %current_build_type% with --deploy first. 1>&2
@@ -304,8 +301,10 @@ if exist "%resources_path%" (
 
 mkdir "%deploy_dir%\support\prman"
 if errorlevel 1 goto :error
-copy /Y "%app_dir%support\prman\prman_ipr.py" "%deploy_dir%\support\prman\prman_ipr.py" >nul
-if errorlevel 1 goto :error
+for %%F in (README.md prmanipr.py prmanattribs.py) do (
+    copy /Y "%app_dir%support\prman\%%F" "%deploy_dir%\support\prman\%%F" >nul
+    if errorlevel 1 goto :error
+)
 
 REM run windeployqt first so Qt runtime/plugins are in place
 echo Running windeployqt...

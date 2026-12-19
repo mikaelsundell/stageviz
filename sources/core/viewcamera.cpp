@@ -3,12 +3,14 @@
 // https://github.com/mikaelsundell/stageviz
 
 #include "viewcamera.h"
+#include "cameranavigation.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
 #include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/math.h>
 #include <pxr/base/gf/range1d.h>
 #include <pxr/base/gf/range3d.h>
 #include <pxr/base/gf/rotation.h>
@@ -35,6 +37,7 @@ public:
 public:
     struct Data {
         double aspectRatio;
+        double viewportAspectRatio = 0.0;
         double fov;
         double focalLength;
         double sensorWidth;
@@ -96,7 +99,7 @@ ViewCameraPrivate::init()
     d.projectionMode = ViewCamera::FieldOfView;
     d.aspectRatioLocked = false;
     d.letterboxEnabled = false;
-    d.letterboxOpacity = 0.9;
+    d.letterboxOpacity = 140.0 / 255.0;
     d.axisyaw = 0.0;
     d.axispitch = 0.0;
     d.axisroll = 0.0;
@@ -111,27 +114,6 @@ ViewCameraPrivate::frame(const GfRange3d& range)
     if (range.IsEmpty())
         return;
 
-    const GfVec3d size = range.GetSize();
-    const double maxsize = std::max(size[0], std::max(size[1], size[2]));
-
-    if (!std::isfinite(maxsize) || maxsize <= 0.0)
-        return;
-
-    double fovangle = effectiveFov() * 0.5;
-    if (!std::isfinite(fovangle) || fovangle <= 0.0)
-        fovangle = 0.5;
-
-    const double radians = fovangle * M_PI / 180.0;
-    const double tangent = std::tan(radians);
-    if (!std::isfinite(tangent) || tangent <= 0.0)
-        return;
-
-    const double length = maxsize * d.fit * 0.5;
-    double distance = length / tangent;
-
-    if (!std::isfinite(distance))
-        return;
-
     double nearClipping = d.nearClipping;
     if (!d.range.IsEmpty()) {
         const GfVec3d sceneSize = d.range.GetSize();
@@ -140,12 +122,16 @@ ViewCameraPrivate::frame(const GfRange3d& range)
             nearClipping = std::min(nearClipping, sceneScale * 1e-3);
     }
 
-    if (distance < nearClipping + maxsize * 0.5)
-        distance = nearClipping + length;
+    const double fov = effectiveFov();
+    const double distance = cameraNavigation::frameDistance(range, fov, d.fit, nearClipping);
+    if (distance <= 0.0)
+        return;
 
     d.distance = distance;
-    if (d.projectionMode == ViewCamera::Orthographic)
-        d.orthographicHeight = 2.0 * distance * tangent;
+    if (d.projectionMode == ViewCamera::Orthographic) {
+        const double halfAngle = std::isfinite(fov) && fov > 0.0 ? fov * 0.5 : 0.5;
+        d.orthographicHeight = 2.0 * distance * std::tan(GfDegreesToRadians(halfAngle));
+    }
     d.center = range.GetMidpoint();
     d.focusPoint = d.center;
     d.valid = false;
@@ -180,22 +166,8 @@ ViewCameraPrivate::distance(double factor)
     if (!std::isfinite(factor) || factor <= 0.0)
         return;
 
-    double newDistance = d.distance * factor;
-
-    if (factor > 1.0 && d.distance < 2.0 && !d.range.IsEmpty()) {
-        const GfVec3d size = d.range.GetSize();
-        const double maxsize = std::max(size[0], std::max(size[1], size[2]));
-
-        if (std::isfinite(maxsize) && maxsize > 0.0)
-            newDistance = d.distance + std::min(maxsize / 25.0, factor);
-    }
-
-    if (!std::isfinite(newDistance))
-        return;
-
-    constexpr double minDistance = 0.01;
     const double oldDistance = d.distance;
-    d.distance = std::max(minDistance, newDistance);
+    d.distance = cameraNavigation::dollyDistance(oldDistance, factor, d.range);
     if (d.projectionMode == ViewCamera::Orthographic && oldDistance > 0.0)
         d.orthographicHeight *= d.distance / oldDistance;
     d.valid = false;
@@ -205,12 +177,7 @@ ViewCameraPrivate::distance(double factor)
 double
 ViewCameraPrivate::mapToFrustumHeight(int height)
 {
-    if (height <= 0)
-        return 0.0;
-
-    const GfFrustum frustum = camera().GetFrustum();
-    return frustum.GetWindow().GetSize()[1] * (d.projectionMode == ViewCamera::Orthographic ? 1.0 : d.distance)
-           / static_cast<double>(height);
+    return cameraNavigation::panScale(camera(), d.distance, height);
 }
 
 GfMatrix4d
@@ -257,11 +224,12 @@ ViewCameraPrivate::camera()
 
         const GfCamera::FOVDirection direction = d.direction == ViewCamera::Horizontal ? GfCamera::FOVHorizontal
                                                                                        : GfCamera::FOVVertical;
+        const double aspect = d.viewportAspectRatio > 0.0 ? d.viewportAspectRatio : d.aspectRatio;
 
         if (d.projectionMode == ViewCamera::Orthographic) {
             d.camera.SetProjection(GfCamera::Orthographic);
             d.camera.SetVerticalAperture(d.orthographicHeight * 10.0);
-            d.camera.SetHorizontalAperture(d.orthographicHeight * d.aspectRatio * 10.0);
+            d.camera.SetHorizontalAperture(d.orthographicHeight * aspect * 10.0);
         }
         else if (d.projectionMode == ViewCamera::Physical) {
             d.camera.SetHorizontalAperture(d.sensorWidth);
@@ -269,10 +237,10 @@ ViewCameraPrivate::camera()
             d.camera.SetFocalLength(d.focalLength);
 
             CameraUtilConformWindowPolicy policy = CameraUtilConformWindowPolicy::CameraUtilFit;
-            CameraUtilConformWindow(&d.camera, policy, d.aspectRatio);
+            CameraUtilConformWindow(&d.camera, policy, aspect);
         }
         else {
-            d.camera.SetPerspectiveFromAspectRatioAndFieldOfView(d.aspectRatio, d.fov, direction);
+            d.camera.SetPerspectiveFromAspectRatioAndFieldOfView(aspect, d.fov, direction);
         }
 
         d.camera.SetClippingRange(clippingRange());
@@ -447,9 +415,25 @@ ViewCamera::camera() const
     return p->camera();
 }
 
+void
+ViewCamera::conformProjection(GfCamera& camera, GfCamera::Projection projection, double focusDistance)
+{
+    if (camera.GetProjection() == projection)
+        return;
+    const double ratio = 10.0 * std::max(0.01, focusDistance) / std::max(0.01f, camera.GetFocalLength());
+    const float scale = static_cast<float>(projection == GfCamera::Orthographic ? ratio : 1.0 / ratio);
+    camera.SetHorizontalAperture(camera.GetHorizontalAperture() * scale);
+    camera.SetVerticalAperture(camera.GetVerticalAperture() * scale);
+    camera.SetHorizontalApertureOffset(camera.GetHorizontalApertureOffset() * scale);
+    camera.SetVerticalApertureOffset(camera.GetVerticalApertureOffset() * scale);
+    camera.SetProjection(projection);
+}
+
 double
 ViewCamera::aspectRatio() const
 {
+    if (!p->d.aspectRatioLocked && p->d.viewportAspectRatio > 0.0)
+        return p->d.viewportAspectRatio;
     return p->d.aspectRatio;
 }
 
@@ -460,8 +444,21 @@ ViewCamera::setAspectRatio(double aspectRatio)
         return;
 
     p->d.aspectRatio = aspectRatio;
+    if (p->d.viewportAspectRatio <= 0.0) {
+        p->d.valid = false;
+        p->d.identity = false;
+    }
+    Q_EMIT cameraChanged(camera());
+}
+
+void
+ViewCamera::setViewportAspectRatio(double aspectRatio)
+{
+    if (p->d.viewportAspectRatio == aspectRatio || !std::isfinite(aspectRatio) || aspectRatio <= 0.0)
+        return;
+
+    p->d.viewportAspectRatio = aspectRatio;
     p->d.valid = false;
-    p->d.identity = false;
     Q_EMIT cameraChanged(camera());
 }
 
@@ -478,8 +475,6 @@ ViewCamera::setAspectRatioLocked(bool locked)
         return;
 
     p->d.aspectRatioLocked = locked;
-    p->d.valid = false;
-    p->d.identity = false;
     Q_EMIT cameraChanged(camera());
 }
 
@@ -799,6 +794,12 @@ GfRange3d
 ViewCamera::clippingSceneRange() const
 {
     return p->d.sceneRange.value_or(p->d.range);
+}
+
+GfRange3d
+ViewCamera::clippingPreviewRange() const
+{
+    return p->d.clippingPreviewRange;
 }
 
 void

@@ -13,6 +13,7 @@
 #include <pxr/usd/usdGeom/boundable.h>
 #include <pxr/usd/usdGeom/gprim.h>
 #include <pxr/usd/usdLux/lightAPI.h>
+#include <pxr/usd/usdRender/settings.h>
 #include <pxr/usd/usdShade/materialBindingAPI.h>
 #include <vector>
 
@@ -114,6 +115,8 @@ RenderIsolationPrivate::synchronize()
     }
     for (const SdfPath& light : d.lights)
         population.Add(light);
+    if (const auto settings = UsdRenderSettings::GetStageRenderSettings(d.source))
+        population.Add(settings.GetPath());
 
     population = population.GetIntersection(d.source->GetPopulationMask());
     if (!d.rendered) {

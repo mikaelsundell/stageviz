@@ -23,4 +23,4 @@ interpreter and the active stage and selection.
 | [wooddialog.py](wooddialog.py) | Create and tune procedural wood materials. |
 
 The [Wavefront OBJ adapter](../fileformats/README.md) has its own setup.
-Use [prman_ipr.py](../prman/prman_ipr.py) for interactive RenderMan previews.
+See [RenderMan support](../prman/README.md) for Prman IPR and Prman Attributes.

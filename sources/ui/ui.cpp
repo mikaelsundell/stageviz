@@ -366,14 +366,17 @@ UIPrivate::updateTheme()
     d.icons[roleName(UI::IconRole::Arrow)] = ":/icons/resources/Arrow.png";
     d.icons[roleName(UI::IconRole::BranchClosed)] = ":/icons/resources/BranchClosed.png";
     d.icons[roleName(UI::IconRole::BranchOpen)] = ":/icons/resources/BranchOpen.png";
+    d.icons[roleName(UI::IconRole::Camera)] = ":/icons/resources/Camera.png";
     d.icons[roleName(UI::IconRole::Checked)] = ":/icons/resources/Checked.png";
     d.icons[roleName(UI::IconRole::Clear)] = ":/icons/resources/Clear.png";
+    d.icons[roleName(UI::IconRole::Close)] = ":/icons/resources/Close.png";
     d.icons[roleName(UI::IconRole::Code)] = ":/icons/resources/Code.png";
     d.icons[roleName(UI::IconRole::Collapse)] = ":/icons/resources/Collapse.png";
     d.icons[roleName(UI::IconRole::DefaultPrim)] = ":/icons/resources/DefaultPrim.png";
     d.icons[roleName(UI::IconRole::Display)] = ":/icons/resources/Display.png";
     d.icons[roleName(UI::IconRole::Down)] = ":/icons/resources/Down.png";
     d.icons[roleName(UI::IconRole::DropDown)] = ":/icons/resources/DropDown.png";
+    d.icons[roleName(UI::IconRole::EditLayer)] = ":/icons/resources/EditLayer.png";
     d.icons[roleName(UI::IconRole::Expand)] = ":/icons/resources/Expand.png";
     d.icons[roleName(UI::IconRole::Export)] = ":/icons/resources/Export.png";
     d.icons[roleName(UI::IconRole::ExportImage)] = ":/icons/resources/ExportImage.png";
@@ -383,7 +386,6 @@ UIPrivate::updateTheme()
     d.icons[roleName(UI::IconRole::Hidden)] = ":/icons/resources/Hidden.png";
     d.icons[roleName(UI::IconRole::Instance)] = ":/icons/resources/Instance.png";
     d.icons[roleName(UI::IconRole::Layer)] = ":/icons/resources/Layer.png";
-    d.icons[roleName(UI::IconRole::EditLayer)] = ":/icons/resources/EditLayer.png";
     d.icons[roleName(UI::IconRole::Left)] = ":/icons/resources/Left.png";
     d.icons[roleName(UI::IconRole::Light)] = ":/icons/resources/Light.png";
     d.icons[roleName(UI::IconRole::List)] = ":/icons/resources/List.png";
@@ -396,9 +398,11 @@ UIPrivate::updateTheme()
     d.icons[roleName(UI::IconRole::Over)] = ":/icons/resources/Over.png";
     d.icons[roleName(UI::IconRole::Override)] = ":/icons/resources/Override.png";
     d.icons[roleName(UI::IconRole::PartiallyChecked)] = ":/icons/resources/PartiallyChecked.png";
+    d.icons[roleName(UI::IconRole::Pause)] = ":/icons/resources/Pause.png";
     d.icons[roleName(UI::IconRole::Payload)] = ":/icons/resources/Payload.png";
     d.icons[roleName(UI::IconRole::Pick)] = ":/icons/resources/Pick.png";
     d.icons[roleName(UI::IconRole::Pivot)] = ":/icons/resources/Pivot.png";
+    d.icons[roleName(UI::IconRole::Play)] = ":/icons/resources/Play.png";
     d.icons[roleName(UI::IconRole::Prim)] = ":/icons/resources/Prim.png";
     d.icons[roleName(UI::IconRole::Proxy)] = ":/icons/resources/Proxy.png";
     d.icons[roleName(UI::IconRole::Redo)] = ":/icons/resources/Redo.png";
@@ -410,6 +414,7 @@ UIPrivate::updateTheme()
     d.icons[roleName(UI::IconRole::Shaded)] = ":/icons/resources/Shaded.png";
     d.icons[roleName(UI::IconRole::Transform)] = ":/icons/resources/Transform.png";
     d.icons[roleName(UI::IconRole::Undo)] = ":/icons/resources/Undo.png";
+    d.icons[roleName(UI::IconRole::Undock)] = ":/icons/resources/Undock.png";
     d.icons[roleName(UI::IconRole::Unlock)] = ":/icons/resources/Unlock.png";
     d.icons[roleName(UI::IconRole::Up)] = ":/icons/resources/Up.png";
     d.icons[roleName(UI::IconRole::Visible)] = ":/icons/resources/Visible.png";

@@ -1,12 +1,25 @@
-# Build the RenderMan 27.3 Hydra delegate
+# Stageviz RenderMan support
 
-## Normal Stageviz build
+Drag a script from this directory onto the Stageviz Python shelf, then click
+the new item to open its tool. You can also open a script in the Stageviz
+Python editor and run it there. Use Stageviz with a compatible hdPrman delegate
+and a licensed RenderMan Pro Server installation.
+
+| Script | Tool |
+| --- | --- |
+| [prmanipr.py](prmanipr.py) | Open the dockable Prman IPR. Preview the active camera, choose RIS or XPU, inspect pixels, and save linear or display images. |
+| [prmanattribs.py](prmanattribs.py) | Inspect RenderMan schemas for selected USD prims and apply supported schemas and values. |
+
+## Build the RenderMan Hydra delegate
+
+### Normal Stageviz build
 
 On Windows, `build_app.bat Release` builds the delegate when the active
 `THIRDPARTY_DIR` contains the x64 Release OpenUSD 25.11 install and the
-RenderMan Pro Server 27.3 SDK is available. SDK discovery checks
-the CMake `RENDERMAN_LOCATION` setting, the `RENDERMAN_LOCATION` and
-`RMANTREE` environment variables, and the standard Pixar installation.
+RenderMan Pro Server 28.0 or 27.3 SDK is available. Set `RENDERMAN_LOCATION`
+in CMake or the environment to choose the SDK explicitly. Automatic
+discovery checks `RMANTREE` and the standard Pixar installation folders,
+preferring 28.0 when both versions are available.
 
 By default, the delegate sources are read from
 `<THIRDPARTY_DIR>/src/openusd/OpenUSD-25.11`. If the prefix contains only the
@@ -28,8 +41,9 @@ builds discover it there on startup. Debug builds skip the delegate. The
 delegate uses the Release MSVC runtime (`/MD`) and links to the Release
 OpenUSD libraries and the RenderMan SDK. Since Stageviz loads the delegate in
 process, the delegate and host must use compatible OpenUSD C++ ABIs.
-`--deploy` copies that package and the shelf script into the deployment.
-Install RenderMan Pro Server 27.3 on the machine running Stageviz. Set
+`--deploy` copies that package, both shelf scripts, and this README into the deployment.
+Install the RenderMan Pro Server version used to build the delegate on the
+machine running Stageviz. Set
 `STAGEVIZ_BUILD_HDPRMAN=OFF` when configuring Stageviz through CMake to disable
 the integration. On macOS and Linux, `stageviz_hdprman` is a placeholder for
 future build integration.
@@ -48,16 +62,17 @@ Open the Visual Studio solution under `build.release-debug` and select
 **RelWithDebInfo**. Stageviz and its built hdPrman delegate get PDBs and
 compile without optimization in this profile. They link against the Release
 MSVC DLL runtime (`/MD`) and the Release dependencies. The delegate PDBs live
-under `build.release-debug/prman/symbols`; the app PDB is next to the executable
+under `build.release-debug/prman/<version>/symbols`. The app PDB is next to the executable
 under `build.release-debug/RelWithDebInfo`. Keep the regular Debug checkout for
-testing with Debug dependencies. The IPR status bar shows the host configuration
-and opens the runtime and library details when clicked.
+testing with Debug dependencies. Open **Settings → Runtime** in Prman IPR to
+see the host configuration, delegate library, and RenderMan installation path.
 
-## Standalone Windows build
+### Standalone Windows build
 
 [The standalone CMake project](CMakeLists.txt) uses
 the installed x64 Release OpenUSD 25.11 headers and
-libraries. It builds Pixar's RenderMan 27 plugin sources and shader resources.
+libraries. It builds OpenUSD 25.11's RenderMan plugin sources and shader
+resources with the selected 28.0 or 27.3 SDK.
 The Display API v4 fix is applied to `framebuffer.cpp` generated in the build
 directory. A generated OSL parser source resolves RenderMan when a shader is
 queried, so OpenUSD can register the parser before the shelf script selects an
@@ -72,7 +87,7 @@ dependency set as Stageviz. Activate the x64 Release dependency environment so
 
 ```powershell
 cmake -S support/prman -B build.hdprman -G "Visual Studio 18 2026" -A x64 `
-  "-DRENDERMAN_LOCATION=C:/Program Files/Pixar/RenderManProServer-27.3"
+  "-DRENDERMAN_LOCATION=C:/Program Files/Pixar/RenderManProServer-28.0"
 cmake --build build.hdprman --config Release --parallel
 cmake --install build.hdprman --config Release
 ```
@@ -85,7 +100,8 @@ standalone cache points to the previous source directory.
 - `OPENUSD_SOURCE_DIR` defaults to
   `<OPENUSD_ROOT>/src/openusd/OpenUSD-25.11`. Override it in CMake or the
   environment for a separate OpenUSD 25.11 source tree.
-- `RENDERMAN_LOCATION` defaults to `RMANTREE` and must point to the 27.3 SDK.
+- `RENDERMAN_LOCATION` overrides automatic SDK discovery when set to a
+  supported SDK.
 - `CMAKE_INSTALL_PREFIX` defaults to `build.hdprman/install`.
 
 The install includes the delegate, loaders, shader discovery and parser
@@ -100,10 +116,13 @@ Windows Release or release-debug build discovers `plugin/usd/hdprman` beside `St
 When launching a development build from a shell, put the matching Release
 third-party `bin` and `lib` directories on `PATH`.
 
-Drag [prman_ipr.py](prman_ipr.py) from `support/prman` onto the Stageviz Python
-shelf and click it. The script uses a valid `RMANTREE` if one is set. Otherwise,
-it asks for the RenderMan Pro Server installation folder. It sets up RenderMan's
-runtime search paths in the current Stageviz process before opening the preview.
+The installed delegate records its SDK version. For the integrated build,
+Stageviz sets `RMANTREE` to a matching installation before registering the USD
+plugins. It checks `RENDERMAN_LOCATION`, `RMANTREE`, and the standard
+Pixar installation folder. Prman IPR prompts for the matching installation if
+it cannot find one and sets up the runtime search paths before rendering.
+For a standalone build, set `RMANTREE` to the matching installation before
+launching Stageviz.
 For a custom launcher, see the [OpenUSD RenderMan runtime guide](https://openusd.org/25.11/plugins_renderman.html#running-hdprman).
 
 Use the preview's **Resolution** fields to set the render size. The preview
@@ -111,11 +130,48 @@ fits the viewport camera's framing to that resolution without moving the camera.
 Use **AOV** and **Channel** to select a delegate output and its components.
 Use **Zoom** or scroll the mouse wheel over the image to zoom around the pointer.
 Left-drag a rectangle to zoom to that area and press **A** to fit the image.
-At **100%**, each image
-pixel occupies one widget pixel. Middle-drag pans a zoomed image while leaving
-the render resolution and camera framing unchanged. The status bar shows
-**Render finished in … ms** when RenderMan finishes the frame. **Runtime** opens
-the build and renderer details. **Save EXR** exports linear Beauty and
-**Attributes** opens the selection-driven RenderMan editor.
+At **100%**, each image pixel occupies one widget pixel. Middle-drag pans the
+image at any zoom level and preserves render resolution and camera framing.
+At narrow widths the controls stay on one row and
+their labels move to tooltips. **Aspect ratio** draws a
+framing guide and optional letterbox over the preview. The left toolbar's save
+icon exports all AOVs in one float EXR, a single float AOV, or the 8-bit display
+image. EXR is the default.
+Use **Pick** and drag over the image to show the pixel coordinates, display
+color and original AOV values in the status bar. Right-click the image to exit.
+Use **Pause render** in the toolbar or **View → Prman IPR** to hold the
+current image. The same action resumes rendering. Drag the title bar to move
+the IPR or choose **Dock left** or **Dock right** in **View → Prman IPR**.
+**Settings** controls samples, noise threshold, integrator, pixel filter,
+motion blur, depth of field, the Beauty backdrop, and the viewer background
+and letterbox. Choose **Preview** for temporary settings or select a USD
+`RenderSettings` prim to view and edit its supported authored values. If the
+referenced settings prim is missing, IPR uses Preview and shows the missing
+path above the image. See the [color management walkthrough](../../docs/color-management/README.md)
+for rendering spaces and source tags. **New**
+and **Duplicate** create undoable render setups on the stage. **Prman Attributes**
+shows the selected camera, light, mesh, render settings, product or variable
+with the relevant RenderMan schemas. **Clear value** removes a selected
+attribute's authored default from the active edit layer.
+
+**Denoise Beauty** uses RenderMan's interactive denoiser when its display
+driver is installed. It supports a minimum sample count, interval and fast
+first pass. Float exports use the delegate's returned buffers. Turn denoising
+off for an unfiltered Beauty render.
+Choose **RIS** or **XPU** in **Settings → Renderer**. RIS is the default.
+XPU is available on Windows and Linux when the XPU delegate is registered.
+
+**View → Prman IPR → Render output** renders the selected USD settings and
+camera with `usdrecord` using a temporary stage snapshot. Use an authored EXR
+product or choose EXR precision and compression, raster or deep output, and
+optional depth, normals or a custom light path expression. For production denoising, include **Denoiser
+variance channels** in a raster EXR, then run **Denoise output** on one or more
+variance frames. The output configuration stays in the render snapshot. Put
+`usdrecord` and its matching OpenUSD Python runtime on `PATH` when launching
+Stageviz. Render and denoise jobs run in separate processes with their own log
+and cancel controls.
+
+Use **Look through** in the Outliner to switch both the viewport and IPR to a
+scene camera.
 See [Color management](../../docs/hydra-renderer.md#color-management) for the
 display settings shared by the viewport and IPR.

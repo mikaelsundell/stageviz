@@ -246,10 +246,12 @@ foreach(case IN ITEMS
     outliner_purpose_filter_api
     rich_tooltips_api
     viewport_lights_api
+    viewport_scene_camera_api
     viewport_transform_lead_frame_api
     viewport_gizmo_affine_frame_api
     viewport_transform_isolated_parent_api
     property_matrix_summary_api
+    property_refresh_layout_api
     viewer_multi_file_drop_api
     viewer_directory_drop_api
     composition_batch_python_api
@@ -261,6 +263,7 @@ foreach(case IN ITEMS
     viewport_transform_planes_api
     viewport_transform_individual_scale_api
     viewport_gizmo_default_frame_api
+    viewport_look_through_gizmo_api
     viewport_gizmo_clipping_api
     viewport_transform_selection_refresh_api
     transform_operation_applied_api

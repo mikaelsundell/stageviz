@@ -251,6 +251,11 @@ public:
     const Settings& settings() const;
 
     /**
+     * @brief Returns the color space of the document renderer's latest frame.
+     */
+    RenderingSpace renderingSpace() const;
+
+    /**
      * @brief Limits rendering to the supplied USD paths.
      *
      * @param paths Root paths to render. An empty list renders the whole stage.

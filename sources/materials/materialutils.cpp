@@ -29,6 +29,7 @@
 #include <pxr/usd/sdr/shaderNode.h>
 #include <pxr/usd/sdr/shaderProperty.h>
 #include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/usd/colorSpaceAPI.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/relationship.h>
 #include <pxr/usd/usdGeom/metrics.h>
@@ -538,16 +539,14 @@ namespace {
         return &definitions.constFind(shaderId).value();
     }
 
-    MaterialInputInfo inspectInput(const UsdShadeInput& input, const QString& shaderId)
+    MaterialInputInfo makeInputInfo(const UsdPrim& prim, const TfToken& name, const SdfValueTypeName& type,
+                                    const QString& shaderId)
     {
         MaterialInputInfo info;
-        if (!input)
-            return info;
-
-        info.inputPath = input.GetAttr().GetPath();
-        info.inputName = input.GetBaseName();
-        info.typeName = input.GetTypeName();
-        info.parameter = QString::fromStdString(info.inputName.GetString());
+        info.inputPath = prim.GetPath().AppendProperty(TfToken("inputs:" + name.GetString()));
+        info.inputName = name;
+        info.typeName = type;
+        info.parameter = QString::fromStdString(name.GetString());
         info.label = humanize(info.parameter);
         info.group = QStringLiteral("Inputs");
 
@@ -557,9 +556,39 @@ namespace {
             info.group = QString::fromUtf8(canonical->group);
         }
 
+        if (info.typeName == SdfValueTypeNames->Asset
+            && (shaderId.startsWith(QStringLiteral("ND_"))
+                || (shaderId == QStringLiteral("UsdUVTexture") && info.inputName == TfToken("file")))) {
+            const bool preview = shaderId == QStringLiteral("UsdUVTexture");
+            info.textureColorSpace = preview ? MaterialInputInfo::TextureColorSpace::PreviewSurface
+                                             : MaterialInputInfo::TextureColorSpace::MaterialX;
+            const auto path = preview ? prim.GetPath().AppendProperty(TfToken("inputs:sourceColorSpace"))
+                                      : info.inputPath;
+            const auto attribute = prim.GetAttribute(path.GetNameToken());
+            const auto target = prim.GetStage()->GetEditTarget();
+            const auto field = preview ? SdfFieldKeys->Default : SdfFieldKeys->ColorSpace;
+            TfToken effective;
+            if (attribute && preview)
+                attribute.Get(&effective);
+            else if (attribute)
+                effective = UsdColorSpaceAPI::ComputeColorSpaceName(attribute);
+            info.colorSpace = QString::fromStdString(effective.GetString());
+            if (const auto layer = target.GetLayer()) {
+                const auto local = layer->GetField(target.MapToSpecPath(path), field);
+                if (local.IsHolding<TfToken>())
+                    info.localColorSpace = QString::fromStdString(local.UncheckedGet<TfToken>().GetString());
+            }
+        }
+        return info;
+    }
+
+    MaterialInputInfo inspectInput(const UsdShadeInput& input, const QString& shaderId)
+    {
+        if (!input)
+            return {};
+        auto info = makeInputInfo(input.GetPrim(), input.GetBaseName(), input.GetTypeName(), shaderId);
         info.hasValue = input.Get(&info.value);
         info.hasAuthoredValue = input.GetAttr().HasAuthoredValueOpinion();
-        info.declared = false;
         info.options = MaterialUtils::inputOptions(input.GetAttr());
         readSdrUiMetadata(shaderId, info.inputName, info);
         // Resolve through UsdShadeNodeGraph outputs so the inspector navigates
@@ -722,23 +751,18 @@ namespace {
         return QStringLiteral("Inputs");
     }
 
-    void authorStandardSurface(const UsdStageRefPtr& stage, const SdfPath& path, const MaterialParameters& p)
+    void authorStandardSurface(const UsdStageRefPtr& stage, const SdfPath& path)
     {
         UsdShadeMaterial material = UsdShadeMaterial::Define(stage, path);
         UsdShadeShader shader = UsdShadeShader::Define(stage, path.AppendChild(TfToken("StandardSurface")));
 
         shader.CreateIdAttr(VtValue(TfToken("ND_standard_surface_surfaceshader")));
-        shader.CreateInput(TfToken("base"), SdfValueTypeNames->Float).Set(1.0f);
-        shader.CreateInput(TfToken("base_color"), SdfValueTypeNames->Color3f).Set(p.baseColor);
-        shader.CreateInput(TfToken("metalness"), SdfValueTypeNames->Float).Set(p.metalness);
-        shader.CreateInput(TfToken("specular_roughness"), SdfValueTypeNames->Float).Set(p.roughness);
-        shader.CreateInput(TfToken("specular"), SdfValueTypeNames->Float).Set(p.specular);
-        shader.CreateInput(TfToken("specular_IOR"), SdfValueTypeNames->Float).Set(p.ior);
-        shader.CreateInput(TfToken("coat"), SdfValueTypeNames->Float).Set(p.coat);
-        shader.CreateInput(TfToken("coat_roughness"), SdfValueTypeNames->Float).Set(p.coatRoughness);
-        shader.CreateInput(TfToken("opacity"), SdfValueTypeNames->Color3f).Set(GfVec3f(p.opacity));
-        shader.CreateInput(TfToken("transmission"), SdfValueTypeNames->Float).Set(p.transmission);
-        shader.CreateInput(TfToken("transmission_color"), SdfValueTypeNames->Color3f).Set(p.transmissionColor);
+        const auto node = MaterialUtils::nodeInfo(stage, shader.GetPath());
+        for (const auto& input : node.inputs) {
+            if (input.hasDefaultValue
+                && (input.inputName == TfToken("base") || canonicalForInput(node.shaderId, input.inputName)))
+                shader.CreateInput(input.inputName, input.typeName).Set(input.defaultValue);
+        }
 
         const UsdShadeOutput output = shader.CreateOutput(TfToken("out"), SdfValueTypeNames->Token);
         material.CreateSurfaceOutput(TfToken("mtlx")).ConnectToSource(output);
@@ -749,9 +773,6 @@ namespace {
         UsdShadeMaterial material = UsdShadeMaterial::Define(stage, path);
         UsdShadeShader shader = UsdShadeShader::Define(stage, path.AppendChild(TfToken("OpenPBRSurface")));
 
-        // OpenPBR is part of the installed MaterialX library. Keep the authored
-        // USD shader minimal and let its NodeDef provide the complete interface
-        // and defaults. Inputs are authored lazily when the user edits them.
         shader.CreateIdAttr(VtValue(TfToken("ND_open_pbr_surface_surfaceshader")));
         const UsdShadeOutput output = shader.CreateOutput(TfToken("out"), SdfValueTypeNames->Token);
         material.CreateSurfaceOutput(TfToken("mtlx")).ConnectToSource(output);
@@ -1117,6 +1138,9 @@ MaterialUtils::readParameters(const UsdShadeShader& shader, const QString& shade
         p.transmission = shaderInput(shader, TfToken("transmission_weight"), p.transmission);
         p.transmissionColor = shaderInput(shader, TfToken("transmission_color"), p.transmissionColor);
     }
+    else if (shaderId == "ND_gltf_pbr_surfaceshader") {
+        p.baseColor = shaderInput(shader, TfToken("base_color"), p.baseColor);
+    }
     else if (shaderId == "UsdPreviewSurface") {
         p.baseColor = shaderInput(shader, TfToken("diffuseColor"), p.baseColor);
         p.metalness = shaderInput(shader, TfToken("metallic"), p.metalness);
@@ -1367,6 +1391,8 @@ MaterialUtils::materialNetworkLayer(UsdStageRefPtr stage, const SdfPath& materia
             VtValue value;
             if (sourceAttr.Get(&value, UsdTimeCode::Default()) && !value.IsEmpty())
                 targetAttr.Set(resolvedValue(value), UsdTimeCode::Default());
+            if (sourceAttr.HasColorSpace())
+                targetAttr.SetColorSpace(sourceAttr.GetColorSpace());
 
             SdfPathVector connections;
             if (sourceAttr.GetConnections(&connections) && !connections.empty())
@@ -1393,6 +1419,8 @@ MaterialUtils::shaderTypeLabel(const QString& shaderId)
         return QStringLiteral("MaterialX Standard Surface");
     if (shaderId == "ND_open_pbr_surface_surfaceshader")
         return QStringLiteral("MaterialX OpenPBR Surface");
+    if (shaderId == "ND_gltf_pbr_surfaceshader")
+        return QStringLiteral("MaterialX glTF PBR");
     if (shaderId == "UsdPreviewSurface")
         return QStringLiteral("USD Preview Surface");
     return shaderId.isEmpty() ? QStringLiteral("Shader") : shaderId;
@@ -1493,6 +1521,8 @@ MaterialUtils::nodeInfo(UsdStageRefPtr stage, const SdfPath& nodePath)
                 info.inputName = TfToken(port.name.toStdString());
                 info.inputPath = nodePath.AppendProperty(TfToken(std::string("inputs:") + port.name.toStdString()));
                 info.typeName = materialXSdfType(port.type);
+                if (port.type == QStringLiteral("filename"))
+                    info.textureColorSpace = MaterialInputInfo::TextureColorSpace::MaterialX;
                 info.options = port.enumValues;
                 copyPortUiMetadata(port, info);
                 info.declared = true;
@@ -1525,6 +1555,9 @@ MaterialUtils::nodeInfo(UsdStageRefPtr stage, const SdfPath& nodePath)
 
                 declared.inputPath = authored.inputPath;
                 declared.typeName = authored.typeName;
+                declared.textureColorSpace = authored.textureColorSpace;
+                declared.colorSpace = authored.colorSpace;
+                declared.localColorSpace = authored.localColorSpace;
                 declared.hasAuthoredValue = authored.hasAuthoredValue;
                 declared.connected = authored.connected;
                 declared.sourcePrimPath = authored.sourcePrimPath;
@@ -1561,8 +1594,49 @@ MaterialUtils::nodeInfo(UsdStageRefPtr stage, const SdfPath& nodePath)
         }
     }
 
-    for (const UsdShadeInput& input : connectable.GetInputs())
-        result.inputs.append(inspectInput(input, result.shaderId));
+    std::set<TfToken> declaredNames;
+    // UV Texture presents this native token alongside the file instead of repeating it as a property row.
+    if (result.shaderId == QStringLiteral("UsdUVTexture"))
+        declaredNames.insert(TfToken("sourceColorSpace"));
+    if (const auto definition = richestSdrShaderNode(result.shaderId)) {
+        for (const auto& name : definition->GetShaderInputNames()) {
+            const auto property = definition->GetShaderInput(name);
+            if (!property || declaredNames.count(name))
+                continue;
+            const auto type = property->GetTypeAsSdfType().GetSdfType();
+            if (type.GetAsToken().IsEmpty())
+                continue;
+            const auto input = connectable.GetInput(name);
+            auto info = input ? inspectInput(input, result.shaderId) : makeInputInfo(prim, name, type, result.shaderId);
+            if (!input) {
+                MaterialXPortDefinition ui;
+                readSdrUiMetadata(property, ui);
+                copyPortUiMetadata(ui, info);
+            }
+            if (!property->GetLabel().IsEmpty() && !canonicalForInput(result.shaderId, name))
+                info.label = QString::fromStdString(property->GetLabel().GetString());
+            info.declared = true;
+            info.defaultValue = property->GetDefaultValueAsSdfType();
+            info.hasDefaultValue = !info.defaultValue.IsEmpty();
+            if (!info.hasValue && info.hasDefaultValue) {
+                info.value = info.defaultValue;
+                info.hasValue = true;
+            }
+            if (info.options.isEmpty()) {
+                for (const auto& option : property->GetOptions()) {
+                    const auto& value = option.second.IsEmpty() ? option.first : option.second;
+                    info.options.append(QString::fromStdString(value.GetString()));
+                }
+                info.options.removeDuplicates();
+            }
+            declaredNames.insert(name);
+            result.inputs.append(std::move(info));
+        }
+    }
+    for (const UsdShadeInput& input : connectable.GetInputs()) {
+        if (!declaredNames.count(input.GetBaseName()))
+            result.inputs.append(inspectInput(input, result.shaderId));
+    }
 
     std::stable_sort(result.inputs.begin(), result.inputs.end(),
                      [](const MaterialInputInfo& a, const MaterialInputInfo& b) {
@@ -1737,6 +1811,58 @@ namespace {
     }
 
 }  // namespace
+
+QString
+MaterialUtils::canonicalMaterialXColorSpace(const QString& source)
+{
+    // These aliases are resolved by MaterialX's DefaultColorManagementSystem.
+    static const QHash<QString, QString> canonicalNames = {
+        { QStringLiteral("acescg"), QStringLiteral("lin_ap1_scene") },
+        { QStringLiteral("adobergb"), QStringLiteral("g22_adobergb_scene") },
+        { QStringLiteral("g18_rec709"), QStringLiteral("g18_rec709_scene") },
+        { QStringLiteral("g22_ap1"), QStringLiteral("g22_ap1_scene") },
+        { QStringLiteral("g22_rec709"), QStringLiteral("g22_rec709_scene") },
+        { QStringLiteral("lin_adobergb"), QStringLiteral("lin_adobergb_scene") },
+        { QStringLiteral("lin_displayp3"), QStringLiteral("lin_p3d65_scene") },
+        { QStringLiteral("lin_rec709"), QStringLiteral("lin_rec709_scene") },
+        { QStringLiteral("srgb_displayp3"), QStringLiteral("srgb_p3d65_scene") },
+        { QStringLiteral("srgb_texture"), QStringLiteral("srgb_rec709_scene") },
+    };
+    return canonicalNames.value(source, source);
+}
+
+const QMap<QString, QString>&
+MaterialUtils::materialXTextureColorSpaces()
+{
+    static const auto spaces = [] {
+        const QHash<QString, QString> labels = {
+            { QStringLiteral("acescg"), QStringLiteral("ACEScg") },
+            { QStringLiteral("adobergb"), QStringLiteral("Adobe RGB") },
+            { QStringLiteral("g18_rec709"), QObject::tr("Gamma 1.8 Rec.709") },
+            { QStringLiteral("g22_ap1"), QObject::tr("Gamma 2.2 AP1") },
+            { QStringLiteral("g22_rec709"), QObject::tr("Gamma 2.2 Rec.709") },
+            { QStringLiteral("lin_adobergb"), QObject::tr("Linear Adobe RGB") },
+            { QStringLiteral("lin_displayp3"), QObject::tr("Linear Display P3") },
+            { QStringLiteral("rec709_display"), QObject::tr("Rec.709 display") },
+            { QStringLiteral("srgb_displayp3"), QObject::tr("Display P3") },
+            { QStringLiteral("srgb_texture"), QStringLiteral("sRGB") },
+        };
+        const QString suffix = QStringLiteral("_to_lin_rec709");
+        QMap<QString, QString> result {
+            { QObject::tr("Linear Rec.709"), QStringLiteral("lin_rec709_scene") },
+        };
+        // List direct transforms in the bundled MaterialX library into linear Rec.709.
+        for (const auto& def : MaterialUtils::materialXNodeDefinitions()) {
+            if (def.group != QStringLiteral("colortransform") || !def.node.endsWith(suffix)
+                || (def.outputType != QStringLiteral("color3") && def.outputType != QStringLiteral("color4")))
+                continue;
+            const QString source = def.node.chopped(suffix.size());
+            result.insert(labels.value(source, source), canonicalMaterialXColorSpace(source));
+        }
+        return result;
+    }();
+    return spaces;
+}
 
 QList<MaterialXNodeDefinition>
 MaterialUtils::materialXNodeDefinitions()
@@ -2308,8 +2434,7 @@ MaterialUtils::createStandardSurfaceMaterial(UsdStageRefPtr stage)
 {
     const SdfPath path = uniqueMaterialPath(stage);
     if (!path.IsEmpty())
-        authorStandardSurface(stage, path, MaterialParameters());
-    authorStandardSurface(stage, path, MaterialParameters());
+        authorStandardSurface(stage, path);
     return path;
 }
 
@@ -2319,6 +2444,21 @@ MaterialUtils::createOpenPBRSurfaceMaterial(UsdStageRefPtr stage)
     const SdfPath path = uniqueMaterialPath(stage);
     if (!path.IsEmpty())
         authorOpenPBRSurface(stage, path);
+    return path;
+}
+
+SdfPath
+MaterialUtils::createGltfPbrMaterial(UsdStageRefPtr stage)
+{
+    const SdfPath path = uniqueMaterialPath(stage);
+    if (path.IsEmpty())
+        return {};
+
+    UsdShadeMaterial material = UsdShadeMaterial::Define(stage, path);
+    UsdShadeShader shader = UsdShadeShader::Define(stage, path.AppendChild(TfToken("GltfPbr")));
+    shader.CreateIdAttr(VtValue(TfToken("ND_gltf_pbr_surfaceshader")));
+    material.CreateSurfaceOutput(TfToken("mtlx"))
+        .ConnectToSource(shader.CreateOutput(TfToken("out"), SdfValueTypeNames->Token));
     return path;
 }
 
@@ -2889,6 +3029,8 @@ MaterialUtils::exportMaterialX(UsdStageRefPtr stage, const SdfPath& materialPath
                 MaterialX::InputPtr mxInput = mxNode->addInput(name.toStdString(), type.toStdString());
                 if (!mxInput)
                     continue;
+                if (input.GetAttr().HasColorSpace())
+                    mxInput->setColorSpace(input.GetAttr().GetColorSpace().GetString());
 
                 UsdShadeConnectableAPI source;
                 TfToken sourceName;

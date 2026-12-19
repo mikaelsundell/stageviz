@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QOpenGLFunctions>
 #include <QOpenGLWidget>
+#include <pxr/base/gf/camera.h>
 #include <pxr/base/tf/token.h>
 
 class QDragEnterEvent;
@@ -40,14 +41,19 @@ class ViewportWidget : public QOpenGLWidget, protected QOpenGLFunctions {
     Q_OBJECT
 public:
     /**
-     * @brief Picks an editor light guide using logical viewport coordinates.
+     * @brief Returns the currently displayed camera.
      */
-    SdfPath pickLight(const QPointF& pos);
+    GfCamera viewportCamera() const;
 
     /**
-     * @brief Returns document light guides intersecting a logical sweep rectangle.
+     * @brief Picks an editor light or camera guide using logical viewport coordinates.
      */
-    QList<SdfPath> lightPathsInRect(const QRectF& rect);
+    SdfPath pickGuide(const QPointF& pos);
+
+    /**
+     * @brief Returns document light and camera guides intersecting a logical sweep rectangle.
+     */
+    QList<SdfPath> guidePathsInRect(const QRectF& rect);
 
     /**
      * @brief Constructs the viewport widget.

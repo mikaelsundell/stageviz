@@ -7,7 +7,7 @@ import runpy
 import traceback
 
 import stageviz
-from pxr import Sdf, Usd, UsdGeom, UsdShade
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
 _base = runpy.run_path(str(Path(__file__).with_name('testviewport.py')),
                       init_globals={'_VIEWPORT_AUTORUN': False})
@@ -171,7 +171,7 @@ class ContextMenuTest(_base['ViewportTest']):
         assert labels == ['Frame', 'Isolate', 'Convert to mesh', 'Visibility', 'Transform', 'Relationships',
                           'Opinions', 'Composition', 'Copy', 'Group', 'Duplicate', 'Delete'], labels
         assert self.find(rows,'overrideInCurrentLayer') is None
-        visibility = self.find(rows, 'primVisibilityMenu')['children']
+        visibility = self.find(rows, 'visibilityMenu')['children']
         assert ['separator' if r['separator'] else r['text'] for r in visibility] == [
             'Show', 'Selected', 'Hierarchy', 'separator', 'Hide', 'Selected', 'Hierarchy']
         assert not visibility[0]['enabled'] and not visibility[4]['enabled']
@@ -195,7 +195,7 @@ class ContextMenuTest(_base['ViewportTest']):
         camera = stageviz.session().viewState().camera()
         camera.resetView()
         assert camera.isIdentity()
-        self.menu([self.child], 'primFrame')
+        self.menu([self.child], 'frame')
         assert not camera.isIdentity()
         self.menu([self.child], 'materialBindingSource')
         assert list(stageviz.session().paths()) == ['/Looks/Red']
@@ -222,11 +222,301 @@ class ContextMenuTest(_base['ViewportTest']):
             rows = self.menu([self.child])
             assert not self.find(rows, 'clearOpinionsMenu')['enabled']
             assert not self.find(rows, 'materialBindingClear')['enabled']
-            assert not self.find(rows, 'primTransformMenu')['enabled']
-            assert not self.find(rows, 'primVisibilityMenu')['enabled']
+            assert not self.find(rows, 'transformMenu')['enabled']
+            assert not self.find(rows, 'visibilityMenu')['enabled']
             assert not self.find(rows, 'relationshipClear_link')['enabled']
             assert self.find(rows, 'materialBindingSource')['enabled']
         finally:
             layer.SetPermissionToEdit(True)
         print('CONTEXT_CHECKPOINT', json.dumps({'selection':list(stageviz.session().paths()),
               'targets':[str(p) for p in stage.GetPrimAtPath(self.child).GetRelationship('link').GetTargets()]}))
+
+    def cameras(self):
+        assert stageviz.IconCamera == stageviz.UI.IconRole.Camera
+        session = stageviz.session()
+        state = session.viewState()
+        view_camera = state.viewCamera()
+        assert state.camera().fov() == view_camera.fov()
+        assert type(state.currentCamera()) is type(view_camera.camera())
+        stage = session.stage()
+        layer = stage.GetRootLayer()
+        core, gui, qt_test, widgets = tb.qt()
+        create = tb.viewer().findChild(widgets.QMenu, 'menuCreate')
+        assert create.actions()[-1].objectName() == 'createCamera'
+        assert [action.text() for action in create.actions() if 'camera' in action.text().lower()] == ['Camera']
+        display_camera = tb.viewer().findChild(widgets.QMenu, 'displayCameraView')
+        return_action, divider = display_camera.actions()[:2]
+        assert return_action.text() == 'Default' and divider.isSeparator()
+        assert display_camera.actions()[-2].isSeparator()
+        aspect = tb.viewer().findChild(widgets.QMenu, 'displayCameraAspect')
+        assert aspect.title() == 'Aspect ratio'
+        assert [action.text() if not action.isSeparator() else '-' for action in aspect.actions()] == [
+            'Auto', '-', '1:1', '4:3', '16:9', '9:16', '2.39:1', '-', 'Letterbox']
+        self.command(stageviz.command.set_stage_up, stageviz.StageUpY)
+        UsdGeom.SetStageMetersPerUnit(stage, 0.001)
+        stage.SetTimeCodesPerSecond(48)
+        stage.SetFramesPerSecond(24)
+        view_camera.setAxisRoll(30)
+        self.command(stageviz.command.select_paths, ['/World'])
+        assert tb.trigger_action('createCamera') and tb.wait_for_commands()
+        camera_path = list(session.paths())[0]
+        camera = UsdGeom.Camera.Get(stage, camera_path)
+        assert camera.GetPrim().GetName() == 'Camera'
+        assert camera and camera.GetProjectionAttr().Get() == 'perspective'
+        assert abs(camera.GetHorizontalApertureAttr().Get() - 360) < 1e-4
+        assert abs(camera.GetVerticalApertureAttr().Get() - 240) < 1e-4
+        assert abs(camera.GetFocalLengthAttr().Get() - 500) < 1e-4
+        assert camera.GetFStopAttr().HasAuthoredValueOpinion()
+        assert camera.GetFStopAttr().Get() == 0.0
+        assert camera.GetExposureFStopAttr().Get() == 1.0
+        assert camera.GetExposureTimeAttr().Get() == 1.0
+        assert camera.GetShutterOpenAttr().Get() == -0.5
+        assert camera.GetShutterCloseAttr().Get() == 0.5
+        clipping = camera.GetClippingRangeAttr().Get()
+        assert abs(clipping[0] - view_camera.nearClipping()) < 1e-6
+        assert abs(clipping[1] - view_camera.farClipping()) < 1e-3
+        matrix = camera.ComputeLocalToWorldTransform(Usd.TimeCode(0))
+        assert matrix == Gf.Matrix4d(1), 'a Y-up camera uses identity even from a rotated view'
+        stage.SetFramesPerSecond(30)
+        assert tb.trigger_action('createCamera') and tb.wait_for_commands()
+        other_path = list(session.paths())[0]
+        assert other_path != camera_path
+        assert UsdGeom.Camera.Get(stage, other_path).GetProjectionAttr().Get() == 'perspective'
+        self.command(stageviz.command.undo)
+        assert not stage.GetPrimAtPath(other_path)
+        self.command(stageviz.command.redo)
+        other_camera = UsdGeom.Camera.Get(stage, other_path)
+        assert other_camera.GetFStopAttr().Get() == 0.0
+        assert other_camera.GetExposureFStopAttr().Get() == 1.0
+        assert other_camera.GetExposureTimeAttr().Get() == 1.0
+        assert abs(other_camera.GetShutterCloseAttr().Get() - 0.4) < 1e-8
+        assert abs(other_camera.GetShutterOpenAttr().Get() + 0.4) < 1e-8
+        stage.SetFramesPerSecond(24)
+
+        original = layer.ExportToString()
+        assert not tb.action_info('displayReturnToViewCamera')['enabled']
+        rows = self.menu([camera_path], 'lookThroughCamera')
+        assert [row['text'] if not row['separator'] else '-' for row in rows[:5]] == [
+            'Frame', 'Isolate', '-', 'Look through', '-']
+        assert tb.action_info('displayReturnToViewCamera')['enabled']
+        assert state.cameraPath() == camera_path
+        assert type(state.currentCamera()) is type(view_camera.camera())
+        assert layer.ExportToString() == original
+        assert tb.trigger_action('displayCameraAspectWide')
+        assert tb.action_info('displayCameraAspectWide')['checked']
+        assert view_camera.aspectRatioLocked()
+        assert abs(view_camera.aspectRatio() - 16 / 9) < 1e-8
+        self.snapshot('scene_camera_widescreen')
+        assert tb.trigger_action('displayCameraLetterbox')
+        assert not tb.action_info('displayCameraLetterbox')['checked']
+        assert not view_camera.letterboxEnabled()
+        view_camera.setLetterboxEnabled(True)
+        assert tb.action_info('displayCameraLetterbox')['checked']
+        view_camera.setAspectRatio(4 / 3)
+        assert tb.action_info('displayCameraAspectClassic')['checked']
+        assert tb.trigger_action('displayCameraAspectAutomatic')
+        assert not view_camera.aspectRatioLocked()
+        assert layer.ExportToString() == original, 'output framing does not alter the USD camera'
+        self.snapshot('scene_camera_active')
+        self.command(stageviz.command.select_paths, [self.child])
+        assert tb.action_info('displayReturnToViewCamera')['enabled']
+        before_transform = camera.ComputeLocalToWorldTransform(Usd.TimeCode(0))
+        assert tb.trigger_action('displayCameraTop') and tb.wait_for_commands()
+        camera = UsdGeom.Camera.Get(stage, camera_path)
+        assert camera.GetProjectionAttr().Get() == 'orthographic'
+        assert camera.ComputeLocalToWorldTransform(Usd.TimeCode(0)) != before_transform
+        assert layer.ExportToString() != original
+        self.command(stageviz.command.undo)
+        assert layer.ExportToString() == original
+        self.command(stageviz.command.redo)
+        assert camera.GetProjectionAttr().Get() == 'orthographic'
+        self.command(stageviz.command.undo)
+        viewport = self.viewport()
+        center = viewport.rect().center()
+        button = core.Qt.MouseButton.MiddleButton
+        qt_test.QTest.mousePress(viewport, button, pos=center)
+        try:
+            qt_test.QTest.mouseMove(viewport, center + core.QPoint(25, 10), 30)
+            qt_test.QTest.mouseMove(viewport, center + core.QPoint(55, 20), 30)
+            assert layer.ExportToString() == original, 'camera drag preview authors on release'
+        finally:
+            qt_test.QTest.mouseRelease(viewport, button, pos=center + core.QPoint(55, 20))
+        assert tb.wait_for_commands()
+        assert layer.ExportToString() != original, 'camera pan moves the scene camera'
+        assert camera.ComputeLocalToWorldTransform(Usd.TimeCode(0)) != before_transform
+        self.command(stageviz.command.undo)
+        assert layer.ExportToString() == original, 'one undo restores the entire camera gesture'
+        focus_distance = camera.GetFocusDistanceAttr().Get()
+        self.command(stageviz.command.select_paths, [self.child])
+        assert tb.trigger_action('displayFrameSelected') and tb.wait_for_commands()
+        before_dolly = camera.ComputeLocalToWorldTransform(Usd.TimeCode(0)).ExtractTranslation()
+
+        def dolly(previous):
+            event = gui.QWheelEvent(
+                core.QPointF(center), core.QPointF(viewport.mapToGlobal(center)), core.QPoint(),
+                core.QPoint(0, 120), core.Qt.MouseButton.NoButton, core.Qt.KeyboardModifier.NoModifier,
+                core.Qt.ScrollPhase.NoScrollPhase, False)
+            core.QCoreApplication.sendEvent(viewport, event)
+            def position():
+                return camera.ComputeLocalToWorldTransform(Usd.TimeCode(0)).ExtractTranslation()
+            assert tb.wait_until(lambda: position() != previous)
+            assert tb.wait_for_commands()
+            return position()
+
+        first_dolly = dolly(before_dolly)
+        second_dolly = dolly(first_dolly)
+        assert ((second_dolly - first_dolly) - (first_dolly - before_dolly) * .88).GetLength() < 1e-8
+        assert camera.GetFocusDistanceAttr().Get() == focus_distance
+        self.command(stageviz.command.undo)
+        self.command(stageviz.command.undo)
+        self.command(stageviz.command.undo)
+        assert layer.ExportToString() == original
+        assert tb.trigger_action('displayReturnToViewCamera')
+        assert not tb.action_info('displayReturnToViewCamera')['enabled']
+        assert layer.ExportToString() == original
+        self.snapshot('view_camera_active')
+        self.menu([camera_path], 'lookThroughCamera')
+        self.command(stageviz.command.delete_paths, [camera_path])
+        assert not stage.GetPrimAtPath(camera_path)
+        assert not tb.action_info('displayReturnToViewCamera')['enabled']
+        self.command(stageviz.command.set_stage_up, stageviz.StageUpZ)
+        view_camera.setCameraView(stageviz.CameraViewTop)
+        assert tb.trigger_action('createCamera') and tb.wait_for_commands()
+        top_camera = UsdGeom.Camera.Get(stage, list(session.paths())[0])
+        matrix = top_camera.ComputeLocalToWorldTransform(Usd.TimeCode(0))
+        assert matrix.ExtractTranslation() == Gf.Vec3d(0)
+        assert (matrix.TransformDir(Gf.Vec3d(0, 1, 0)) - Gf.Vec3d(0, 0, 1)).GetLength() < 1e-8
+        assert (matrix.TransformDir(Gf.Vec3d(0, 0, -1)) - Gf.Vec3d(0, 1, 0)).GetLength() < 1e-8
+        try:
+            self.focus_scene_camera()
+            self.orthographic_scene_camera()
+        finally:
+            assert session.load(str(self.fixture)) and tb.wait_for_commands()
+
+    def orthographic_scene_camera(self):
+        session = stageviz.session()
+        assert session.newStage()
+        self.command(stageviz.command.set_stage_up, stageviz.StageUpY)
+        assert tb.trigger_action('createCamera') and tb.wait_for_commands()
+        path = list(session.paths())[0]
+        stage = session.stage()
+        camera = UsdGeom.Camera.Get(stage, path)
+        projection = camera.GetProjectionAttr()
+        clipping = camera.GetClippingRangeAttr()
+        authored = clipping.Get()
+        pose = Gf.Matrix4d(1).SetRotate(Gf.Rotation(Gf.Vec3d(1, 0, 0), -30))
+        pose.SetTranslateOnly(Gf.Vec3d(0, 3.5, 6.062177826))
+        self.command(stageviz.command.set_transforms, [path], [Gf.Matrix4d(1)], [pose])
+        self.command(stageviz.command.new_prim, '/', 'ClippingSphere', 'Sphere')
+        sphere = '/ClippingSphere'
+        self.command(stageviz.command.set_attribute_value, sphere + '.radius', 0.25)
+        session.viewState().setGridEnabled(True)
+        self.menu([path], 'lookThroughCamera')
+        render = stageviz.render()
+        assert tb.wait_until(lambda: sphere in render.capture().paths())
+        assert render.inspectPrim(sphere)['camera']['clippingRange'] == list(authored)
+
+        core, _, _, widgets = tb.qt()
+        tree = tb.find_widget('propertyTree', widgets.QTreeWidget, tb.viewer())
+        flags = core.Qt.MatchFlag.MatchExactly | core.Qt.MatchFlag.MatchRecursive
+        assert tb.wait_until(lambda: bool(tree.findItems('projection', flags, 0)))
+        tree.expandItem(tree.findItems('projection', flags, 0)[0].parent())
+        assert tb.wait_until(lambda: bool(tree.findItems('projection', flags, 0)))
+        row = tree.findItems('projection', flags, 0)[0]
+        tree.scrollToItem(row)
+        tree.setCurrentItem(row, 1)
+        tree.editItem(row, 1)
+        editor = next(combo for combo in tree.findChildren(widgets.QComboBox)
+                      if combo.isVisible() and combo.findText('orthographic') >= 0)
+        editor.setCurrentText('orthographic')
+        tree.itemDelegate().commitData.emit(editor)
+        assert tb.wait_for_commands()
+        assert projection.Get() == 'orthographic'
+        assert tb.wait_until(lambda: sphere in render.capture().paths())
+        assert clipping.Get() == authored
+        near, far = render.inspectPrim(sphere)['camera']['clippingRange']
+        assert authored[0] <= near < 6 and 8 < far < 50, (near, far)
+        self.snapshot('orthographic_sphere')
+
+        self.command(stageviz.command.undo)
+        assert projection.Get() == 'perspective'
+        self.command(stageviz.command.redo)
+        assert projection.Get() == 'orthographic'
+        # The clipping range is a USD float2, outside the simple command binding.
+        for clip in (Gf.Vec2f(1, 6), Gf.Vec2f(8, 20)):
+            assert clipping.Set(clip)
+            assert tb.wait_until(lambda: sphere not in render.capture().paths())
+            assert clipping.Set(authored)
+            assert tb.wait_until(lambda: sphere in render.capture().paths())
+
+    def focus_scene_camera(self):
+        session = stageviz.session()
+        assert session.newStage()
+        self.command(stageviz.command.set_stage_up, stageviz.StageUpY)
+        assert tb.trigger_action('createCamera') and tb.wait_for_commands()
+        camera_path = list(session.paths())[0]
+        stage = session.stage()
+        camera = UsdGeom.Camera.Get(stage, camera_path)
+        self.command(stageviz.command.new_prim, '/', 'FocusTarget', 'Cube')
+        identity = Gf.Matrix4d(1)
+        target = Gf.Matrix4d(1).SetTranslate(Gf.Vec3d(0, 0, -6))
+        self.command(stageviz.command.set_transforms, ['/FocusTarget'], [identity], [target])
+        self.command(stageviz.command.set_attribute_value, camera_path + '.focusDistance', 1000.0)
+        self.menu([camera_path], 'lookThroughCamera')
+        layer = stage.GetRootLayer()
+        original = layer.ExportToString()
+        focus_distance = camera.GetFocusDistanceAttr().Get()
+        start = camera.ComputeLocalToWorldTransform(Usd.TimeCode(0))
+        assert start == identity
+        core, _, qt_test, _ = tb.qt()
+        viewport = self.viewport()
+        center = viewport.rect().center()
+        point = center + core.QPoint(24, 0)
+        button = core.Qt.MouseButton.MiddleButton
+        qt_test.QTest.mousePress(viewport, button, pos=center)
+        try:
+            qt_test.QTest.mouseMove(viewport, point, 30)
+        finally:
+            qt_test.QTest.mouseRelease(viewport, button, pos=point)
+        assert tb.wait_for_commands()
+        translation = camera.ComputeLocalToWorldTransform(Usd.TimeCode(0)).ExtractTranslation()
+        viewport_aspect = viewport.width() / viewport.height()
+        display_aperture = max(camera.GetVerticalApertureAttr().Get(),
+                               camera.GetHorizontalApertureAttr().Get() / viewport_aspect)
+        aperture_to_focal = display_aperture / camera.GetFocalLengthAttr().Get()
+        # A camera at the stage origin uses a one-unit pan scale before it has an offset.
+        expected = 24 * aperture_to_focal / viewport.height()
+        assert abs(translation[0] + expected) < expected * .10, (translation, expected)
+        self.command(stageviz.command.undo)
+        assert layer.ExportToString() == original
+
+        def focused(modifiers, changed):
+            if changed():
+                return True
+            if session.primsUpdate() == stageviz.PrimsImmediate:
+                qt_test.QTest.mouseDClick(viewport, core.Qt.MouseButton.LeftButton,
+                                         modifiers, point)
+            return False
+
+        alt = core.Qt.KeyboardModifier.AltModifier
+        assert tb.wait_until(lambda: focused(alt, lambda: camera.ComputeLocalToWorldTransform(Usd.TimeCode(0)) != start),
+                             timeout=8), 'Alt-double-click centers the scene camera on a picked surface'
+        assert tb.wait_for_commands()
+        position = camera.ComputeLocalToWorldTransform(Usd.TimeCode(0)).ExtractTranslation()
+        assert abs(position[0]) > 1e-6, position
+        assert camera.GetFocusDistanceAttr().Get() == focus_distance
+        self.command(stageviz.command.undo)
+        assert layer.ExportToString() == original
+        both = alt | core.Qt.KeyboardModifier.ShiftModifier
+        assert tb.wait_until(lambda: focused(both, lambda: camera.GetFocusDistanceAttr().Get() != focus_distance),
+                             timeout=8), 'Alt+Shift-double-click sets the camera focus distance'
+        assert tb.wait_for_commands()
+        assert camera.ComputeLocalToWorldTransform(Usd.TimeCode(0)) == start
+        assert 4 < camera.GetFocusDistanceAttr().Get() < 7
+        self.command(stageviz.command.undo)
+        assert layer.ExportToString() == original
+        self.command(stageviz.command.select_paths, ['/FocusTarget'])
+        assert tb.trigger_action('displayFrameSelected') and tb.wait_for_commands()
+        assert camera.ComputeLocalToWorldTransform(Usd.TimeCode(0)) != start
+        self.command(stageviz.command.undo)
+        assert layer.ExportToString() == original

@@ -25,6 +25,14 @@ Command
 stageUp(Session::StageUp stageUp);
 
 /**
+ * @brief Authors the working color space on the stage's active RenderSettings.
+ *
+ * @param colorSpace Canonical USD token for Linear Rec.709 or ACEScg.
+ */
+Command
+setStageRenderingColorSpace(const TfToken& colorSpace);
+
+/**
  * @brief Creates a command that sets the stage default prim.
  *
  * The path must refer to a valid root prim, for example `/World`.

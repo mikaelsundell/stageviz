@@ -4,11 +4,58 @@ Stageviz provides an independent Hydra preview API. It follows the active
 viewport camera and renders the live composed USD stage, including unsaved
 geometry and light edits. The editing viewport uses Storm.
 
-## RenderMan IPR
+**Create → Camera** adds a perspective USD camera named `Camera`
+at the stage origin with a 36 × 24 mm filmback and a 50 mm lens. New cameras
+start with depth of field off (`fStop = 0`). Exposure starts at the USD
+defaults of f/1 and 1 second. The 180° motion shutter is set independently
+using the stage frame rate. The camera has a fixed,
+axis-aligned orientation and a pickable wireframe body and lens. Change
+the camera's **projection** property to switch to orthographic. Y-up uses the
+USD identity orientation.
+Z-up rotates it 90 degrees around X.
+Right-click a camera in the Outliner and choose
+**Look through** to follow its authored transform and lens at the current
+frame. **View → Head-up display** has separate **Camera name** and
+**Camera settings** toggles for the bottom-center readout.
+The lens and filmback row shows filmback size, focal length, depth-of-field
+f-stop, motion shutter angle, and focus distance. The exposure row shows the exposure f-stop,
+shutter speed, ISO, exposure compensation in EV, and sensor responsivity
+(**Sensor**). **Camera settings** toggles both rows for scene cameras. The exposure
+row dims when **Use camera settings** is off.
+The free **Default** camera
+shows only its name, with **Camera settings** disabled. The HUD converts
+filmback size from tenths of a scene unit to millimeters using the stage's
+`metersPerUnit`. **Display → Camera**
+presets and navigation edits affect the active camera and can be undone for a
+USD camera. Scene camera navigation starts with an orbit pivot at the stage
+origin. **F** frames the selection. Alt-double-click centers the view on a
+picked surface and sets the orbit target. Alt+Shift-double-click sets the
+active USD camera's depth-of-field focus distance to that surface without
+moving the camera or its orbit target.
+RenderMan IPR applies the scene camera's depth of field. A short focus
+distance can blur the entire subject while it stays sharp in Storm. Set focus
+on the subject with Alt+Shift-double-click in the viewport, or use **Disable
+depth of field** in IPR Settings to check the framing without blur.
+**Display → Reset view** moves the active camera to the default stage-aligned
+view. When looking through a USD camera, the move can be undone.
+**Display → Camera → Default** restores the free view.
+New cameras use the configured near and far clipping distances. In an empty
+stage, the viewport extends its display range to include the editor grid.
+For orthographic scene cameras, the viewport fits the depth range to the scene
+and grid to improve precision while respecting the authored clipping limits on
+scene geometry.
+Use **Display → Camera → Aspect ratio** to draw a centered framing guide over
+the current image. **Auto** uses the authored aperture ratio for a USD
+camera and fills the viewport for the **Default** camera. The submenu's **Letterbox**
+action shades the area outside the frame. The viewport draws the full scene
+on both sides of the framing guide.
+
+## Prman IPR
 
 1. Install RenderMan Pro Server and configure a valid license.
 2. On Windows, build Stageviz with `build_app.bat Release` or
-   `build_app.bat release-debug` with the RenderMan 27.3 SDK present.
+   `build_app.bat release-debug` with the RenderMan 28.0 or 27.3 SDK present.
+   Automatic discovery prefers 28.0.
    The [normal and standalone build instructions](../support/prman/README.md)
    cover building against Stageviz's OpenUSD 25.11 installation.
    For a full OpenUSD build, enable `PXR_BUILD_PRMAN_PLUGIN` and set
@@ -18,14 +65,15 @@ geometry and light edits. The editing viewport uses Storm.
 3. For a standalone build, set `STAGEVIZ_PLUGIN_PATH` to the installed
    delegate's `plugin/usd` directory. The integrated build is discovered
    directly from the app's plugin directory.
-4. Drag [prman_ipr.py](../support/prman/prman_ipr.py) onto the Python
-   shelf and activate the new item. The script uses `RMANTREE` if it points to
-   RenderMan Pro Server and asks for the installation folder otherwise. You can
-   rename the shelf item to **RenderMan IPR**.
+4. Drag [prmanipr.py](../support/prman/prmanipr.py) onto the Python
+   shelf and activate the new item. Stageviz finds the installation matching
+   the delegate's SDK version. For a nonstandard installation, set
+   `RENDERMAN_LOCATION` or `RMANTREE`, or select the folder when prompted.
+   You can rename the shelf item to **Prman IPR**.
 
 The **AOV** and **Channel** menus select the output and displayed components.
 Use the mouse wheel to zoom around the pointer, left-drag a rectangle to zoom
-to that area, middle-drag to pan, and **A** to fit the image. Click **Runtime** in the status bar to
+to that area, middle-drag to pan, and **A** to fit the image. Open **Settings → Runtime** to
 see the host runtime, OpenUSD and Qt versions, delegate library, and RenderMan installation.
 
 The preview follows the active viewport's Light menu. Camera light, scene lights, dome light, dome background,
@@ -37,20 +85,41 @@ returning them to Python.
 
 ### Color management
 
-The live IPR refreshes automatically after changes to **Display → Color**.
-Use **Save EXR** while viewing Beauty to save the latest scene-linear RGBA frame
-as full-float OpenEXR with the delegate's alpha and highlight values.
+The [Stageviz color management walkthrough](color-management/README.md) shows
+the input-to-display pipeline and compares measured swatches in Storm, RIS,
+and XPU.
 
-**Attributes** follows the selected prim and shows its available RenderMan API schemas.
-You can apply an available schema and edit supported scalar
-attributes through Stageviz undoable commands. Select a camera and choose
-**Render Through Selected Camera** to see its RenderMan camera settings in the IPR.
-Use **Use Viewport Camera** to return to viewport framing.
-Select a USD RenderSettings prim and choose **Render Using Selected Settings** to
-use its resolution, camera relationship, and RenderMan **Min Samples** and
-**Max Samples**. An explicitly
-chosen camera takes precedence. Large resolutions are scaled to the IPR's
-2048-pixel limit with the aspect ratio preserved.
+The live IPR refreshes automatically after changes to **Exposure**, **Gamma**,
+or **View transform** under **Render**.
+The top-left toolbar's save icon exports all AOVs to one full-float EXR or a
+single float AOV. Beauty also supports float TIFF. **Display image (8-bit)**
+exports the current AOV and channel as seen in the preview and supports EXR,
+TIFF, PNG and JPEG. Exports default to EXR and use the framebuffer dimensions.
+
+The IPR follows the active viewport camera. **Settings** controls the preview's
+minimum and maximum samples, render background, viewer background, checkerboard,
+and letterbox. **Render background** fills transparent Beauty pixels before the
+display transform. **Viewer background** colors the area around the image.
+**Renderer** defaults to **RIS** and offers **XPU** when the delegate is
+registered on Windows or Linux. XPU uses RenderMan's device configuration.
+A USD RenderSettings prim can supply the resolution and sample counts. The
+IPR can create or duplicate setups and edit supported authored settings.
+Temporary preview controls include noise threshold, integrator, pixel filter,
+motion blur and depth of field. Delegate settings are passed through the typed
+`HydraRenderer.set_renderer_settings` binding. The RenderMan interactive
+denoiser uses internal auxiliary AOVs which do not appear in the export menu.
+Large resolutions scale to the IPR's 2048-pixel limit with their aspect preserved.
+The **Aspect ratio** control draws a centered framing guide independently of
+resolution. The guide and letterbox are viewer overlays and stay out of exports.
+The IPR toolbar and **View → Prman IPR** menu share a **Pause render** /
+**Resume render** action. The last image stays available while paused.
+Drag the title bar to dock IPR on either side of the main window.
+
+Add [prmanattribs.py](../support/prman/prmanattribs.py) to the Python shelf
+to open the selection-aware RenderMan attribute editor. It shows USD camera
+properties and applicable RenderMan schemas for selected prims. Editing a
+supported scalar property applies the schema when necessary, then authors
+the value through undoable Stageviz commands.
 For a light, apply `PxrAttributesAPI` and set **Camera Visibility** to false to
 hide the emitter from primary camera rays while keeping its lighting contribution.
 
@@ -65,15 +134,93 @@ on the GPU. IPR keeps its floating-point beauty values on the CPU until the
 final conversion to an 8-bit Qt image. Alpha and data AOVs use diagnostic
 display mappings independently of the OCIO view.
 
+**Render → Exposure → Use camera settings** and the checkbox in **Prman IPR
+Settings** share one view setting, off by default. With a scene camera active,
+both viewers apply its USD exposure scale to linear RGB before the OCIO view.
+The EV presets and **Gamma** under **Render** adjust the displayed image.
+**Rendering space** selects the stage's linear working space. **View transform**
+selects the OCIO display transform.
+Both can be shown at the top of the viewport through **Display → Head-up
+display**. When both readouts are enabled, they share one line such as
+`Linear Rec.709 · Un-tone-mapped`. The **Raw** view leaves the transform name
+off the readout.
+New stages start in Linear Rec.709. Use **Render → Rendering space**
+to choose Linear Rec.709 or ACEScg at any time. The command authors
+`renderingColorSpace` on the stage's active USD RenderSettings in the root
+layer, creating a settings prim if needed. The stage keeps the choice when
+saved and reopened. Undo and redo
+restore the prior and next choices. With the patched OpenUSD SDK, Storm
+refreshes materials and lights on the existing stage, including in isolation
+mode. RenderMan IPR restarts when
+its effective working space changes. An explicitly selected IPR RenderSettings
+prim uses its own working-space opinion.
+The display pipeline takes the renderer's actual linear RGB space as its input.
+The bundled RIS delegate uses the active USD RenderSettings
+`renderingColorSpace` for RenderMan's `user:scenecolorspace` option and
+the MaterialX OSL shader target. Its supported working spaces are Linear
+Rec.709 (`lin_rec709_scene`) and ACEScg (`lin_ap1_scene`). For ACEScg, the
+shader generator extends the library's existing source transforms with a
+conversion to AP1. Explicit input tags still describe the source. The IPR
+uses the chosen working space for its OCIO input and records the primaries
+in float EXR exports. The XPU IPR also uses both spaces with the patched
+delegate. RIS and XPU convert tagged dome EXRs into the active working space
+through the bundled `RtxHioImage` reader. RIS can also convert native `.tex`
+dome textures in memory. With the patched OpenUSD SDK, Hydra
+resolves the texture's explicit tag first, then the dome or nearest ancestor
+with `ColorSpaceAPI`. GPU validation covers tagged MaterialX inputs, dome
+EXRs, light colors and
+color temperature, the display transform, and float EXR chromaticities.
+The IPR reports an error if the requested space is unavailable for its delegate.
+The OpenUSD 25.11 backports advertise support through the
+`supportsUsdRenderingColorSpace` delegate setting. Stageviz reads that
+capability and gets the requested space from USD RenderSettings.
+
+The viewport and IPR render backdrops decode picker
+RGB from sRGB before compositing. Qt backgrounds keep the picked sRGB values.
+The IPR's float AOV export retains the renderer's original values. Its 8-bit
+display export includes the viewer's adjustments.
+
 MaterialX and other shading networks produce scene values upstream of the
-display transform. Use the appropriate input color space for color textures
-and raw sampling for data such as normals, roughness, and masks. Numeric
-parameters enter the shader in their authored units, and color parameters are
-linear shader inputs. Changing the view, exposure, or gamma changes presentation
-only. This leaves authored shader values and texture metadata intact. The
-material browser's rendered swatches use the selected OCIO view with neutral
+display transform.
+
+- A **tagged color input** uses its composed source space. The renderer converts
+  the value to the working space where that shader path supports the source tag.
+- **Untagged numeric RGB** is interpreted in the working space. Switching spaces
+  keeps the numbers and can change the appearance, especially for saturated
+  colors. **Inherit** removes the local override and can expose a weaker or
+  inherited source tag. Untagged image files can also use a node's automatic
+  encoding rules.
+- **Raw data** such as normals, roughness, and masks bypasses color conversion.
+- **Changing the working space** leaves shader values and source tags intact.
+  Changing the view transform, exposure, or gamma affects presentation.
+
+For example, tag an sRGB color PNG with its sRGB source space and an ACEScg
+EXR with `lin_ap1_scene`. A tag matching the working space needs no conversion.
+An explicit source tag keeps that interpretation if the stage later switches
+spaces. For an RGB value like `(0.75, 0.2, 0.05)` entered in a shader color slot,
+the same numbers represent different colors in Rec.709 and ACEScg unless a
+supported source tag describes them. Select **Raw** for a roughness map even
+when it is stored in a PNG.
+
+The material browser's rendered swatches use the selected OCIO view with neutral
 exposure and gamma. Storm and RenderMan can still produce different lighting,
 shading, and texture results before display.
+
+The Material Editor shows **Color space** below MaterialX texture filenames
+and authors `colorSpace` metadata on the filename input. New edits use OpenUSD
+canonical tokens where MaterialX recognizes them, such as `lin_ap1_scene` and
+`srgb_p3d65_scene`. Existing MaterialX tags remain readable. It lists source spaces
+from the installed MaterialX library with a direct transform to Storm's
+linear Rec.709 target, including ACEScg and Display P3. Storm uses the built-in
+MaterialX color management system for these transforms. **Inherit** clears the
+current layer's override. **Raw** uses MaterialX's `none` color space.
+On a USD Preview Surface **UV Texture** node, the same row edits the
+`inputs:sourceColorSpace` token with **Auto**, **sRGB**, and **Raw** options.
+The OpenUSD `ColorSpaceAPI` sets an inherited source space for the whole prim.
+Use per-attribute metadata to tag a filename without changing the source space
+of other inputs. Storm's UV texture loader reads `inputs:sourceColorSpace`
+for sRGB decoding and raw reads. The working-space backport also uses source
+tags for Preview Surface color textures, including UDIMs, and for dome textures.
 
 For MaterialX in the bundled OpenUSD 25.11 RenderMan delegate, use a
 **MaterialX Standard Surface** terminal. This delegate has no translation
@@ -96,7 +243,7 @@ device support, dependencies, or licensing. No delegates are created during
 module initialization or enumeration. Construct `HydraRenderer` with a
 registered renderer ID and request frames with `render_frame(width, height)`.
 Pass `True` as the third positional argument to fit the camera framing to an
-exact render resolution, as the RenderMan IPR shelf script does.
+exact render resolution, as the Prman IPR shelf script does.
 
 Configure `PXR_PLUGINPATH_NAME` before starting Stageviz for compatible builds.
 Do not register incompatible Maya plugins just to make RenderMan appear:
@@ -131,9 +278,8 @@ explicit IPC/synchronization design.
 
 ## Subsequent implementation phases
 
-Future work includes moving scene synchronization and buffer reads to a worker,
-adding renderer settings and custom render outputs, preserving floating-point buffers for
-export, and adding XPU support. A paused or manually refreshed render session
+Future work includes moving scene synchronization and buffer reads to a worker
+and adding custom render outputs. A paused or manually refreshed render session
 will need an isolated scene snapshot.
 
 ## Current tests
@@ -145,5 +291,8 @@ USD/selection state with Qt snapshots. Set `STAGEVIZ_TEST_HYDRA_RENDERER` to
 `HdPrmanLoaderRendererPlugin` for the RIS integration test with the delegate
 registered. It exercises the RenderMan shelf setup, geometry and light
 additions, camera motion, and light undo/redo.
+Set `STAGEVIZ_TEST_PRMAN_XPU=1` to exercise RIS → XPU → RIS switching in the
+IPR. For a GPU-only test, set `RMAN_XPU_CPUCONFIG=0` and
+`RMAN_XPU_GPUCONFIG=0` to use the first GPU.
 `python3 CTest/test_renderman_preflight.py`
 checks synthetic Mach-O headers and mocked compatibility inspection.

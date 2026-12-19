@@ -8,7 +8,9 @@
 #include "viewcamera.h"
 #include "viewstate.h"
 #include <OpenImageIO/imageio.h>
+#include <QByteArray>
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QScopeGuard>
 #include <QThread>
 #include <algorithm>
@@ -26,6 +28,8 @@
 #include <pxr/imaging/hd/renderBuffer.h>
 #include <pxr/imaging/hd/rendererPluginRegistry.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hdx/taskController.h>
+#include <pxr/imaging/hdx/taskControllerSceneIndex.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/metrics.h>
@@ -40,6 +44,66 @@ PXR_NAMESPACE_USING_DIRECTIVE
 namespace stageviz {
 
 namespace {
+    class PreviewEngine final : public UsdImagingGLEngine {
+    public:
+        using UsdImagingGLEngine::UsdImagingGLEngine;
+
+        bool setOutputs(TfTokenVector outputs, bool denoise)
+        {
+            // RenderMan's interactive denoiser consumes the same auxiliary channels as its variance display.
+            struct Output {
+                const char* name;
+                const char* source;
+                bool lpe;
+                bool variance;
+            };
+            static constexpr const char* albedo
+                = "nothruput;noinfinitecheck;noclamp;unoccluded;overwrite;C<.S'passthru'>*((U2L)|O)";
+            static constexpr const char* normal = "nothruput;noinfinitecheck;noclamp;unoccluded;overwrite;CU6L";
+            static constexpr Output inputs[] = {
+                { "sampleCount", "sampleCount", false, false },
+                { "mse", "Ci", false, true },
+                { "albedo", albedo, true, false },
+                { "albedo_mse", albedo, true, true },
+                { "diffuse", "C(D[DS]*[LO])|[LO]", true, false },
+                { "diffuse_mse", "C(D[DS]*[LO])|[LO]", true, true },
+                { "specular", "CS[DS]*[LO]", true, false },
+                { "specular_mse", "CS[DS]*[LO]", true, true },
+                { "normal", normal, true, false },
+                { "normal_mse", normal, true, true },
+            };
+            if (denoise) {
+                if (std::find(outputs.begin(), outputs.end(), HdAovTokens->color) == outputs.end())
+                    outputs.push_back(HdAovTokens->color);
+                for (const auto& input : inputs) {
+                    const TfToken name(input.name);
+                    if (std::find(outputs.begin(), outputs.end(), name) == outputs.end())
+                        outputs.push_back(name);
+                }
+            }
+            if (!SetRendererAovs(outputs))
+                return false;
+            if (!denoise)
+                return true;
+            for (const auto& input : inputs) {
+                const bool scalar = !input.lpe && !input.variance;
+                const TfToken name(input.name);
+                HdAovDescriptor descriptor(scalar ? HdFormatFloat32 : HdFormatFloat32Vec3, false,
+                                           scalar ? VtValue(0.f) : VtValue(GfVec3f(0.f)));
+                descriptor.aovSettings[TfToken("sourceName")] = VtValue(std::string(input.source));
+                if (input.lpe)
+                    descriptor.aovSettings[TfToken("sourceType")] = VtValue(TfToken("lpe"));
+                if (input.variance)
+                    descriptor.aovSettings[TfToken("ri:displayChannel:statistics")] = VtValue(std::string("mse"));
+                if (_taskControllerSceneIndex)
+                    _taskControllerSceneIndex->SetRenderOutputSettings(name, descriptor);
+                else if (_taskController)
+                    _taskController->SetRenderOutputSettings(name, descriptor);
+            }
+            return true;
+        }
+    };
+
     GlfSimpleLightVector previewLights(const ViewState& state, const UsdStageRefPtr& stage, const GfCamera& camera)
     {
         GlfSimpleLightVector lights;
@@ -85,8 +149,27 @@ namespace {
         return channels;
     }
 
+    double outputComponent(const void* pixels, qsizetype offset, HdFormat component, bool linearize)
+    {
+        if (component == HdFormatFloat32)
+            return static_cast<const float*>(pixels)[offset];
+        if (component == HdFormatFloat16)
+            return float(static_cast<const GfHalf*>(pixels)[offset]);
+        if (component == HdFormatInt32)
+            return static_cast<const int32_t*>(pixels)[offset];
+        const float value = static_cast<const uchar*>(pixels)[offset] / 255.0f;
+        return linearize ? srgbToLinear(value) : value;
+    }
+
+    struct PreviewSource {
+        QByteArray pixels;
+        HdFormat format = HdFormatInvalid;
+        bool beauty = false;
+    };
+
     QImage readOutput(HdRenderBuffer& buffer, const TfToken& aov, const QString& requestedChannel,
-                      QStringList& channels, QImage& linearBeauty)
+                      QStringList& channels, QImage& linearBeauty, PreviewSource& source, QRgb background,
+                      RenderingSpace renderingSpace)
     {
         const int width = static_cast<int>(buffer.GetWidth());
         const int height = static_cast<int>(buffer.GetHeight());
@@ -105,6 +188,10 @@ namespace {
         const bool normal = aov == HdAovTokens->normal || aov == HdAovTokens->Neye;
         const int channel = channels.indexOf(requestedChannel) - 1;
         const bool applyColor = beauty && channel != 3;
+        const bool composite = background != qRgb(0, 0, 0) && count == 4;
+        const auto backdrop = renderingColorFromSrgb(GfVec4f(qRed(background) / 255.0f, qGreen(background) / 255.0f,
+                                                             qBlue(background) / 255.0f, 1.0f),
+                                                     renderingSpace);
 
         buffer.Resolve();
         const void* pixels = buffer.Map();
@@ -119,6 +206,10 @@ namespace {
         const auto stride = image.bytesPerLine();
         if (beauty && (component == HdFormatFloat32 || component == HdFormatFloat16))
             linearBeauty = QImage(width, height, QImage::Format_RGBA32FPx4);
+        if (linearBeauty.isNull())
+            source = { QByteArray(static_cast<const char*>(pixels),
+                                  qsizetype(width) * height * HdDataSizeOfFormat(format)),
+                       format, beauty };
         auto* linear = linearBeauty.bits();
         const auto linearStride = linearBeauty.bytesPerLine();
         tbb::parallel_for(0, height, [&](int y) {
@@ -137,26 +228,20 @@ namespace {
                     continue;
                 }
                 float values[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-                for (int c = 0; c < count; ++c) {
-                    if (component == HdFormatFloat32)
-                        values[c] = static_cast<const float*>(pixels)[offset + c];
-                    else if (component == HdFormatFloat16)
-                        values[c] = float(static_cast<const GfHalf*>(pixels)[offset + c]);
-                    else {
-                        const float value = static_cast<const uchar*>(pixels)[offset + c] / 255.0f;
-                        values[c] = beauty && c < 3 ? (value <= 0.04045f ? value / 12.92f
-                                                                         : std::pow((value + 0.055f) / 1.055f, 2.4f))
-                                                    : value;
-                    }
-                }
+                for (int c = 0; c < count; ++c)
+                    values[c] = static_cast<float>(outputComponent(pixels, offset + c, component, beauty && c < 3));
                 if (count == 1)
                     values[1] = values[2] = values[0];
                 if (linearRow)
                     std::copy_n(values, 4, linearRow + x * 4);
                 if (applyColor) {
                     auto* pixel = reinterpret_cast<float*>(destination) + x * 4;
-                    std::copy_n(values, 3, pixel);
-                    // The beauty preview is opaque. The delegate alpha is inspectable separately.
+                    const float uncovered = composite && std::isfinite(values[3])
+                                                ? 1.0f - std::clamp(values[3], 0.0f, 1.0f)
+                                                : 0.0f;
+                    for (int c = 0; c < 3; ++c)
+                        pixel[c] = values[c] + backdrop[c] * uncovered;
+                    // Beauty displays the backdrop, while sampling and export keep the delegate alpha.
                     pixel[3] = 1.0f;
                     continue;
                 }
@@ -310,10 +395,13 @@ namespace {
 
 class HydraRenderer::Private {
 public:
+    void setLinearImageColorSpace(OIIO::ImageSpec& spec) const;
+
     struct Data {
         TfToken rendererId;
+        VtDictionary rendererSettings;
         UsdStageRefPtr stage;
-        std::unique_ptr<UsdImagingGLEngine> engine;
+        std::unique_ptr<PreviewEngine> engine;
         std::optional<GlfSimpleLightVector> lights;
         std::optional<bool> domeBackground;
         TfTokenVector supportedAovs { HdAovTokens->color };
@@ -324,19 +412,33 @@ public:
         QSize size;
         SdfPath cameraPath;
         SdfPath settingsPath;
+        RenderingSpace renderingSpace = RenderingSpace::LinearRec709;
         QImage linearBeauty;
+        QImage displayImage;
+        PreviewSource source;
         int defaultMaxSamples = 64;
         std::optional<GfVec2i> sampling;
+        std::optional<bool> stoppedForPause;
     };
     Data d;
 };
+
+void
+HydraRenderer::Private::setLinearImageColorSpace(OIIO::ImageSpec& spec) const
+{
+    const auto chromaticities = renderingSpaceChromaticities(d.renderingSpace);
+    spec.attribute("oiio:ColorSpace", d.renderingSpace == RenderingSpace::ACEScg ? "ACEScg" : "Linear");
+    spec.attribute("chromaticities", OIIO::TypeDesc(OIIO::TypeDesc::FLOAT, int(chromaticities.size())),
+                   chromaticities.data());
+}
 
 HydraRenderer::HydraRenderer(const QString& rendererId)
     : p(std::make_unique<Private>())
 {
 #if defined(_WIN32) && defined(_DEBUG)
     if (rendererId == QStringLiteral("HdPrmanLoaderRendererPlugin")
-        || rendererId == QStringLiteral("HdPrmanRendererPlugin"))
+        || rendererId == QStringLiteral("HdPrmanRendererPlugin")
+        || rendererId == QStringLiteral("HdPrmanXpuLoaderRendererPlugin"))
         throw std::runtime_error(
             "RenderMan requires the Windows Release runtime. Use build_app.bat release-debug to debug IPR.");
 #endif
@@ -349,9 +451,38 @@ HydraRenderer::HydraRenderer(const QString& rendererId)
 
 HydraRenderer::~HydraRenderer() = default;
 
+void
+HydraRenderer::setRendererSettings(const VtDictionary& settings)
+{
+    if (p->d.rendererSettings == settings)
+        return;
+    p->d.rendererSettings = settings;
+    p->d.engine.reset();
+    p->d.supportedAovs = { HdAovTokens->color };
+    p->d.channels = previewChannels(4);
+    p->d.linearBeauty = {};
+    p->d.displayImage = {};
+    p->d.source = {};
+    p->d.stoppedForPause.reset();
+}
+
+VtDictionary
+HydraRenderer::rendererSettings() const
+{
+    VtDictionary settings = p->d.rendererSettings;
+    if (p->d.engine) {
+        for (const auto& descriptor : p->d.engine->GetRendererSettingsList()) {
+            const auto value = p->d.engine->GetRendererSetting(descriptor.key);
+            settings[descriptor.key.GetString()] = value.IsEmpty() ? descriptor.defValue : value;
+        }
+    }
+    return settings;
+}
+
 HydraRenderer::Frame
 HydraRenderer::renderFrame(Session& session, int width, int height, bool fitResolution, const QString& output,
-                           const QString& channel, const QString& cameraPath, const QString& settingsPath)
+                           const QString& channel, const QString& cameraPath, const QString& settingsPath,
+                           int minSamples, int maxSamples, bool allAovs, QRgb background)
 {
     auto* application = QCoreApplication::instance();
     if (!application || QThread::currentThread() != application->thread())
@@ -360,7 +491,11 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
         throw std::invalid_argument("Preview dimensions must be between 1 and 2048 pixels");
     if (!previewChannels(4).contains(channel) && channel != QStringLiteral("value"))
         throw std::invalid_argument("Unknown preview channel");
+    if (minSamples < 0 || maxSamples < 0 || (maxSamples && minSamples > maxSamples))
+        throw std::invalid_argument("RenderMan samples must be non-negative and minimum must not exceed maximum");
     p->d.linearBeauty = {};
+    p->d.displayImage = {};
+    p->d.source = {};
     auto* lock = session.stageLock();
     if (!lock->tryLockForRead())
         return {};
@@ -381,11 +516,36 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
     const auto settingsPrim = settingsId.IsPrimPath() ? stage->GetPrimAtPath(settingsId) : UsdPrim();
     if (!settingsPath.isEmpty() && (!settingsPrim || settingsPrim.GetTypeName() != TfToken("RenderSettings")))
         throw std::invalid_argument("The selected IPR RenderSettings prim is unavailable");
-    const SdfPath cameraId = cameraPath.isEmpty() ? SdfPath() : SdfPath(cameraPath.toStdString());
+    auto activeSettings = settingsPrim;
+    if (settingsPath.isEmpty()) {
+        std::string stageSettings;
+        if (stage->GetMetadata(TfToken("renderSettingsPrimPath"), &stageSettings) && !stageSettings.empty())
+            activeSettings = stage->GetPrimAtPath(SdfPath(stageSettings));
+    }
+    TfToken requestedSpace;
+    if (activeSettings)
+        activeSettings.GetAttribute(TfToken("renderingColorSpace")).Get(&requestedSpace);
+    const auto parsedSpace = parseRenderingSpace(requestedSpace);
+    if (!parsedSpace) {
+        throw std::invalid_argument("IPR cannot render in " + requestedSpace.GetString()
+                                    + ". Supported rendering spaces are Linear Rec.709 and ACEScg.");
+    }
+    const auto renderingSpace = *parsedSpace;
+    if (renderingSpace == RenderingSpace::ACEScg && p->d.rendererId != TfToken("HdPrmanLoaderRendererPlugin")
+        && p->d.rendererId != TfToken("HdPrmanRendererPlugin")
+        && p->d.rendererId != TfToken("HdPrmanXpuLoaderRendererPlugin")) {
+        throw std::invalid_argument("IPR cannot render in " + requestedSpace.GetString()
+                                    + ". The current renderer supports Linear Rec.709.");
+    }
+    // Both RenderMan options and compiled materials belong to the old space.
+    if (p->d.engine && p->d.renderingSpace != renderingSpace)
+        p->d.engine.reset();
+    const SdfPath cameraId = cameraPath.isEmpty() ? viewState->cameraPath() : SdfPath(cameraPath.toStdString());
     const UsdGeomCamera sceneCamera(cameraId.IsPrimPath() ? stage->GetPrimAtPath(cameraId) : UsdPrim());
     if (!cameraPath.isEmpty() && !sceneCamera)
         throw std::invalid_argument("The selected IPR camera is unavailable");
-    auto camera = sceneCamera ? sceneCamera.GetCamera(UsdTimeCode(0.0)) : viewState->camera()->camera();
+    const UsdTimeCode frameTime(viewState->viewportTime());
+    auto camera = sceneCamera ? sceneCamera.GetCamera(frameTime) : viewState->viewCamera()->camera();
     QSize size(width, height);
     const double aspect = camera.GetAspectRatio();
     if (fitResolution) {
@@ -404,14 +564,21 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
     if (!p->d.engine) {
         UsdImagingGLEngine::Parameters params;
         params.rendererPluginId = p->d.rendererId;
+        // Keep Hydra presentation off the GPU. RenderMan XPU configures its own CUDA devices.
         params.gpuEnabled = false;
         params.enableUsdDrawModes = false;
-        auto engine = std::make_unique<UsdImagingGLEngine>(params);
+        auto engine = std::make_unique<PreviewEngine>(params);
         if (engine->GetCurrentRendererId() != p->d.rendererId || !engine->SetRendererAov(HdAovTokens->color))
             throw std::runtime_error(
                 "Could not start the Hydra renderer or configure its color buffer. See the Stageviz console.");
+        if (renderingSpace == RenderingSpace::ACEScg
+            && !engine->GetRendererSetting(TfToken("supportsUsdRenderingColorSpace")).GetWithDefault<bool>(false))
+            throw std::invalid_argument("This hdPrman build cannot render in ACEScg. Use Linear Rec.709.");
         engine->SetEnablePresentation(false);
+        for (const auto& [key, value] : p->d.rendererSettings)
+            engine->SetRendererSetting(TfToken(key), value);
         p->d.engine = std::move(engine);
+        p->d.renderingSpace = renderingSpace;
         p->d.stage = stage;
         p->d.size = {};
         p->d.lights.reset();
@@ -430,16 +597,20 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
         p->d.settingsPath = settingsId;
     }
     // RenderMan 27's interactive AOV path uses the delegate's sampling options.
-    if (p->d.rendererId.GetString().rfind("HdPrman", 0) == 0 && (settingsPrim || p->d.sampling)) {
-        int maxSamples = 0;
-        int minSamples = -1;
+    if (p->d.rendererId.GetString().rfind("HdPrman", 0) == 0
+        && (settingsPrim || minSamples || maxSamples || p->d.sampling)) {
         if (settingsPrim) {
+            maxSamples = 0;
+            minSamples = -1;
             settingsPrim.GetAttribute(TfToken("ri:hider:maxsamples")).Get(&maxSamples);
             settingsPrim.GetAttribute(TfToken("ri:hider:minsamples")).Get(&minSamples);
         }
+        else if (!minSamples)
+            minSamples = -1;
         maxSamples = maxSamples > 0 ? maxSamples : std::max(1, p->d.defaultMaxSamples);
         if (minSamples < 0)
             minSamples = static_cast<int>(std::sqrt(maxSamples));
+        minSamples = std::min(minSamples, maxSamples);
         const GfVec2i sampling(minSamples, maxSamples);
         if (p->d.sampling != sampling) {
             engine.SetRendererSetting(HdRenderSettingsTokens->convergedSamplesPerPixel, VtValue(maxSamples));
@@ -461,8 +632,11 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
             engine.SetCameraPath(cameraId);
             engine.SetOverrideWindowPolicy(CameraUtilFit);
         }
-        else
+        else {
+            if (!p->d.cameraPath.IsEmpty())
+                engine.SetCameraPath(SdfPath());
             engine.SetCameraState(view, projection);
+        }
         p->d.cameraPath = cameraId;
         p->d.size = size;
         p->d.view = view;
@@ -470,7 +644,7 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
     }
 
     UsdImagingGLRenderParams params;
-    params.frame = UsdTimeCode(0.0);
+    params.frame = frameTime;
     params.showGuides = viewState->showGuides();
     params.showProxy = viewState->showProxy();
     params.showRender = viewState->showRender();
@@ -491,20 +665,31 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
     const auto& occlusion = viewState->ambientOcclusionSettings();
     const bool depthEnabled = aov == HdAovTokens->color && occlusion.enabled
                               && std::find(supported.begin(), supported.end(), HdAovTokens->depth) != supported.end();
-    const auto activeAovs = depthEnabled ? TfTokenVector { aov, HdAovTokens->depth } : TfTokenVector { aov };
+    const auto activeAovs = allAovs        ? supported
+                            : depthEnabled ? TfTokenVector { aov, HdAovTokens->depth }
+                                           : TfTokenVector { aov };
     if (activeAovs != p->d.activeAovs) {
-        if (!engine.SetRendererAovs(activeAovs))
+        const auto denoise = p->d.rendererSettings.find("rmanEnableQNDenoise");
+        const bool denoiseEnabled = p->d.rendererId.GetString().rfind("HdPrman", 0) == 0
+                                    && denoise != p->d.rendererSettings.end() && denoise->second.GetWithDefault<bool>();
+        if (!engine.setOutputs(activeAovs, denoiseEnabled))
             throw std::runtime_error("Could not configure the Hydra preview outputs");
         p->d.activeAovs = activeAovs;
     }
     engine.Render(stage->GetPseudoRoot(), params);
     auto* buffer = engine.GetAovRenderBuffer(aov);
-    auto image = buffer ? readOutput(*buffer, aov, channel, p->d.channels, p->d.linearBeauty) : QImage();
+    auto image = buffer ? readOutput(*buffer, aov, channel, p->d.channels, p->d.linearBeauty, p->d.source, background,
+                                     renderingSpace)
+                        : QImage();
     if (image.format() == QImage::Format_RGBA32FPx4_Premultiplied) {
         if (depthEnabled)
             if (auto* depth = engine.GetAovRenderBuffer(HdAovTokens->depth))
                 applyPreviewOcclusion(image, *depth, projection, occlusion);
-        image = colorManagementImage(image, viewState->colorManagementSettings()).convertToFormat(QImage::Format_RGB32);
+        auto colorSettings = viewState->colorManagementSettings();
+        colorSettings.renderingSpace = renderingSpace;
+        if (viewState->cameraSettingsEnabled())
+            colorSettings.cameraExposure = cameraExposureScale(sceneCamera, frameTime);
+        image = colorManagementImage(image, colorSettings).convertToFormat(QImage::Format_RGB32);
         const int component = p->d.channels.indexOf(channel) - 1;
         if (!image.isNull() && component >= 0) {
             auto* output = reinterpret_cast<QRgb*>(image.bits());
@@ -517,26 +702,182 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
             });
         }
     }
+    p->d.displayImage = image;
     return { std::move(image), engine.IsConverged() };
+}
+
+std::optional<HydraRenderer::PixelSample>
+HydraRenderer::samplePixel(int x, int y) const
+{
+    const auto& image = p->d.displayImage;
+    if (!image.rect().contains(x, y))
+        return {};
+
+    PixelSample sample { {}, image.pixel(x, y) };
+    if (!p->d.linearBeauty.isNull()) {
+        const auto* pixel = reinterpret_cast<const float*>(p->d.linearBeauty.constScanLine(y)) + 4 * x;
+        const int count = p->d.channels.size() == 1 ? 1 : p->d.channels.size() - 1;
+        for (int c = 0; c < count; ++c)
+            sample.values.append(pixel[c]);
+    }
+    else {
+        const auto& source = p->d.source;
+        const int count = HdGetComponentCount(source.format);
+        const auto component = HdGetComponentFormat(source.format);
+        const qsizetype offset = (qsizetype(image.height() - y - 1) * image.width() + x) * count;
+        for (int c = 0; c < count; ++c)
+            sample.values.append(
+                outputComponent(source.pixels.constData(), offset + c, component, source.beauty && c < 3));
+    }
+    return sample;
+}
+
+bool
+HydraRenderer::setPaused(bool paused)
+{
+    auto& engine = p->d.engine;
+    auto& stopped = p->d.stoppedForPause;
+    if (!engine || paused == stopped.has_value())
+        return true;
+    if (!paused) {
+        const bool resumed = *stopped ? engine->RestartRenderer() : engine->ResumeRenderer();
+        if (resumed)
+            stopped.reset();
+        return resumed;
+    }
+    if (engine->IsPauseRendererSupported() && engine->PauseRenderer())
+        stopped = false;
+    else if (engine->IsStopRendererSupported() && engine->StopRenderer())
+        stopped = true;
+    return stopped.has_value();
 }
 
 void
 HydraRenderer::saveLinearExr(const QString& filename) const
 {
-    const auto& image = p->d.linearBeauty;
-    if (image.isNull())
-        throw std::runtime_error("A floating-point Beauty frame is required to save OpenEXR");
     if (!filename.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive))
         throw std::invalid_argument("Choose a destination ending in .exr");
+    saveImage(filename, false);
+}
+
+void
+HydraRenderer::saveImage(const QString& filename, bool display) const
+{
+    const auto image = display ? p->d.displayImage.convertToFormat(QImage::Format_RGB888) : p->d.linearBeauty;
+    if (image.isNull())
+        throw std::runtime_error(display ? "A display image is required for export"
+                                         : "A floating-point Beauty frame is required for export");
+    const auto extension = QFileInfo(filename).suffix().toLower();
+    const bool exr = extension == QStringLiteral("exr");
+    const bool tiff = extension == QStringLiteral("tif") || extension == QStringLiteral("tiff");
+    if (!exr && !tiff
+        && (!display
+            || (extension != QStringLiteral("png") && extension != QStringLiteral("jpg")
+                && extension != QStringLiteral("jpeg"))))
+        throw std::invalid_argument(
+            "Choose EXR or TIFF for linear Beauty, or EXR, TIFF, PNG, or JPEG for display output");
     const auto path = filename.toUtf8().toStdString();
     auto output = OIIO::ImageOutput::create(path);
     if (!output)
         throw std::runtime_error(OIIO::geterror());
-    OIIO::ImageSpec spec(image.width(), image.height(), 4, OIIO::TypeDesc::FLOAT);
-    spec.attribute("oiio:ColorSpace", "Linear");
+    const auto sourceType = display ? OIIO::TypeDesc::UINT8 : OIIO::TypeDesc::FLOAT;
+    OIIO::ImageSpec spec(image.width(), image.height(), display ? 3 : 4, exr ? OIIO::TypeDesc::FLOAT : sourceType);
+    if (!display)
+        p->setLinearImageColorSpace(spec);
     if (!output->open(path, spec)
-        || !output->write_image(OIIO::TypeDesc::FLOAT, image.constBits(), OIIO::AutoStride, image.bytesPerLine())
+        || !output->write_image(sourceType, image.constBits(), OIIO::AutoStride, image.bytesPerLine())
         || !output->close())
+        throw std::runtime_error(output->geterror());
+}
+
+void
+HydraRenderer::saveAovs(const QString& filename, const QString& requestedAov) const
+{
+    const auto extension = QFileInfo(filename).suffix().toLower();
+    const TfToken requested(requestedAov.toStdString());
+    const bool beautyTiff = requested == HdAovTokens->color
+                            && (extension == QStringLiteral("tiff") || extension == QStringLiteral("tif"));
+    if (extension != QStringLiteral("exr") && !beautyTiff)
+        throw std::invalid_argument("Choose EXR for AOVs or EXR or TIFF for Beauty");
+    const auto& image = p->d.displayImage;
+    if (!p->d.engine || image.isNull())
+        throw std::runtime_error("A rendered frame is required for AOV export");
+
+    struct Output {
+        HdRenderBuffer* buffer;
+        const void* pixels;
+        HdFormat component;
+        int count;
+        bool beauty;
+    };
+    std::vector<Output> buffers;
+    const auto unmap = qScopeGuard([&buffers]() {
+        for (const auto& source : buffers)
+            source.buffer->Unmap();
+    });
+    buffers.reserve(p->d.activeAovs.size());
+    std::vector<std::string> names;
+    for (const auto& aov : p->d.activeAovs) {
+        if (!requested.IsEmpty() && aov != requested)
+            continue;
+        auto* buffer = p->d.engine->GetAovRenderBuffer(aov);
+        if (!buffer || int(buffer->GetWidth()) != image.width() || int(buffer->GetHeight()) != image.height())
+            throw std::runtime_error("Missing or invalid Hydra buffer: " + aov.GetString());
+        const auto format = buffer->GetFormat();
+        const auto component = HdGetComponentFormat(format);
+        const int count = HdGetComponentCount(format);
+        if (count < 1 || count > 4
+            || (component != HdFormatFloat32 && component != HdFormatFloat16 && component != HdFormatUNorm8
+                && component != HdFormatInt32))
+            throw std::runtime_error("Unsupported Hydra buffer format: " + aov.GetString());
+        buffer->Resolve();
+        const auto* pixels = buffer->Map();
+        if (!pixels)
+            throw std::runtime_error("Could not read Hydra buffer: " + aov.GetString());
+        const bool beauty = aov == HdAovTokens->color;
+        buffers.push_back({ buffer, pixels, component, count, beauty });
+
+        const bool vector = aov == HdAovTokens->normal || aov == HdAovTokens->Neye;
+        const char* components = vector ? "XYZA" : "RGBA";
+        for (int c = 0; c < count; ++c) {
+            if (beauty)
+                names.emplace_back(1, components[c]);
+            else if (count == 1)
+                names.push_back(aov.GetString());
+            else
+                names.push_back(aov.GetString() + "." + components[c]);
+        }
+    }
+    if (buffers.empty())
+        throw std::invalid_argument("The requested AOV has not been rendered");
+
+    const auto path = filename.toUtf8().toStdString();
+    auto output = OIIO::ImageOutput::create(path);
+    if (!output)
+        throw std::runtime_error(OIIO::geterror());
+    OIIO::ImageSpec spec(image.width(), image.height(), int(names.size()), OIIO::TypeDesc::FLOAT);
+    spec.channelnames = std::move(names);
+    const auto alpha = std::find(spec.channelnames.begin(), spec.channelnames.end(), "A");
+    spec.alpha_channel = alpha == spec.channelnames.end() ? -1 : int(alpha - spec.channelnames.begin());
+    if (std::any_of(buffers.begin(), buffers.end(), [](const Output& output) { return output.beauty; }))
+        p->setLinearImageColorSpace(spec);
+    if (!output->open(path, spec))
+        throw std::runtime_error(output->geterror());
+    std::vector<float> scanline(size_t(spec.width) * spec.nchannels);
+    for (int y = 0; y < spec.height; ++y) {
+        auto dest = scanline.begin();
+        for (int x = 0; x < spec.width; ++x) {
+            const qsizetype pixel = qsizetype(spec.height - y - 1) * spec.width + x;
+            for (const auto& source : buffers) {
+                for (int c = 0; c < source.count; ++c)
+                    *dest++ = outputComponent(source.pixels, pixel * source.count + c, source.component,
+                                              source.beauty && c < 3);
+            }
+        }
+        if (!output->write_scanline(y, 0, OIIO::TypeDesc::FLOAT, scanline.data()))
+            throw std::runtime_error(output->geterror());
+    }
+    if (!output->close())
         throw std::runtime_error(output->geterror());
 }
 

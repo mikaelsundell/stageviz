@@ -5,6 +5,7 @@
 #include "application.h"
 #include "console.h"
 #include "httpresolver.h"
+#include "hydraplugins.h"
 #include "mcp/mcpserver.h"
 #include "os.h"
 #include "pythoninterpreter.h"
@@ -26,6 +27,7 @@
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace stageviz {
+
 class ApplicationPrivate {
 public:
     ApplicationPrivate();
@@ -74,6 +76,7 @@ ApplicationPrivate::init()
     const QString pluginUsdDir = os::getApplicationPath() + "/plugin/usd";
 #endif
 #if DEPLOY_BUILD || defined(Q_OS_WIN)
+    initHydraPlugins(pluginUsdDir);
     if (QDir(pluginUsdDir).exists())
         pluginDirs << pluginUsdDir << pluginUsdDir + "/*/plugInfo.json";
 #endif

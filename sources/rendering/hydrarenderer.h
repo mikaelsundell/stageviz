@@ -8,13 +8,15 @@
 #include <QString>
 #include <QStringList>
 #include <memory>
+#include <optional>
+#include <pxr/base/vt/dictionary.h>
 
 namespace stageviz {
 
 class Session;
 
 /**
- * @brief An independent CPU Hydra preview of the active Stageviz scene.
+ * @brief An independent Hydra preview of the active Stageviz scene with CPU image readback.
  */
 class HydraRenderer final {
 public:
@@ -49,6 +51,14 @@ public:
     };
 
     /**
+     * @brief Holds original render components and the corresponding display color.
+     */
+    struct PixelSample {
+        QList<double> values;
+        QRgb displayColor;
+    };
+
+    /**
      * @brief Configures a registered CPU renderer for lazy initialization.
      *
      * @param rendererId Exact Hydra plugin identifier.
@@ -72,13 +82,18 @@ public:
      * @param fitResolution Expand the camera framing to fill the requested resolution.
      * @param output Renderer output token.
      * @param channel Preview channel. Unavailable channels fall back to the full output.
-     * @param cameraPath Optional authored USD camera instead of the viewport free camera.
+     * @param cameraPath Optional authored USD camera override for the active viewport camera.
      * @param settingsPath Optional authored USD RenderSettings prim.
+     * @param minSamples Optional RenderMan minimum samples, or zero for the delegate default.
+     * @param maxSamples Optional RenderMan maximum samples, or zero for the delegate default.
+     * @param allAovs Keep all advertised outputs available for float export.
+     * @param background sRGB backdrop for transparent areas of the Beauty preview.
      * @return Owned image and convergence state.
      */
     Frame renderFrame(Session& session, int width, int height, bool fitResolution = false,
                       const QString& output = QStringLiteral("color"), const QString& channel = QStringLiteral("rgb"),
-                      const QString& cameraPath = {}, const QString& settingsPath = {});
+                      const QString& cameraPath = {}, const QString& settingsPath = {}, int minSamples = 0,
+                      int maxSamples = 0, bool allAovs = false, QRgb background = qRgb(0, 0, 0));
 
     /**
      * @brief Writes the last beauty buffer as a full-float scene-linear RGBA OpenEXR.
@@ -86,6 +101,49 @@ public:
      * @param filename Destination EXR path.
      */
     void saveLinearExr(const QString& filename) const;
+
+    /**
+     * @brief Writes the last scene-linear Beauty or the displayed image without viewer overlays.
+     *
+     * @param filename Destination image path.
+     * @param display True to write the color-managed display pixels for the selected output and channel.
+     */
+    void saveImage(const QString& filename, bool display) const;
+
+    /**
+     * @brief Writes raw components of the requested or all active AOVs to a full-float OpenEXR.
+     *
+     * @param filename Destination EXR path.
+     * @param aov Output token, or an empty string for all active outputs.
+     */
+    void saveAovs(const QString& filename, const QString& aov = {}) const;
+
+    /**
+     * @brief Samples the last frame in top-left image coordinates.
+     *
+     * @return Original AOV components and display color, or no sample outside an available frame.
+     */
+    std::optional<PixelSample> samplePixel(int x, int y) const;
+
+    /**
+     * @brief Pauses or resumes the delegate's background rendering.
+     *
+     * @return True when the delegate applied the change or has not been initialized.
+     */
+    bool setPaused(bool paused);
+
+    /**
+     * @brief Replaces delegate overrides for the next preview frame.
+     *
+     * Changing the overrides rebuilds the delegate on the application thread.
+     * An empty dictionary restores the delegate defaults.
+     */
+    void setRendererSettings(const PXR_NS::VtDictionary& settings);
+
+    /**
+     * @brief Returns current advertised delegate settings and explicit overrides.
+     */
+    PXR_NS::VtDictionary rendererSettings() const;
 
     /**
      * @brief Returns output tokens advertised by the delegate after its first render.

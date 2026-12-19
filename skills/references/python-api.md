@@ -161,7 +161,7 @@ returning an enum integer can be compared directly with its matching constant.
 | Viewport sidedness | `SidednessPrimitive`, `SidednessDoubleSided`, `SidednessSingleSided` |
 | Viewport AO | `AmbientOcclusionLow`, `AmbientOcclusionMedium`, `AmbientOcclusionHigh`, `AmbientOcclusionUltra`, `AmbientOcclusionComposite`, `AmbientOcclusionCombined`, `AmbientOcclusionContact`, `AmbientOcclusionBroad` |
 | Legacy UI color alias | `ColorBase`, `ColorBaseAlt`, `ColorAccent`, `ColorAccentAlt`, `ColorText`, `ColorHighlight`, `ColorHighlightAlt`, `ColorBorder`, `ColorBorderAlt`, `ColorHandle`, `ColorProgress`, `ColorButton`, `ColorButtonAlt`, `ColorItem`, `ColorItemAlt`, `ColorRender`, `ColorRenderAlt`, `ColorSelection`, `ColorSelectionAlt`, `ColorWarning`, `ColorReadonly`, `ColorError` |
-| Legacy UI icon alias | `IconArrow`, `IconBranchClosed`, `IconBranchOpen`, `IconChecked`, `IconClear`, `IconCode`, `IconCollapse`, `IconDropdown`, `IconDisplay`, `IconExpand`, `IconExport`, `IconExportImage`, `IconFollow`, `IconFrameAll`, `IconGeometry`, `IconHidden`, `IconLeft`, `IconLight`, `IconLock`, `IconMaterial`, `IconOpen`, `IconPartiallyChecked`, `IconPayload`, `IconPrim`, `IconRedo`, `IconRight`, `IconRun`, `IconShaded`, `IconUndo`, `IconUnlock`, `IconVisible`, `IconWireframe` |
+| Legacy UI icon alias | `IconArrow`, `IconBranchClosed`, `IconBranchOpen`, `IconCamera`, `IconChecked`, `IconClear`, `IconCode`, `IconCollapse`, `IconDropdown`, `IconDisplay`, `IconExpand`, `IconExport`, `IconExportImage`, `IconFollow`, `IconFrameAll`, `IconGeometry`, `IconHidden`, `IconLeft`, `IconLight`, `IconLock`, `IconMaterial`, `IconOpen`, `IconPause`, `IconPlay`, `IconPartiallyChecked`, `IconPayload`, `IconPrim`, `IconRedo`, `IconRight`, `IconRun`, `IconShaded`, `IconUndo`, `IconUnlock`, `IconVisible`, `IconWireframe` |
 | Legacy UI scale alias | `UIScaleSmall`, `UIScaleMedium`, `UIScaleLarge` |
 | Legacy UI state alias | `UIStateNormal`, `UIStateDisabled` |
 
@@ -357,7 +357,7 @@ The wrapper points to `Application::instance()` and does not own the native appl
 `show(widget) -> None`
 : Retain and show a Python Qt widget on the Qt event loop, then call `raise_()` and `activateWindow()` when available.
 
-`window() -> QWidget | None`
+`window() -> QMainWindow | QWidget | None`
 : Return the Stageviz main window wrapped for Python. Wrapping first tries PySide6/shiboken6 and then PyQt6/sip. Raises `RuntimeError` if neither wrapping mechanism is available.
 
 ## stageviz.Session
@@ -441,7 +441,9 @@ assert session.setHttpCacheSettings(directory="")
 `newStage(policy=stageviz.LoadAll) -> bool`
 : Replace the active document with an anonymous stage containing `/World` as its
   default prim, Z up, millimeter units, and the root layer as edit target. Clears
-  selection, mask and command history. Discards unsaved stage edits.
+  selection, mask and command history. Discards unsaved stage edits. A new stage
+  uses Linear Rec.709 by default. Use `command.set_rendering_color_space()` to
+  author a working-space choice after creation.
 
 `load(filename, policy=stageviz.LoadAll, interactive=False) -> bool`
 : Replace the document with a USD file, choosing LoadAll or LoadNone for payloads,
@@ -593,7 +595,8 @@ Use `merge_stage`, `merge_flattened_stage`, `add_sublayer`, `add_reference`, and
 ### USD stages and locks
 
 `stage() -> pxr.Usd.Stage | None`
-: Return the main USD stage through the binding helper's normal locked access.
+: Return the main USD stage through normal locked access, allowing a USD worker
+  to finish Python notice callbacks while the getter waits for the stage lock.
 
 `stageUnsafe() -> pxr.Usd.Stage | None`
 : Return the main USD stage without locking.
@@ -613,6 +616,8 @@ Use `merge_stage`, `merge_flattened_stage`, `add_sublayer`, `add_reference`, and
 ### Prim update policy
 
 `primsUpdate() -> int`
+: Return the current prim-notice update policy using the same lock behavior as
+  `stage()`.
 
 `setPrimsUpdate(value) -> None`
 : Set the prim-notice update policy. Use `stageviz.PrimsImmediate` or `stageviz.PrimsDeferred`. Switching from `Deferred` to `Immediate` automatically flushes accumulated prim changes; no explicit Python flush method is exposed. Restore the previous policy in `finally` when batching direct USD edits.
@@ -836,6 +841,13 @@ the composed layer stack, so retain their identifier before muting.
 : Unload payloads through stage load rules; undo restores previous rules.
 
 ### Stage metadata
+
+`set_rendering_color_space(color_space) -> None`
+: Author `lin_rec709_scene` or `lin_ap1_scene` on the active USD RenderSettings
+  in the root layer, creating settings if needed. The command is undoable and
+  uses the same path as **Render → Rendering space**. Invalid tokens raise
+  `ValueError`. Wait for command completion before reading the setting or
+  saving the stage.
 
 `set_stage_up(value) -> None`
 : Use `stageviz.StageUpY` or `stageviz.StageUpZ`; author the USD stage up axis with undo support.
@@ -1124,7 +1136,24 @@ The wrapper is non-owning.
 
 ### Camera
 
+`viewCamera() -> stageviz.ViewCamera`
+: Returns the viewport camera controller. It drives the **Default** view and holds
+  viewport settings such as aspect ratio and letterbox when looking through a USD camera.
+
 `camera() -> stageviz.ViewCamera`
+: Compatibility alias for `viewCamera()`.
+
+`cameraPath() -> str`
+: Returns the requested USD camera prim path for **Look through**, or an empty
+  string for **Default**. Resolve a non-empty path on the current stage to check
+  whether the camera is still available.
+
+`currentCamera() -> capsule`
+: Returns a copy of the selected USD camera evaluated on the owning session's stage
+  at the current viewport time,
+  or the **Default** camera if no scene camera is available. The capsule is named
+  `stageviz.GfCamera`. Viewport navigation previews, clipping and aspect fitting
+  specific to the widget are applied separately.
 
 ### Background and grid
 
@@ -1198,25 +1227,34 @@ The wrapper is non-owning.
 
 ### Color management
 
-The viewport renders in scene-linear Rec.709/sRGB primaries. An OCIO display
-transform targets an sRGB display, after scene AO and before selection outlines.
+The viewport defaults to scene-linear Rec.709 and can render in ACEScg with
+the patched SDK. An OCIO display transform targets an sRGB display, after
+scene AO and before selection outlines.
 The pinned built-in configuration is
 `studio-config-v2.2.0_aces-v1.3_ocio-v2.4`; no external config/LUT files are needed.
 These view-only settings participate in remembered session state, not USD undo.
-The Display menu offers exposure/gamma presets; Python accepts custom values
-within the ranges below. No menu preset is checked for a custom value.
+**Render** offers exposure and gamma presets. Python accepts custom
+values within the ranges below. No menu preset is checked for a custom value.
 Texture input conversion remains the responsibility of USD/MaterialX.
 Rendered material swatches follow `colorView()` while keeping exposure zero and
 viewing gamma one. Visible swatches reuse cached floating-point linear renders;
 hidden ones refresh when shown. Their linear/display image cache uses a 128 MiB
 LRU budget per material renderer. Previously rendered layer compositions share
 that budget and can be reused when their composed networks match. Texture image
-thumbnails keep the existing OpenImageIO preview conversion.
+thumbnails follow their effective source tag and convert to sRGB separately.
 
 `exposure() -> float`
 
 `setExposure(value) -> None`
 : Exposure in stops, clamped to -20..20; zero is neutral. Rejects non-finite values.
+
+`cameraSettingsEnabled() -> bool`
+
+`setCameraSettingsEnabled(enabled) -> None`
+: Read or set the shared camera exposure preference, shown as **Use camera
+  settings** under **Render → Exposure**. With a scene
+  camera active, the viewport and Prman IPR apply its USD camera exposure
+  scale before the OCIO view. Display exposure and gamma stay independent.
 
 `gamma() -> float`
 
@@ -1347,13 +1385,40 @@ Documented values in the binding:
 
 `setPerformanceStatsEnabled(enabled) -> None`
 
+`renderingSpaceVisible() -> bool`
+
+`setRenderingSpaceVisible(visible) -> None`
+: Toggle the top-centered rendering space label.
+
+`viewTransformVisible() -> bool`
+
+`setViewTransformVisible(visible) -> None`
+: Toggle the top-centered view transform label.
+
 `cameraAxisEnabled() -> bool`
 
 `setCameraAxisEnabled(enabled) -> None`
 
+`cameraNameEnabled() -> bool`
+
+`setCameraNameEnabled(enabled) -> None`
+: Show or hide the camera name in the viewport HUD.
+
+`cameraFilmbackLensEnabled() -> bool`
+
+`setCameraFilmbackLensEnabled(enabled) -> None`
+: Show or hide filmback, focal length, depth-of-field f-stop, focus distance and motion
+  shutter angle for scene cameras. This row is hidden in the free **Default** camera.
+
+`cameraExposureEnabled() -> bool`
+
+`setCameraExposureEnabled(enabled) -> None`
+: Show or hide the scene camera exposure row in the viewport HUD. The visible
+  row is dimmed when `cameraSettingsEnabled()` is false.
+
 ## stageviz.ViewCamera
 
-Obtain from `stageviz.Session().viewState().camera()`.
+Obtain from `stageviz.Session().viewState().viewCamera()`.
 
 ### Interaction
 
@@ -1380,6 +1445,11 @@ Obtain from `stageviz.Session().viewState().camera()`.
 
 ### Aspect ratio and letterbox
 
+These settings are shared with **Display → Camera → Aspect ratio**. A fixed
+ratio draws a centered crop over the current viewport image and preserves
+camera projection and navigation, including when looking through a USD camera.
+**Letterbox** shades the area outside that frame.
+
 `aspectRatio() -> float`
 
 `setAspectRatio(value) -> None`
@@ -1395,7 +1465,7 @@ Obtain from `stageviz.Session().viewState().camera()`.
 `letterboxOpacity() -> float`
 
 `setLetterboxOpacity(value) -> None`
-: Set opacity in 0..1; the native camera clamps the value.
+: Set opacity in 0..1. The default matches the RenderMan IPR at about 0.55.
 
 ### Projection and physical camera
 
@@ -1521,7 +1591,7 @@ stageviz.UI.AxisX
 
 #### IconRole members
 
-`Arrow`, `BranchClosed`, `BranchOpen`, `Checked`, `Clear`, `Code`, `Collapse`, `DefaultPrim`, `Display`, `Down`, `DropDown`, `Expand`, `Export`, `ExportImage`, `Follow`, `FrameAll`, `Geometry`, `Hidden`, `Instance`, `Layer`, `EditLayer`, `Left`, `Light`, `List`, `Lock`, `Material`, `Move`, `Nested`, `New`, `Open`, `Over`, `Override`, `PartiallyChecked`, `Payload`, `Pick`, `Pivot`, `Prim`, `Proxy`, `Redo`, `Right`, `Rotate`, `Run`, `Scale`, `Select`, `Shaded`, `Transform`, `Undo`, `Unlock`, `Up`, `Visible`, `Wireframe`.
+`Arrow`, `BranchClosed`, `BranchOpen`, `Camera`, `Checked`, `Clear`, `Close`, `Code`, `Collapse`, `DefaultPrim`, `Display`, `Down`, `DropDown`, `Expand`, `Export`, `ExportImage`, `Follow`, `FrameAll`, `Geometry`, `Hidden`, `Instance`, `Layer`, `EditLayer`, `Left`, `Light`, `List`, `Lock`, `Material`, `Move`, `Nested`, `New`, `Open`, `Over`, `Override`, `Pause`, `Play`, `PartiallyChecked`, `Payload`, `Pick`, `Pivot`, `Prim`, `Proxy`, `Redo`, `Right`, `Rotate`, `Run`, `Scale`, `Select`, `Shaded`, `Transform`, `Undock`, `Undo`, `Unlock`, `Up`, `Visible`, `Wireframe`.
 
 #### UIScale members
 
@@ -1598,9 +1668,10 @@ Accepted case-insensitive names/aliases:
 ## stageviz.HydraRenderer
 
 Independent live Hydra preview. Construct with `stageviz.HydraRenderer(renderer_id)`,
-using the exact registered CPU renderer ID. Construction validates registration;
-the first frame request with a stage initializes the delegate. Use preview
-instances on the Stageviz application thread.
+using the exact registered delegate ID. RenderMan RIS and XPU have distinct
+IDs. Construction validates registration and the first frame request with a
+stage initializes the delegate. The preview returns a CPU image buffer even
+when RenderMan XPU uses a GPU. Use preview instances on the application thread.
 
 `available_renderers() -> list[dict]`
 : Static method returning registered renderer metadata in Hydra registry priority
@@ -1610,7 +1681,7 @@ instances on the Stageviz application thread.
   compatibility, devices or licensing. No stage or selection edits occur and no
   new module constants are introduced. See [Hydra rendering](../../docs/hydra-renderer.md).
 
-`render_frame(width, height, fit_resolution=False, aov="color", channel="rgb", camera_path="", settings_path="") -> tuple | None`
+`render_frame(width, height, fit_resolution=False, aov="color", channel="rgb", camera_path="", settings_path="", min_samples=0, max_samples=0, all_aovs=False, background=(0, 0, 0)) -> tuple | None`
 : Advance the renderer using the active Stageviz stage and viewport camera. The
   default fits the camera's aspect ratio within the requested dimensions. Pass
   `True` as the third positional argument to render at the exact requested size,
@@ -1624,18 +1695,66 @@ instances on the Stageviz application thread.
   exposure, OCIO view and gamma. Alpha and data AOVs are displayed without
   those adjustments. When switching outputs, an unavailable channel falls
   back to displaying the full output.
-  Pass an absolute `camera_path` to render through an authored USD Camera,
-  including its RenderMan camera schemas. Pass `settings_path` to activate a USD
+  The default follows the active viewport camera and playhead, including USD
+  cameras selected with **Look through**. Pass an absolute `camera_path`
+  to override it with an authored USD Camera, including its RenderMan camera
+  schemas. Pass `settings_path` to activate a USD
   RenderSettings prim for the preview. The explicit frame size still controls the buffer.
+  RenderMan preview sampling accepts optional minimum and maximum sample counts.
+  Zero uses automatic sampling, and an active RenderSettings prim supplies its own counts.
+  Pass `all_aovs` as `True` positionally to keep the advertised AOVs active for
+  export while displaying the requested output. The optional `background`
+  accepts three sRGB integers from 0 to 255. It fills transparent Beauty
+  pixels before the display transform. The renderer buffers are preserved.
 
 `save_linear_exr(filename) -> None`
 : Export the latest floating-point Beauty buffer as full-float scene-linear RGBA.
   Uses the full Beauty output regardless of preview channel. Exposure, viewing
   gamma, OCIO view and preview overlays are excluded. Call on the application thread.
 
+`save_image(filename, display=False) -> None`
+: Export the latest full-float scene-linear Beauty to EXR or TIFF. Pass `True`
+  for the selected AOV and channel as displayed, with the current display
+  transform for Beauty. Display export supports EXR, TIFF, PNG and JPEG.
+  Both modes exclude viewer overlays and use the framebuffer dimensions.
+
+`save_aovs(filename, aov="") -> None`
+: Export all active AOVs or a single active AOV named by its token. OpenEXR
+  uses full-float channels with unlayered Beauty RGBA and named data channels.
+  Single-pass Beauty also supports float TIFF. The raw components exclude
+  display adjustments and overlays. Call on the application thread.
+
+`sample_pixel(x, y) -> tuple | None`
+: Sample the last frame in integer image coordinates from the top left. Returns
+  `(values, (r, g, b))` with the original AOV components as floats and the
+  displayed RGB color as 0–255 integers. Beauty values are scene-linear and
+  include delegate alpha when available. Returns `None` outside the image or
+  before a frame is available.
+
+`set_paused(paused) -> bool`
+: Ask the delegate to pause or resume background rendering on the application
+  thread. The IPR also stops requesting frames while paused. The result is true
+  if the delegate applied the change or has yet to initialize.
+
 `available_aovs() -> list[str]`
 : Return the output tokens the delegate advertises. Before initialization the
   list contains only `color`. An unsupported output raises `ValueError` when requested.
+
+`set_renderer_settings(settings) -> None`
+: Replace the renderer's explicit Hydra delegate overrides. Pass a dictionary
+  with string keys. Values can be `bool`, signed 32-bit `int`, finite `float`,
+  `str` or a two-number tuple. Floats and pairs are sent as USD `float` and
+  `float2`. Settings and types depend on the
+  delegate. An empty dictionary restores the default override set. A changed
+  dictionary releases the current delegate and clears the last frame. The next
+  `render_frame` starts a fresh render. Call on the application thread.
+
+`renderer_settings() -> dict`
+: Return supported settings advertised by the initialized delegate, together with
+  explicit overrides. Before initialization only the overrides are returned.
+  The result describes the Hydra settings map. USD RenderSettings and delegate
+  support determine the effective settings used by the render. Call on the
+  application thread.
 
 `available_channels() -> list[str]`
 : Return the channel tokens for the last available output buffer. RGBA offers

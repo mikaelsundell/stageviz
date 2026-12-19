@@ -4,8 +4,6 @@
 
 <img src="resources/stageviz.jpg" style="padding-bottom: 20px;" />
 
-[Application architecture](docs/architecture.md) — a short guide to the code, editing flow and rendering pipeline.
-
 ## Table of contents
 
 - [Introduction](#introduction)
@@ -16,16 +14,19 @@
 - [Python is part of the application](#python-is-part-of-the-application)
   - [Plugins and file formats](#plugins-and-file-formats)
 - [Stageviz + AI agents](#stageviz--ai-agents)
+- [Stageviz + Renderman](#stageviz--renderman)
+- [Stageviz + MCP](#stageviz--mcp)
 - [How Stageviz is developed](#how-stageviz-is-developed)
 - [A few things Stageviz likes doing](#a-few-things-stageviz-likes-doing)
 - [The idea behind it](#the-idea-behind-it)
+- [Application architecture](docs/architecture.md)
+- [Color management walkthrough](docs/color-management/README.md)
 - [Building](#building)
   - [macOS](#macos)
   - [Windows](#windows)
 - [Testing](#testing)
 - [Formatting](#formatting)
 - [Built with](#built-with)
-- [Connect an MCP client](#connect-an-mcp-client)
 - [Web resources](#web-resources)
 - [Copyright](#copyright)
 - [One more thing](#one-more-thing)
@@ -103,6 +104,9 @@ Hierarchy edits, namespace operations, edit-layer changes and other Stageviz com
 ---
 
 ## A viewport for looking *and* understanding
+
+See [Keyboard shortcuts and gestures](docs/keyboard-shortcuts.md) for the
+viewport, editor, and tool controls.
 
 ### Hydra underneath
 
@@ -251,6 +255,26 @@ That makes Stageviz a particularly nice companion for AI-assisted pipeline work:
 
 ---
 
+## Stageviz + Renderman
+
+Stageviz ships Prman IPR and Prman Attributes as Python support scripts.
+The tools provide a reference implementation for integrating RenderMan
+through Hydra and editing RenderMan schemas in USD.
+[RenderMan support scripts and setup](support/prman/README.md)
+
+---
+
+## Stageviz + MCP
+
+Stageviz can host a local MCP server for tools that inspect or operate on the
+active session. See the [MCP server setup guide](docs/MCP.md).
+
+For developer performance investigations, see the
+[native performance logging guide](docs/performance-logging.md) and
+[MCP benchmarks](CTest/benchmark/README.md).
+
+---
+
 ## How Stageviz is developed
 
 Stageviz mixes manual coding, design work and agent-assisted development in a short loop: **prototype, test, evaluate and refine**. A developer can sketch an interaction, write the difficult part by hand, ask an agent to explore an implementation, then revise the design together after trying it in the application. The work can move between manual and agent coding throughout a feature.
@@ -309,6 +333,9 @@ The guiding idea is simple:
 > **Keep the native editor focused. Make the scripting layer powerful. Let specialized tools grow around it.**
 
 ---
+
+[Application architecture](docs/architecture.md) covers the code, editing flow
+and rendering pipeline.
 
 ## Building
 
@@ -374,7 +401,8 @@ Set the third-party dependency directory:
 set THIRDPARTY_DIR=<path>
 ```
 
-Build Debug:
+Build Debug with `THIRDPARTY_DIR` pointing to the Debug dependency prefix
+(typically `3rdparty/build/win/x64.debug`):
 
 ```shell
 call build_app.bat Debug --deploy
@@ -386,11 +414,11 @@ Build Release:
 call build_app.bat Release --deploy
 ```
 
-With the x64 Release OpenUSD 25.11 prefix, the build automatically picks up a
-RenderMan Pro Server 27.3 SDK from `RENDERMAN_LOCATION`, `RMANTREE`, or the
-standard Pixar install directory. Visual Studio exposes the same build as
-`stageviz_hdprman`. The deployed delegate uses a separate RenderMan Pro Server
-installation at runtime. See the [RenderMan build and runtime setup](support/prman/README.md).
+With the x64 Release OpenUSD 25.11 prefix, the build prefers RenderMan Pro
+Server 28.0 and falls back to 27.3. Set `RENDERMAN_LOCATION` to choose an SDK
+explicitly. Visual Studio exposes the same build as `stageviz_hdprman`. The
+deployed delegate uses the corresponding RenderMan Pro Server version at
+runtime. See the [RenderMan build and runtime setup](support/prman/README.md).
 
 To debug in Visual Studio, open the solution in `build.Debug` or
 `build.Release` and choose the matching configuration. Generate each
@@ -460,15 +488,6 @@ Task-based parallelism used by the wider OpenUSD/Stageviz dependency stack.
 [github.com/uxlfoundation/oneTBB](https://github.com/uxlfoundation/oneTBB)
 
 Additional dependencies are provided through the Stageviz third-party build environment.
-
-## Connect an MCP client
-
-Stageviz can host a local MCP server for tools that inspect or operate on the
-active session. See the [MCP server setup guide](docs/MCP.md).
-
-For developer performance investigations, see the
-[native performance logging guide](docs/performance-logging.md) and
-[MCP benchmarks](CTest/benchmark/README.md).
 
 ---
 

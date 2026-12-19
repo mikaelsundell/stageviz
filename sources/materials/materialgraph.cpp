@@ -415,8 +415,8 @@ protected:
             deletePaths.append(m_path);
 
         QMenu menu;
-        QAction* remove = menu.addAction(deletePaths.size() > 1 ? QObject::tr("Delete Nodes")
-                                                                : QObject::tr("Delete Node"));
+        QAction* remove = menu.addAction(deletePaths.size() > 1 ? QObject::tr("Delete nodes")
+                                                                : QObject::tr("Delete node"));
         remove->setEnabled(!deletePaths.isEmpty());
         if (menu.exec(event->screenPos()) == remove)
             m_owner->deleteNodes(deletePaths);
@@ -569,6 +569,14 @@ MaterialGraphPrivate::buildRecursive(const UsdStageRefPtr& stage, const SdfPath&
                     TfToken((std::string("outputs:") + port.name.toStdString())));
                 node->addOutput(port.name, path, MaterialUtils::sdfTypeForMaterialX(port.type));
             }
+        }
+    }
+    else {
+        const auto info = MaterialUtils::nodeInfo(stage, nodePath);
+        for (const auto& input : info.inputs) {
+            const auto name = QString::fromStdString(input.inputName.GetString());
+            declaredInputs.insert(name);
+            node->addInput(name, input.inputPath, input.typeName);
         }
     }
     for (const UsdShadeInput& input : connectable.GetInputs()) {
@@ -1192,7 +1200,7 @@ MaterialGraphPrivate::showInputNodeMenu(GraphPortItem* input, const QPoint& scre
         return;
 
     QMenu menu(d.graph.data());
-    QMenu* connectMenu = menu.addMenu(QObject::tr("Connect Node"));
+    QMenu* connectMenu = menu.addMenu(QObject::tr("Connect node"));
 
     MaterialMenu::Request request;
     request.targetType = input->typeName();
@@ -1395,7 +1403,7 @@ MaterialGraphPrivate::showCreateNodeMenu(const QPoint& viewportPos)
     const QPointF createScenePos = d.view->mapToScene(viewportPos);
 
     QMenu menu(d.graph.data());
-    QMenu* create = menu.addMenu(QObject::tr("Create Node"));
+    QMenu* create = menu.addMenu(QObject::tr("Create node"));
 
     MaterialMenu::Request request;
 
@@ -1417,21 +1425,21 @@ MaterialGraphPrivate::showCreateNodeMenu(const QPoint& viewportPos)
     });
 
     menu.addSeparator();
-    QAction* frameSelected = menu.addAction(QObject::tr("Frame Selected\tF"));
+    QAction* frameSelected = menu.addAction(QObject::tr("Frame selected\tF"));
     frameSelected->setEnabled(!d.scene.selectedItems().isEmpty());
     QObject::connect(frameSelected, &QAction::triggered, d.graph.data(), [this]() {
         if (d.graph)
             d.graph->frameSelected();
     });
 
-    QAction* frameAll = menu.addAction(QObject::tr("Frame All\tA"));
+    QAction* frameAll = menu.addAction(QObject::tr("Frame all\tA"));
     QObject::connect(frameAll, &QAction::triggered, d.graph.data(), [this]() {
         if (d.graph)
             d.graph->frameAll();
     });
 
     menu.addSeparator();
-    QAction* rebuild = menu.addAction(QObject::tr("Rebuild Graph\tR"));
+    QAction* rebuild = menu.addAction(QObject::tr("Rebuild graph\tR"));
     QObject::connect(rebuild, &QAction::triggered, d.graph.data(), [this]() {
         if (d.graph)
             d.graph->rebuild();

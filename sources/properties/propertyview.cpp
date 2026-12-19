@@ -5,7 +5,6 @@
 #include "propertyview.h"
 #include "application.h"
 #include "notice.h"
-#include "propertyitem.h"
 #include "propertytree.h"
 #include "selectionlist.h"
 #include "session.h"
@@ -14,8 +13,6 @@
 #include <QHeaderView>
 #include <QPointer>
 #include <QSizePolicy>
-#include <QTreeWidgetItem>
-#include <functional>
 
 // generated files
 #include "ui_propertyview.h"
@@ -29,15 +26,11 @@ public:
 public Q_SLOTS:
     void clearFilter();
     void filterChanged(const QString& filter);
-    void updatePrims(const NoticeBatch& batch);
     void updateSelection(const QList<SdfPath>& paths);
     void updateStage(UsdStageRefPtr stage, Session::LoadPolicy policy, Session::StageStatus status);
 
 public:
-    void updateFilter();
-
     struct Data {
-        QString filter;
         QScopedPointer<ViewContext> context;
         QScopedPointer<Ui_PropertyView> ui;
         QPointer<PropertyView> view;
@@ -68,7 +61,7 @@ PropertyViewPrivate::init()
 
     connect(d.ui->filter, &QLineEdit::textChanged, this, &PropertyViewPrivate::filterChanged);
     connect(d.ui->clear, &QToolButton::clicked, this, &PropertyViewPrivate::clearFilter);
-    connect(session(), &Session::primsChanged, this, &PropertyViewPrivate::updatePrims);
+    connect(session(), &Session::primsChanged, d.ui->propertyTree, &PropertyTree::updatePrims);
     connect(session(), &Session::stageChanged, this, &PropertyViewPrivate::updateStage);
     connect(session(), &Session::stageRetargeted, this, [this](UsdStageRefPtr stage) {
         updateStage(stage, Session::LoadPolicy::All, Session::StageStatus::Loaded);
@@ -96,67 +89,14 @@ PropertyViewPrivate::clearFilter()
 void
 PropertyViewPrivate::filterChanged(const QString& filter)
 {
-    d.filter = filter;
     d.ui->clear->setEnabled(!filter.isEmpty());
-    updateFilter();
-}
-
-void
-PropertyViewPrivate::updateFilter()
-{
-    if (!d.ui || !d.ui->propertyTree)
-        return;
-
-    const QString filter = d.filter.trimmed();
-
-    std::function<bool(QTreeWidgetItem*, bool)> filterItem = [&](QTreeWidgetItem* item,
-                                                                 bool keepValueDescendants) -> bool {
-        if (!item)
-            return false;
-
-        bool matches = filter.isEmpty();
-        if (!matches) {
-            for (int column = 0; column < d.ui->propertyTree->columnCount(); ++column) {
-                if (item->text(column).contains(filter, Qt::CaseInsensitive)) {
-                    matches = true;
-                    break;
-                }
-            }
-        }
-
-        const auto* propertyItem = dynamic_cast<PropertyItem*>(item);
-        const bool keepChildren = keepValueDescendants
-                                  || (matches && propertyItem && propertyItem->kind() != PropertyItem::Group);
-
-        bool childMatches = false;
-        for (int i = 0; i < item->childCount(); ++i) {
-            if (filterItem(item->child(i), keepChildren))
-                childMatches = true;
-        }
-
-        const bool visible = keepValueDescendants || matches || childMatches;
-        item->setHidden(!visible);
-        return visible;
-    };
-
-    for (int i = 0; i < d.ui->propertyTree->topLevelItemCount(); ++i)
-        filterItem(d.ui->propertyTree->topLevelItem(i), false);
-}
-
-void
-PropertyViewPrivate::updatePrims(const NoticeBatch& batch)
-{
-    d.ui->propertyTree->updatePrims(batch);
-    if (!d.filter.trimmed().isEmpty())
-        updateFilter();
+    d.ui->propertyTree->setFilter(filter);
 }
 
 void
 PropertyViewPrivate::updateSelection(const QList<SdfPath>& paths)
 {
     d.ui->propertyTree->updateSelection(paths);
-    if (!d.filter.trimmed().isEmpty())
-        updateFilter();
 }
 
 void
@@ -179,8 +119,6 @@ PropertyViewPrivate::updateStage(UsdStageRefPtr stage, Session::LoadPolicy polic
     const QList<SdfPath> paths = session()->selectionList()->paths();
     if (!paths.isEmpty())
         d.ui->propertyTree->updateSelection(paths);
-
-    updateFilter();
 }
 
 PropertyView::PropertyView(QWidget* parent)

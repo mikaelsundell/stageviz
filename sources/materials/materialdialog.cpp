@@ -57,13 +57,18 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <optional>
+#include <pxr/base/gf/colorSpace.h>
+#include <pxr/base/gf/matrix3f.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/usd/ar/resolver.h>
 #include <pxr/usd/ar/resolverContextBinder.h>
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/layerUtils.h>
+#include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/usd/primRange.h>
+#include <pxr/usd/usd/tokens.h>
 #include <pxr/usd/usdShade/materialBindingAPI.h>
 #include <set>
 #include <vector>
@@ -90,6 +95,7 @@ public:
     void updatePropertySwatch();
     QImage imageNodePreview(const MaterialNodeInfo& node);
     void updateNodeHeader(const SdfPath& path, const QString& name, const QString& type, const QString& shaderId);
+    void revealMaterialNetwork();
     void openMaterialGraph(const SdfPath& materialPath);
     void closeMaterialGraph(int index);
     void refreshGraphs();
@@ -117,6 +123,7 @@ public:
     void createPreviewSurface();
     void createStandardSurface();
     void createOpenPBRSurface();
+    void createGltfPbr();
     void loadMaterialX();
     void applyToSelection();
     void selectFromStage(bool materialsOnly = false);
@@ -128,10 +135,9 @@ public:
     static bool usesNativeSurfacePreview(const QString& shaderId);
     static QString oiioColorSpace(const OIIO::ImageSpec& spec);
     static QString automaticTextureColorSpace(const OIIO::ImageSpec& spec);
-    static bool isDisplayEncodedColorSpace(const QString& colorSpace);
     static float linearToSrgb(float value);
     static int namedChannel(const OIIO::ImageSpec& spec, const QStringList& names);
-    static QImage loadTextureWithOpenImageIO(const QString& filename, QString* error, QString* colorSpaceOut);
+    static QImage loadTextureWithOpenImageIO(const QString& filename, const QString& taggedColorSpace);
 
     struct Data {
         QHash<QString, QPointer<MaterialGraph>> graphs;
@@ -211,7 +217,8 @@ MaterialDialogPrivate::usesNativeSurfacePreview(const QString& shaderId)
     return shaderId == QStringLiteral("UsdPreviewSurface")
            || shaderId == QStringLiteral("ND_UsdPreviewSurface_surfaceshader")
            || shaderId == QStringLiteral("ND_standard_surface_surfaceshader")
-           || shaderId == QStringLiteral("ND_open_pbr_surface_surfaceshader");
+           || shaderId == QStringLiteral("ND_open_pbr_surface_surfaceshader")
+           || shaderId == QStringLiteral("ND_gltf_pbr_surfaceshader");
 }
 
 QString
@@ -237,15 +244,6 @@ MaterialDialogPrivate::automaticTextureColorSpace(const OIIO::ImageSpec& spec)
     return QStringLiteral("sRGB");
 }
 
-bool
-MaterialDialogPrivate::isDisplayEncodedColorSpace(const QString& colorSpace)
-{
-    const QString value = colorSpace.toLower();
-    return value.contains(QStringLiteral("srgb")) || value.contains(QStringLiteral("s-rgb"))
-           || value.contains(QStringLiteral("rec709")) || value.contains(QStringLiteral("rec.709"))
-           || value.contains(QStringLiteral("gamma"));
-}
-
 float
 MaterialDialogPrivate::linearToSrgb(float value)
 {
@@ -269,40 +267,41 @@ MaterialDialogPrivate::namedChannel(const OIIO::ImageSpec& spec, const QStringLi
 }
 
 QImage
-MaterialDialogPrivate::loadTextureWithOpenImageIO(const QString& filename, QString* error, QString* colorSpaceOut)
+MaterialDialogPrivate::loadTextureWithOpenImageIO(const QString& filename, const QString& taggedColorSpace)
 {
-    if (error)
-        error->clear();
-    if (colorSpaceOut)
-        colorSpaceOut->clear();
-
-
     OIIO::ImageBuf source(filename.toStdString());
-    if (!source.read(0, 0, true, OIIO::TypeDesc::FLOAT)) {
-        if (error)
-            *error = QString::fromStdString(source.geterror());
+    if (!source.read(0, 0, true, OIIO::TypeDesc::FLOAT))
         return {};
-    }
 
     const OIIO::ImageSpec& spec = source.spec();
-    if (spec.width <= 0 || spec.height <= 0 || spec.nchannels <= 0) {
-        if (error)
-            *error = QStringLiteral("Invalid image dimensions or channel count");
+    if (spec.width <= 0 || spec.height <= 0 || spec.nchannels <= 0)
         return {};
-    }
 
-    const QString sourceColorSpace = automaticTextureColorSpace(spec);
-    if (colorSpaceOut)
-        *colorSpaceOut = sourceColorSpace;
+    const QString sourceColorSpace = taggedColorSpace.isEmpty() ? automaticTextureColorSpace(spec) : taggedColorSpace;
+    const QString canonical = MaterialUtils::canonicalMaterialXColorSpace(sourceColorSpace.toLower());
+    const TfToken token(canonical.toStdString());
+    const GfColorSpace srgb(GfColorSpaceNames->SRGBRec709);
+    const bool bypass = token == GfColorSpaceNames->SRGBRec709 || token == GfColorSpaceNames->Raw
+                        || token == GfColorSpaceNames->Data || token == GfColorSpaceNames->Identity
+                        || canonical == QStringLiteral("none") || canonical == QStringLiteral("srgb")
+                        || canonical == QStringLiteral("s-rgb");
+    std::optional<GfColorSpace> managedSource;
+    if (!bypass) {
+        const GfColorSpace linearRec709(GfColorSpaceNames->LinearRec709);
+        if (token == GfColorSpaceNames->LinearRec709 || canonical == QStringLiteral("linear"))
+            managedSource = linearRec709;
+        // The bundled MaterialX rec709_display transform uses a 2.4 power curve.
+        else if (canonical == QStringLiteral("rec709_display"))
+            managedSource.emplace(token, linearRec709.GetRGBToXYZ(), 2.4f, 0.0f);
+        else if (GfColorSpace::IsValid(token) && token != GfColorSpaceNames->Unknown)
+            managedSource.emplace(token);
+    }
 
     OIIO::ImageBuf converted;
     const OIIO::ImageBuf* display = &source;
-    bool colorConverted = false;
-    if (!isDisplayEncodedColorSpace(sourceColorSpace)) {
-        colorConverted = OIIO::ImageBufAlgo::colorconvert(converted, source, sourceColorSpace.toStdString(), "sRGB");
-        if (colorConverted)
-            display = &converted;
-    }
+    if (!bypass && !managedSource
+        && OIIO::ImageBufAlgo::colorconvert(converted, source, sourceColorSpace.toStdString(), "sRGB"))
+        display = &converted;
 
     const OIIO::ImageSpec& displaySpec = display->spec();
     const int width = displaySpec.width;
@@ -312,11 +311,8 @@ MaterialDialogPrivate::loadTextureWithOpenImageIO(const QString& filename, QStri
     std::vector<float> pixels(static_cast<size_t>(width) * static_cast<size_t>(height) * static_cast<size_t>(channels));
     const OIIO::ROI roi(displaySpec.x, displaySpec.x + width, displaySpec.y, displaySpec.y + height, displaySpec.z,
                         displaySpec.z + 1, 0, channels);
-    if (!display->get_pixels(roi, OIIO::TypeDesc::FLOAT, pixels.data())) {
-        if (error)
-            *error = QString::fromStdString(display->geterror());
+    if (!display->get_pixels(roi, OIIO::TypeDesc::FLOAT, pixels.data()))
         return {};
-    }
 
     int red = namedChannel(displaySpec, { QStringLiteral("r"), QStringLiteral("red") });
     int green = namedChannel(displaySpec, { QStringLiteral("g"), QStringLiteral("green") });
@@ -339,32 +335,29 @@ MaterialDialogPrivate::loadTextureWithOpenImageIO(const QString& filename, QStri
     }
 
     QImage image(width, height, QImage::Format_RGB888);
-    if (image.isNull()) {
-        if (error)
-            *error = QStringLiteral("Could not allocate RGB preview image");
+    if (image.isNull())
         return {};
-    }
 
-    const bool manualLinearToSrgb = !colorConverted && !isDisplayEncodedColorSpace(sourceColorSpace);
+    const bool manualLinearToSrgb = !bypass && !managedSource && display == &source;
+    std::vector<float> row(static_cast<size_t>(width) * 3);
     for (int y = 0; y < height; ++y) {
-        uchar* dst = image.scanLine(y);
         for (int x = 0; x < width; ++x) {
             const size_t base = (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x))
                                 * static_cast<size_t>(channels);
-            float rgb[3] = { pixels[base + static_cast<size_t>(red)], pixels[base + static_cast<size_t>(green)],
-                             pixels[base + static_cast<size_t>(blue)] };
-
-            for (float& value : rgb) {
-                if (!std::isfinite(value))
-                    value = 0.0f;
-                if (manualLinearToSrgb)
-                    value = linearToSrgb(value);
-                value = std::clamp(value, 0.0f, 1.0f);
-            }
-
-            dst[x * 3 + 0] = static_cast<uchar>(std::lround(rgb[0] * 255.0f));
-            dst[x * 3 + 1] = static_cast<uchar>(std::lround(rgb[1] * 255.0f));
-            dst[x * 3 + 2] = static_cast<uchar>(std::lround(rgb[2] * 255.0f));
+            const auto offset = static_cast<size_t>(x) * 3;
+            row[offset] = pixels[base + static_cast<size_t>(red)];
+            row[offset + 1] = pixels[base + static_cast<size_t>(green)];
+            row[offset + 2] = pixels[base + static_cast<size_t>(blue)];
+        }
+        if (managedSource)
+            managedSource->ConvertRGBSpan(srgb, TfSpan<float>(row.data(), row.size()));
+        uchar* dst = image.scanLine(y);
+        for (float value : row) {
+            if (!std::isfinite(value))
+                value = 0.0f;
+            if (manualLinearToSrgb)
+                value = linearToSrgb(value);
+            *dst++ = static_cast<uchar>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
         }
     }
 
@@ -499,6 +492,8 @@ MaterialDialogPrivate::init()
 
     connect(d.ui->browserWidget, &MaterialBrowser::materialActivated, this,
             [this](const SdfPath& path) { openMaterialGraph(path); });
+    connect(d.ui->browserWidget, &MaterialBrowser::materialDragStarted, this,
+            &MaterialDialogPrivate::revealMaterialNetwork);
     connect(d.tabs, &TabWidget::currentChanged, this, [this](int) {
         MaterialGraph* graph = currentGraph();
         if (!graph)
@@ -533,6 +528,8 @@ MaterialDialogPrivate::init()
             createStandardSurface();
         else if (type == QStringLiteral("MaterialXOpenPBRSurface"))
             createOpenPBRSurface();
+        else if (type == QStringLiteral("MaterialXGltfPbr"))
+            createGltfPbr();
         else if (type == QStringLiteral("MaterialXFile"))
             loadMaterialX();
     });
@@ -641,42 +638,30 @@ MaterialDialogPrivate::eventFilter(QObject* object, QEvent* event)
 {
     if (object == d.dialog && event && event->type() == QEvent::Show) {
         const bool firstShow = !d.layoutInitialized;
-        d.layoutInitialized = true;
         // Modal file dialogs temporarily hide tool windows. Showing the same
         // editor again must preserve collapsed panes and the browsing position.
         const bool followSelection = firstShow || d.followSelectionPending;
         d.followSelectionPending = false;
         refresh(followSelection);
 
-        if (firstShow && d.dialog && d.ui) {
-            if (d.dialog->layout())
-                d.dialog->layout()->activate();
-
-            constexpr int panelSize = 200;
-
-            {
-                const int total = std::max(2, d.ui->splitter->width());
-                const int leftWidth = std::max(1, total - panelSize);
-                d.ui->splitter->setSizes({ leftWidth, panelSize });
-            }
-
-            {
-                const int total = std::max(2, d.ui->materialSplitter->height());
-                const int treeHeight = std::max(1, total - panelSize);
-                d.ui->materialSplitter->setSizes({ panelSize, treeHeight });
-            }
-
-            {
-                const int total = std::max(2, d.ui->browserSplitter->height());
-                const int browserHeight = std::max(1, qRound(static_cast<qreal>(total) * 0.60));
-                const int graphHeight = std::max(1, total - browserHeight);
-                d.ui->browserSplitter->setSizes({ browserHeight, graphHeight });
-            }
-        }
-        // Scroll after the dialog and browser splitters have their visible geometry.
+        // A floating dock can receive Show before Qt and the window manager
+        // finish sizing it. Initialize the splitters before scrolling to selection.
         if (followSelection) {
             QTimer::singleShot(0, this, [this]() {
-                if (d.dialog->isVisible() && d.ui->browserWidget->followEnabled())
+                if (!d.dialog || !d.dialog->isVisible())
+                    return;
+                if (!d.layoutInitialized) {
+                    if (d.dialog->layout())
+                        d.dialog->layout()->activate();
+
+                    constexpr int panelSize = 200;
+                    d.ui->splitter->setSizes({ std::max(1, d.ui->splitter->width() - panelSize), panelSize });
+                    d.ui->materialSplitter->setSizes(
+                        { panelSize, std::max(1, d.ui->materialSplitter->height() - panelSize) });
+                    d.ui->browserSplitter->setSizes({ d.ui->browserSplitter->height(), 0 });
+                    d.layoutInitialized = true;
+                }
+                if (d.ui->browserWidget->followEnabled())
                     selectFromStage(true);
             });
         }
@@ -730,8 +715,9 @@ MaterialDialogPrivate::showNewMaterialMenu(QWidget* anchor, const QPoint& global
     QAction* previewSurface = menu.addAction(tr("USD Preview Surface"));
     QAction* standardSurface = menu.addAction(tr("MaterialX Standard Surface"));
     QAction* openPBRSurface = menu.addAction(tr("MaterialX OpenPBR Surface"));
+    QAction* gltfPbr = menu.addAction(tr("MaterialX glTF PBR"));
     menu.addSeparator();
-    QAction* materialXFile = menu.addAction(tr("MaterialX File..."));
+    QAction* materialXFile = menu.addAction(tr("MaterialX file..."));
 
     const QPoint position = globalPosition.isNull() ? anchor->mapToGlobal(QPoint(0, anchor->height())) : globalPosition;
     QAction* selected = menu.exec(position);
@@ -742,6 +728,8 @@ MaterialDialogPrivate::showNewMaterialMenu(QWidget* anchor, const QPoint& global
         createStandardSurface();
     else if (selected == openPBRSurface)
         createOpenPBRSurface();
+    else if (selected == gltfPbr)
+        createGltfPbr();
     else if (selected == materialXFile)
         loadMaterialX();
 }
@@ -827,8 +815,10 @@ MaterialDialogPrivate::updatePrims(const NoticeBatch& batch)
 
     QSet<QString> dirtyMaterials;
     QList<SdfPath> dirtyProperties;
+    QSet<QString> refreshNetworks;
     bool structuralChange = false;
     bool ancestorResync = false;
+    bool previewColorSpaceChanged = false;
 
     auto knownMaterialForPath = [this](SdfPath path) -> SdfPath {
         if (path.IsPropertyPath())
@@ -846,9 +836,13 @@ MaterialDialogPrivate::updatePrims(const NoticeBatch& batch)
         if (entry.path.IsEmpty())
             continue;
 
+        const bool primColorSpaceChanged = entry.path.IsPropertyPath()
+                                           && entry.path.GetNameToken() == UsdTokens->colorSpaceName;
+        previewColorSpaceChanged |= primColorSpaceChanged && !d.previewNode.IsEmpty()
+                                    && d.previewNode.HasPrefix(entry.path.GetPrimPath());
         const SdfPath known = knownMaterialForPath(entry.path);
         const bool resync = entry.resolvedAssetPathsResynced
-                            || entry.primResyncType != UsdNotice::ObjectsChanged::PrimResyncType::Invalid;
+                            || (!entry.changedInfoOnly && entry.path.IsAbsoluteRootOrPrimPath());
 
         if (resync) {
             const SdfPath changedPrim = entry.path.IsPropertyPath() ? entry.path.GetPrimPath() : entry.path;
@@ -920,8 +914,13 @@ MaterialDialogPrivate::updatePrims(const NoticeBatch& batch)
         }
 
         if (!known.IsEmpty()) {
-            dirtyMaterials.insert(QString::fromStdString(known.GetString()));
-            if (entry.path.IsPropertyPath())
+            const auto key = QString::fromStdString(known.GetString());
+            dirtyMaterials.insert(key);
+            if (primColorSpaceChanged
+                || std::find(entry.changedFields.begin(), entry.changedFields.end(), SdfFieldKeys->ColorSpace)
+                       != entry.changedFields.end())
+                refreshNetworks.insert(key);
+            else if (entry.path.IsPropertyPath())
                 dirtyProperties.append(entry.path);
         }
     }
@@ -1039,15 +1038,17 @@ MaterialDialogPrivate::updatePrims(const NoticeBatch& batch)
         return;
     }
 
-    if (dirtyMaterials.isEmpty())
+    if (dirtyMaterials.isEmpty()) {
+        if (previewColorSpaceChanged)
+            updateSelection();
         return;
+    }
 
     // Ordinary authored value edits stay on the fast path. Mirror their composed
     // values into the persistent preview stages instead of flattening the entire
     // application stage again. Connections/node topology are marked dirty by the
     // explicit structural edit paths below and rebuild only the affected material.
     QList<QPair<SdfPath, VtValue>> valueUpdates;
-    QSet<QString> refreshNetworks;
     {
         READ_LOCKER(locker, session()->stageLock(), "stageLock");
         const UsdStageRefPtr stage = session()->stageUnsafe();
@@ -1118,6 +1119,17 @@ MaterialDialogPrivate::updatePrims(const NoticeBatch& batch)
 
 
 void
+MaterialDialogPrivate::revealMaterialNetwork()
+{
+    auto* splitter = d.ui->browserSplitter;
+    if (splitter->sizes().value(1) > 0)
+        return;
+    const int total = std::max(2, splitter->height() - splitter->handleWidth());
+    const int browserHeight = qRound(total * 0.60);
+    splitter->setSizes({ browserHeight, total - browserHeight });
+}
+
+void
 MaterialDialogPrivate::openMaterialGraph(const SdfPath& materialPath)
 {
     if (materialPath.IsEmpty())
@@ -1125,6 +1137,7 @@ MaterialDialogPrivate::openMaterialGraph(const SdfPath& materialPath)
 
     const QString key = QString::fromStdString(materialPath.GetString());
     if (MaterialGraph* existing = d.graphs.value(key)) {
+        revealMaterialNetwork();
         if (d.graphView)
             d.graphView->hide();
         if (d.tabs)
@@ -1140,6 +1153,7 @@ MaterialDialogPrivate::openMaterialGraph(const SdfPath& materialPath)
     if (!entry)
         return;
 
+    revealMaterialNetwork();
     const QList<MaterialEntry> selected = d.ui->browserWidget->selectedEntries();
     if (selected.size() != 1 || selected.first().materialPath != materialPath)
         d.ui->browserWidget->selectRow(row);
@@ -1402,6 +1416,7 @@ MaterialDialogPrivate::imageNodePreview(const MaterialNodeInfo& node)
 
     QString filename;
     QString unresolvedFilename;
+    QString taggedColorSpace;
     {
         READ_LOCKER(locker, session()->stageLock(), "stageLock");
         const UsdStageRefPtr stage = session()->stageUnsafe();
@@ -1443,6 +1458,8 @@ MaterialDialogPrivate::imageNodePreview(const MaterialNodeInfo& node)
 
         if (fileInput && fileInput->hasValue && !fileInput->value.IsEmpty()) {
             const MaterialInputInfo& input = *fileInput;
+            if (!usdPreviewImage || input.colorSpace != QStringLiteral("auto"))
+                taggedColorSpace = input.colorSpace;
             std::string assetPath;
             if (input.value.IsHolding<SdfAssetPath>()) {
                 const SdfAssetPath asset = input.value.UncheckedGet<SdfAssetPath>();
@@ -1510,12 +1527,13 @@ MaterialDialogPrivate::imageNodePreview(const MaterialNodeInfo& node)
         canvasSize = QSize(512, 320);
 
     const QFileInfo fileInfo(filename);
-    const QString cacheKey = QStringLiteral("%1|%2|%3|%4x%5")
+    const QString cacheKey = QStringLiteral("%1|%2|%3|%4x%5|%6")
                                  .arg(fileInfo.absoluteFilePath())
                                  .arg(fileInfo.size())
                                  .arg(fileInfo.lastModified().toMSecsSinceEpoch())
                                  .arg(canvasSize.width())
-                                 .arg(canvasSize.height());
+                                 .arg(canvasSize.height())
+                                 .arg(taggedColorSpace);
 
     if (const auto found = d.texturePreviewCache.constFind(cacheKey); found != d.texturePreviewCache.cend()) {
         d.texturePreviewCacheOrder.removeAll(cacheKey);
@@ -1523,7 +1541,7 @@ MaterialDialogPrivate::imageNodePreview(const MaterialNodeInfo& node)
         return found.value();
     }
 
-    const QImage source = loadTextureWithOpenImageIO(filename, nullptr, nullptr);
+    const QImage source = loadTextureWithOpenImageIO(filename, taggedColorSpace);
     if (source.isNull())
         return {};
 
@@ -1838,18 +1856,15 @@ MaterialDialogPrivate::ensureInputs(const QList<SdfPath>& inputPaths)
 void
 MaterialDialogPrivate::editFloatInputs(const QList<SdfPath>& inputPaths, double value)
 {
-    if (!ensureInputs(inputPaths))
-        return;
-    session()->commandStack()->execute(new Command(setAttributeValues(inputPaths, VtValue(static_cast<float>(value)))));
+    session()->commandStack()->execute(
+        new Command(setShaderInputValues(inputPaths, VtValue(static_cast<float>(value)))));
 }
 
 void
 MaterialDialogPrivate::editColorInputs(const QList<SdfPath>& inputPaths, const QColor& value)
 {
-    if (!ensureInputs(inputPaths))
-        return;
     const GfVec3f color(value.redF(), value.greenF(), value.blueF());
-    session()->commandStack()->execute(new Command(setAttributeValues(inputPaths, VtValue(color))));
+    session()->commandStack()->execute(new Command(setShaderInputValues(inputPaths, VtValue(color))));
 }
 
 void
@@ -1922,6 +1937,13 @@ MaterialDialogPrivate::createOpenPBRSurface()
 {
     d.graphTopologyDirty = true;
     session()->commandStack()->execute(new Command(stageviz::newMaterial(MaterialType::OpenPBRSurface)));
+}
+
+void
+MaterialDialogPrivate::createGltfPbr()
+{
+    d.graphTopologyDirty = true;
+    session()->commandStack()->execute(new Command(stageviz::newMaterial(MaterialType::GltfPbr)));
 }
 
 void
@@ -2094,7 +2116,7 @@ MaterialDialogPrivate::renameMaterial(const SdfPath& path, const QString& name)
 }
 
 MaterialDialog::MaterialDialog(QWidget* parent)
-    : QDialog(parent)
+    : QWidget(parent)
     , p(new MaterialDialogPrivate(this))
 {}
 

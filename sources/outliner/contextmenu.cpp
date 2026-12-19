@@ -39,6 +39,7 @@
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/relationship.h>
 #include <pxr/usd/usd/variantSets.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/xformable.h>
 #include <pxr/usd/usdShade/material.h>
@@ -196,7 +197,7 @@ namespace {
 void
 ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage, const QPoint& globalPos,
                   const QList<SdfPath>& paths, const QList<SdfPath>& maskPaths, const SdfPath& createParentPath,
-                  bool payloadEnabled)
+                  bool payloadEnabled, const SdfPath& clickedPath)
 {
     if (!parent || !context || !usdStage)
         return;
@@ -237,6 +238,8 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     bool canEdit = false;
     bool canConvert = false;
     bool canClearMaterial = false;
+    const SdfPath cameraPath = !clickedPath.IsEmpty() ? clickedPath : paths.size() == 1 ? paths.first() : SdfPath();
+    bool canLookThrough = false;
     QList<SdfPath> materialPaths;
     path::PathCollector materialCollector(materialPaths);
     RelationshipInfo materialInfo;
@@ -246,6 +249,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
         READ_LOCKER(locker, context->stageLock(), "stageLock");
         if (!usdStage)
             return;
+        canLookThrough = cameraPath.IsPrimPath() && UsdGeomCamera(usdStage->GetPrimAtPath(cameraPath));
         opinionGroups = clearOpinionGroups(usdStage, paths);
         const auto instanceEditLayer = usdStage->GetEditTarget().GetLayer();
         canEdit = instanceEditLayer && instanceEditLayer->PermissionToEdit();
@@ -441,13 +445,20 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     menu.setObjectName("primContextMenu");
     menu.setToolTipsVisible(true);
     QAction* frameAction = menu.addAction("Frame");
-    frameAction->setObjectName("primFrame");
-    frameAction->setEnabled(!paths.isEmpty() && context->viewState() && context->viewState()->camera());
+    frameAction->setObjectName("frame");
+    frameAction->setEnabled(!paths.isEmpty() && context->viewState() && context->viewState()->viewCamera());
     QAction* isolateAction = menu.addAction("Isolate");
     isolateAction->setCheckable(true);
     isolateAction->setChecked(isolateChecked);
     isolateAction->setEnabled(!paths.isEmpty());
     menu.addSeparator();
+    QAction* cameraAction = nullptr;
+    if (canLookThrough && context->viewState()) {
+        cameraAction = menu.addAction("Look through");
+        cameraAction->setObjectName("lookThroughCamera");
+        cameraAction->setEnabled(context->viewState()->cameraPath() != cameraPath);
+        menu.addSeparator();
+    }
 
     QAction* convertMesh = menu.addAction("Convert to mesh");
     convertMesh->setObjectName("convertToMesh");
@@ -455,7 +466,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     menu.addSeparator();
 
     QMenu* visibilityMenu = menu.addMenu("Visibility");
-    visibilityMenu->setObjectName("primVisibilityMenu");
+    visibilityMenu->setObjectName("visibilityMenu");
     addHeader(visibilityMenu, "Show");
     QAction* showSelected = visibilityMenu->addAction("Selected");
     showSelected->setObjectName("visibilityShowSelected");
@@ -475,7 +486,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     menu.addSeparator();
 
     QMenu* transformMenu = menu.addMenu("Transform");
-    transformMenu->setObjectName("primTransformMenu");
+    transformMenu->setObjectName("transformMenu");
     QAction* identityTransform = transformMenu->addAction("Identity");
     identityTransform->setEnabled(canEdit && canTransform);
     QMenu* pivotMenu = transformMenu->addMenu("Pivot");
@@ -489,7 +500,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     menu.addSeparator();
 
     QMenu* relationshipsMenu = menu.addMenu("Relationships");
-    relationshipsMenu->setObjectName("primRelationshipsMenu");
+    relationshipsMenu->setObjectName("relationshipsMenu");
     QMap<QAction*, QList<SdfPath>> relationshipSelections;
     QMap<QAction*, QList<SdfPath>> relationshipClears;
     QMenu* materialMenu = relationshipsMenu->addMenu("Material");
@@ -584,7 +595,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     menu.addSeparator();
 
     QMenu* compositionMenu = menu.addMenu("Composition");
-    compositionMenu->setObjectName("primCompositionMenu");
+    compositionMenu->setObjectName("compositionMenu");
     QAction* setDefaultPrim = compositionMenu->addAction("Default prim");
     setDefaultPrim->setEnabled(canEdit && canSetDefaultPrim);
     setDefaultPrim->setCheckable(true);
@@ -661,7 +672,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     unloadSelected->setEnabled(canUnloadSelected);
     compositionMenu->addSeparator();
     QMenu* instanceMenu = compositionMenu->addMenu("Instance");
-    instanceMenu->setObjectName("primInstanceMenu");
+    instanceMenu->setObjectName("instanceMenu");
     instanceMenu->setEnabled(allInstances);
     QAction* selectInstanceRoot = instanceMenu->addAction("Parent");
     selectInstanceRoot->setObjectName("instanceSelectRoots");
@@ -717,6 +728,11 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     QAction* chosen = menu.exec(globalPos);
     if (!chosen)
         return;
+
+    if (chosen == cameraAction) {
+        context->viewState()->setCameraPath(cameraPath);
+        return;
+    }
 
     if (chosen == convertMesh) {
         context->execute(new Command(convertToMesh(paths)));
@@ -807,8 +823,8 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
                     bounds = GfBBox3d::Combine(bounds, cache.ComputeWorldBound(prim));
             }
         }
-        if (!bounds.GetRange().IsEmpty() && context->viewState() && context->viewState()->camera())
-            context->viewState()->camera()->frame(bounds);
+        if (!bounds.GetRange().IsEmpty() && context->viewState() && context->viewState()->viewCamera())
+            context->viewState()->frameCamera(bounds);
         return;
     }
     if (relationshipSelections.contains(chosen)) {
