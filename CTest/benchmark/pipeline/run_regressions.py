@@ -187,7 +187,9 @@ def phases(root, name, performance=False, performance_baseline=None):
                 ('cleanup', 'test.cleanup()')]
     if name == 'testmaterialcomposition':
         return [('setup', load + "; test=ns['MaterialCompositionTest'](disposable=True); test.setup()"),
-                ('references', 'test.references_phase()'), ('switching', 'test.switching()'),
+                ('open-editor', 'test.open_editor()'),
+                *[(f'reference-{index}', f'test.capture_reference({index})') for index in range(4)],
+                ('switching', 'test.switching()'),
                 ('reload', 'test.reload_composition()'), ('opinions', 'test.opinions()'), ('cleanup', 'test.cleanup()')]
     if name == 'testmaterialcontainer':
         return [('setup', load + "; test=ns['MaterialContainerTest'](disposable=True); test.setup()"),
@@ -534,7 +536,7 @@ def run(args):
                         assert material['defined'] and not expected['muted']
                         selection = json.loads(after['stageviz_get_selection']['result']['content'][0]['text'])
                         assert selection == expected['selection']
-                    if name == 'testmaterialcomposition' and label in ('references', 'switching'):
+                    if name == 'testmaterialcomposition' and (label.startswith('reference-') or label == 'switching'):
                         lines = [line for block in result['result']['content']
                                  for line in block.get('text','').splitlines() if line.startswith('COMPOSITION_CHECKPOINT ')]
                         expected = json.loads(lines[-1].split(' ',1)[1])

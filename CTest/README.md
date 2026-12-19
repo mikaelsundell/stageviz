@@ -1137,7 +1137,9 @@ The external MCP controller independently checks the material's defining layer.
 `testmaterialcomposition` constructs a shared material path with a universal
 Preview Surface output in one layer and a MaterialX output in another, plus
 nested empty root-layer overs. It compares live mute/unmute transitions with
-independently rendered compositions, samples the browser and large preview,
+independently rendered fixtures that contain only the active sublayers. Each
+cold reference has its own runner phase. It samples the browser and large preview,
+expands all Material Editor property groups and verifies their lazy rows populate,
 checks that displayed property inputs belong to existing composed shader nodes,
 checks material removal/restoration, reloads a different document at the same
 material path, and records switching time and Qt event-loop gaps. Timings include

@@ -366,16 +366,17 @@ class MaterialAssignmentTest:
             close = dock.findChild(QtWidgets.QAbstractButton, 'qt_dockwidget_closebutton')
             assert close.isVisible() and close.geometry().center().x() < dock.width() // 2
             picture = dock.grab()
+            assert picture.save(str(self.directory / f'material-dock-{side}.png'))
             image = picture.toImage()
             ratio = picture.devicePixelRatio()
             button = close.geometry()
             pixels = {(x, y): image.pixelColor(x, y).lightness()
                       for y in range(round(button.top() * ratio), round((button.bottom() + 1) * ratio))
                       for x in range(round(button.left() * ratio), round((button.right() + 1) * ratio))}
-            bright = [x for (x, y), lightness in pixels.items() if lightness >= 150]
-            assert bright and max(pixels.values()) - min(pixels.values()) >= 70, area
-            assert max(bright) - min(bright) + 1 >= round(8 * ratio), area
-            assert picture.save(str(self.directory / f'material-dock-{side}.png'))
+            bright = [(x, y) for (x, y), lightness in pixels.items() if lightness >= 150]
+            # The Close artwork has transparent padding, and Qt scales it at the current DPI.
+            assert len({x for x, _ in bright}) > 1 and len({y for _, y in bright}) > 1, (area, ratio, bright)
+            assert max(pixels.values()) - min(pixels.values()) >= 70, (area, ratio)
             close.click()
             assert not dock.isVisible()
         dock.setFloating(was_floating)

@@ -15,6 +15,7 @@ tb = _base['tb']
 
 class MaterialCompositionTest(_base['TooltipsTest']):
     path = '/Materials/Material1'
+    reference_states = ((False, False), (True, False), (False, True), (True, True))
 
     def setup(self):
         assert self.disposable
@@ -41,6 +42,13 @@ class MaterialCompositionTest(_base['TooltipsTest']):
         Sdf.CreatePrimInLayer(root, self.path)
         root.Save()
         del root, stage, material, shader
+        self.reference_fixtures = {}
+        for index, state in enumerate(self.reference_states):
+            filename = self.directory / f'reference-{index}.usda'
+            layer = Sdf.Layer.OpenAsAnonymous(str(self.fixture))
+            layer.subLayerPaths = [str(path) for path, muted in reversed(list(zip(self.layers, state))) if not muted]
+            assert layer.Export(str(filename))
+            self.reference_fixtures[state] = filename
         self.references = {}
         self.failures = []
         self.timings = []
@@ -86,14 +94,22 @@ class MaterialCompositionTest(_base['TooltipsTest']):
             for layer, muted in zip(self.layers, state):
                 stageviz.command.set_layer_muted(str(layer), muted)
                 assert tb.wait_for_commands()
-            assert tb.wait_until(lambda: self.widgets()[1].count() == (0 if all(state) else 1), timeout=10), (state, self.widgets()[1].count(), [str(p.GetPath()) for p in stageviz.session().stage().Traverse()])
-            if not all(state):
-                assert tb.wait_until(lambda: self.image() is not None, timeout=15)
-            tb.process_events(700)
+            self.wait_for_material(state)
         finally:
             timer.stop()
         elapsed = (time.monotonic()-started)*1000
         self.timings.append({'label':label,'elapsed_ms':elapsed,'max_event_gap_ms':max(gaps,default=0)*1000})
+        return self.inspect_composition(state, label)
+
+    def wait_for_material(self, state):
+        expected_count = 0 if all(state) else 1
+        assert tb.wait_until(lambda: self.widgets()[1].count() == expected_count, timeout=10), (state, expected_count)
+        if expected_count:
+            assert tb.wait_until(lambda: self.image() is not None, timeout=15), state
+        tb.process_events(700)
+
+    def inspect_composition(self, state, label):
+        QtCore, _, _, QtWidgets = tb.qt()
         stage = stageviz.session().stage()
         material = stage.GetPrimAtPath(self.path)
         expected = []
@@ -107,10 +123,11 @@ class MaterialCompositionTest(_base['TooltipsTest']):
             icons.setCurrentRow(0)
             tb.process_events(100)
             # Inspect the rendered large preview, not only the browser's cached image.
-            _, _, _, QtWidgets = tb.qt()
             tree = dialog.findChild(QtWidgets.QTreeWidget, 'tree')
-            tree.expandAll()
             assert tree.topLevelItemCount() > 0, ('material properties vanished', state)
+            tree.expandAll()
+            assert tb.wait_until(lambda: all(tree.topLevelItem(i).childCount() > 0
+                                            for i in range(tree.topLevelItemCount()))), state
             it = QtWidgets.QTreeWidgetItemIterator(tree)
             authored_inputs = []
             while it.value():
@@ -129,29 +146,27 @@ class MaterialCompositionTest(_base['TooltipsTest']):
         self.snapshot(label)
         return self.samples() if not all(state) else None
 
-    def references_phase(self):
+    def open_editor(self):
         assert tb.trigger_action('materialEditor')
         assert tb.wait_until(lambda: any(w.objectName()=='materialDialog' and w.isVisible() for w in tb.all_widgets()))
         self.widgets()
-        for state in ((False,False),(True,False),(False,True),(True,True)):
-            # Flush browser rows as well as renderer caches: these are independent cold references.
-            assert stageviz.session().newStage() and tb.wait_for_commands()
-            assert tb.wait_until(lambda: self.widgets()[1].count() == 0)
-            self.dialog.hide()
-            assert stageviz.session().load(str(self.fixture)) and tb.wait_for_commands()
-            for layer, muted in zip(self.layers, state):
-                stageviz.command.set_layer_muted(str(layer), muted)
-                assert tb.wait_for_commands()
-            self.dialog.show()
-            key = str(state)
-            self.references[key] = self.switch(state, 'reference-'+str(len(self.references)))
-        print('REFERENCE_SAMPLES',json.dumps(self.references))
+
+    def capture_reference(self, index):
+        state = self.reference_states[index]
+        session = stageviz.session()
+        # Clear browser rows and renderer caches before loading the precomposed reference.
+        assert session.newStage() and tb.wait_for_commands(), state
+        assert tb.wait_until(lambda: self.widgets()[1].count() == 0), state
+        assert session.load(str(self.reference_fixtures[state])) and tb.wait_for_commands(), state
+        self.wait_for_material(state)
+        self.references[state] = self.inspect_composition(state, f'reference-{index}')
 
     def switching(self):
+        assert stageviz.session().load(str(self.fixture)) and tb.wait_for_commands()
         for index, state in enumerate(((False,True),(False,False),(True,False),(False,False),
                                        (True,True),(False,True),(False,False),(True,False))):
             actual = self.switch(state, 'switch-'+str(index))
-            expected = self.references[str(state)]
+            expected = self.references[state]
             if actual is not None:
                 difference = max(abs(a-b) for pixel,ref in zip(actual,expected) for a,b in zip(pixel,ref))
                 if difference > 8:
@@ -171,7 +186,7 @@ class MaterialCompositionTest(_base['TooltipsTest']):
         assert tb.wait_until(lambda: self.image() is not None, timeout=15)
         tb.process_events(700)
         actual = self.samples()
-        expected = self.references[str((True,False))]
+        expected = self.references[(True,False)]
         assert max(abs(a-b) for p,r in zip(actual,expected) for a,b in zip(p,r)) <= 8, (actual,expected)
         self.snapshot('document-network-reloaded')
         assert stageviz.session().load(str(self.fixture)) and tb.wait_for_commands()

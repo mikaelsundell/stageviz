@@ -31,6 +31,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPersistentModelIndex>
 #include <QPointer>
 #include <QScrollBar>
 #include <QSet>
@@ -195,10 +196,21 @@ MaterialTreePrivate::init()
         if (!item || !item->data(0, kGroupPopulatedRole).isValid() || d.currentNode.IsEmpty())
             return;
         const QString groupName = item->data(0, kGroupNameRole).toString();
-        populateGroup(item);
         const QString nodeKey = QString::fromStdString(d.currentNode.GetString());
         d.nodesWithExpansionState.insert(nodeKey);
         d.expandedGroupsByNode[nodeKey].insert(groupName);
+        if (item->data(0, kGroupPopulatedRole).toBool())
+            return;
+
+        // Qt can emit itemExpanded during layout. Insert children after that layout completes.
+        const QPersistentModelIndex index = d.tree->indexFromItem(item);
+        QTimer::singleShot(0, d.tree.data(), [this, index]() {
+            if (!index.isValid())
+                return;
+            auto* group = d.tree->itemFromIndex(index);
+            if (group && group->isExpanded())
+                populateGroup(group);
+        });
     });
     connect(d.tree.data(), &QTreeWidget::itemCollapsed, d.tree.data(), [this](QTreeWidgetItem* item) {
         if (!item || !item->data(0, kGroupPopulatedRole).isValid() || d.currentNode.IsEmpty())
