@@ -14,6 +14,7 @@
 #include <QString>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <pxr/base/gf/camera.h>
 #include <pxr/base/gf/frustum.h>
 #include <pxr/base/gf/vec2i.h>
@@ -87,6 +88,7 @@ public:
         bool showGuides = true;
         bool showProxy = true;
         bool showRender = true;
+        std::optional<MaterialPurpose> materialPurpose;
         float defaultAmbient = 0.4f;
         float defaultSpecular = 0.5f;
         float defaultShininess = 32.0f;
@@ -333,6 +335,18 @@ public:
      * making its OpenGL context and target framebuffer current before calling.
      */
     bool renderToCurrentFramebuffer(bool deferDisplayModeWarmup = false);
+
+    /**
+     * @brief Requests a scene-linear and display sample during the next viewport render.
+     *
+     * @param pixel Top-left device-pixel coordinates, or a negative point to disable sampling.
+     */
+    void setColorSamplePixel(const GfVec2i& pixel);
+
+    /**
+     * @brief Returns and clears the sample from the most recent render.
+     */
+    ViewportColorSample takeColorSample();
 
     /**
      * @brief Reports whether the last frame queued hidden display-mode preparation.

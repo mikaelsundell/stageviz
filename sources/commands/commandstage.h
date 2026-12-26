@@ -6,6 +6,7 @@
 
 #include "command.h"
 #include "session.h"
+#include <optional>
 #include <pxr/usd/sdf/path.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -23,6 +24,26 @@ namespace stageviz {
  */
 Command
 stageUp(Session::StageUp stageUp);
+
+/**
+ * @brief Sets the stage's positive meters-per-unit scale without rescaling geometry.
+ */
+Command
+setStageMetersPerUnit(double value);
+
+/**
+ * @brief Sets the stage's positive time-code rate without moving time samples.
+ */
+Command
+setStageTimeCodesPerSecond(double value);
+
+/**
+ * @brief Sets the supplied stage time-code endpoints in one undoable command.
+ *
+ * A missing endpoint keeps its existing authored state.
+ */
+Command
+setStageTimeCodeRange(std::optional<double> start, std::optional<double> end);
 
 /**
  * @brief Authors the working color space on the stage's active RenderSettings.

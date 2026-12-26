@@ -2,6 +2,7 @@
 // Copyright (c) 2026 - present Mikael Sundell
 #pragma once
 
+#include <QColor>
 #include <QImage>
 #include <QStringList>
 #include <array>
@@ -71,10 +72,24 @@ float
 srgbToLinear(float value);
 
 /**
+ * @brief Encodes one linear Rec.709 channel as sRGB without clipping it.
+ */
+float
+linearToSrgb(float value);
+
+/**
  * @brief Converts an sRGB picker color to the renderer's linear space and preserves alpha.
  */
 GfVec4f
-renderingColorFromSrgb(const GfVec4f& color, RenderingSpace space);
+renderingColorFromSrgb(const QColor& color, RenderingSpace space);
+
+/**
+ * @brief Previews an sRGB picker color through the complete scene display transform.
+ *
+ * Returns an invalid color if the display transform fails.
+ */
+QColor
+displayColorFromSrgb(const QColor& color, const ColorManagementSettings& settings);
 
 /**
  * @brief Returns a scene camera's linear exposure multiplier, with neutral exposure for invalid values.

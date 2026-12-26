@@ -12,7 +12,7 @@ import tempfile
 import stageviz
 import PyOpenColorIO as OCIO
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdRender, UsdShade
-from PySide6 import QtCore, QtGui, QtWidgets, QtOpenGLWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets, QtOpenGLWidgets
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testbench as tb
@@ -223,10 +223,11 @@ def run(disposable=False):
     exposure = viewer.findChild(QtWidgets.QMenu, 'displayExposure')
     gamma = viewer.findChild(QtWidgets.QMenu, 'displayGamma')
     assert [None if a.isSeparator() else a.text() for a in exposure.actions()] == [
-        'EV +3', 'EV +2', 'EV +1', 'EV 0', 'EV -1', 'EV -2', 'EV -3', None, 'Use camera settings']
+        'EV +3', 'EV +2', 'EV +1', None, 'EV 0', None, 'EV -1', 'EV -2', 'EV -3', None,
+        'Increase', 'Decrease', None, 'Use camera settings']
     assert exposure.actions()[-1].isCheckable()
     assert [None if a.isSeparator() else a.text() for a in gamma.actions()] == [
-        '2.0', '1.5', '1.2', None, '1.0', None, '0.8', '0.6', '0.5']
+        '2.0', '1.5', '1.2', None, '1.0', None, '0.8', '0.6', '0.5', None, 'Increase', 'Decrease']
 
     def checked(menu):
         return [round(a.data(), 5) for a in menu.actions() if a.data() is not None and a.isChecked()]
@@ -271,14 +272,70 @@ def run(disposable=False):
             frame = viewport().grabFramebuffer()
             return frame.pixelColor(10, 10).getRgb()[:3]
 
+        chip = viewer.findChild(QtWidgets.QToolButton, 'backgroundColor')
+
+        def chip_rgb():
+            color = QtGui.QColor(chip.styleSheet().split(':', 1)[-1].strip().rstrip(';'))
+            return color.getRgb()[:3] if color.isValid() else None
+
+        def check_background(expected):
+            rgb = corner_rgb()
+            assert all(abs(a - b) <= 2 for a, b in zip(rgb, expected)), (rgb, expected)
+            assert tb.wait_until(lambda: chip_rgb() == expected), (chip_rgb(), expected)
+
         state.setColorView('Raw')
-        raw_rgb = corner_rgb()
-        assert all(abs(a - b) <= 2 for a, b in zip(raw_rgb, (55, 13, 134))), raw_rgb
+        check_background((55, 13, 134))
+        picker_colors = []
+
+        def dismiss_picker():
+            picker = QtWidgets.QApplication.activeModalWidget()
+            if isinstance(picker, QtWidgets.QColorDialog):
+                picker_colors.append(picker.currentColor().getRgb()[:3])
+                picker.reject()
+
+        app = QtWidgets.QApplication.instance()
+        native_dialogs = QtCore.Qt.ApplicationAttribute.AA_DontUseNativeDialogs
+        original_dialog_setting = app.testAttribute(native_dialogs)
+        timer = QtCore.QTimer()
+        timer.timeout.connect(dismiss_picker)
+        try:
+            app.setAttribute(native_dialogs, True)
+            timer.start(30)
+            QtTest.QTest.mouseClick(chip, QtCore.Qt.MouseButton.LeftButton)
+        finally:
+            timer.stop()
+            app.setAttribute(native_dialogs, original_dialog_setting)
+        assert picker_colors == [picked_rgb], picker_colors
+
+        state.setGamma(2)
+        check_background((118, 58, 185))
+        state.setGamma(1)
         state.setColorView('Un-tone-mapped')
-        display_rgb = corner_rgb()
-        assert all(abs(a - b) <= 2 for a, b in zip(display_rgb, picked_rgb)), display_rgb
+        check_background(picked_rgb)
+        state.setColorView('ACES 1.0 - SDR Video')
+        check_background((97, 33, 165))
+        state.setExposure(1)
+        check_background((154, 63, 211))
+        assert viewer.grab().save(str(directory / 'background-chip.png'))
+        assert tuple(round(value * 255) for value in state.backgroundColor()[:3]) == picked_rgb
+        state.setExposure(0)
+        state.setColorView('Un-tone-mapped')
         state.setBackgroundColor(original[3])
         assert checked(exposure) == [0] and checked(gamma) == [1]
+        widget = viewport()
+        widget.setFocus()
+        keys = QtCore.Qt.Key
+        modifiers = QtCore.Qt.KeyboardModifier
+        for key, modifier, ev, gamma_value in (
+                (keys.Key_Plus, modifiers.NoModifier, 1, 1.0),
+                (keys.Key_Minus, modifiers.NoModifier, 0, 1.0),
+                (keys.Key_Equal, modifiers.NoModifier, 1, 1.0),
+                (keys.Key_Plus, modifiers.ShiftModifier, 1, 1.2),
+                (keys.Key_Minus, modifiers.ShiftModifier, 1, 1.0),
+                (keys.Key_Underscore, modifiers.ShiftModifier, 1, 0.8),
+                (keys.Key_Equal, modifiers.ShiftModifier, 1, 1.0)):
+            QtTest.QTest.keyClick(widget, key, modifier)
+            assert checked(exposure) == [ev] and checked(gamma) == [gamma_value], (key, modifier, ev, gamma_value)
         for preset in [3, 2, 1, 0, -1, -2, -3, -3, 0]:
             choose(exposure, preset)
             assert state.exposure() == preset
@@ -371,6 +428,7 @@ def run(disposable=False):
         state.setGamma(1)
         state.setExposure(-2)
         display_only = image('display-exposure-minus-two')
+        display_only_chip = chip_rgb()
         state.setExposure(0)
         usd_before_exposure = session.stage().GetRootLayer().ExportToString()
         assert image('without-camera-exposure') != display_only
@@ -378,6 +436,7 @@ def run(disposable=False):
         assert state.cameraSettingsEnabled()
         assert tb.action_info('displayUseCameraExposure')['checked']
         assert image('with-camera-exposure') == display_only
+        assert chip_rgb() == display_only_chip
         assert session.stage().GetRootLayer().ExportToString() == usd_before_exposure
         stageviz.command.set_attribute_value('/ExposureCamera.exposure:iso', 100.0)
         assert tb.wait_for_commands()

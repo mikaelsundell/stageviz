@@ -54,6 +54,7 @@
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/stageLoadRules.h>
 #include <pxr/usd/usdGeom/bboxCache.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdGeom/xform.h>
@@ -345,6 +346,7 @@ SessionPrivate::init()
     d.selectionList.reset(new SelectionList());
     d.viewState.reset(new ViewState());
     QObject::connect(d.viewState->viewCamera(), &ViewCamera::cameraChanged, d.session, [this]() { markStateDirty(); });
+    QObject::connect(d.viewState.data(), &ViewState::cameraPathChanged, d.session, [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::backgroundColorChanged, d.session, [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::gridColorChanged, d.session, [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::gridEnabledChanged, d.session, [this]() { markStateDirty(); });
@@ -362,6 +364,8 @@ SessionPrivate::init()
     QObject::connect(d.viewState.data(), &ViewState::sceneLightsEnabledChanged, d.session,
                      [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::purposesChanged, d.session, [this]() { markStateDirty(); });
+    QObject::connect(d.viewState.data(), &ViewState::iprMaterialPurposeChanged, d.session,
+                     [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::sceneMaterialsEnabledChanged, d.session,
                      [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::doubleSidedModeChanged, d.session, [this]() { markStateDirty(); });
@@ -1852,6 +1856,24 @@ SessionPrivate::loadState(const QString& filename)
                     viewStateObject.value("cameraDetailsEnabled").toBool(d.viewState->cameraNameEnabled()));
         }
     }
+    if (d.viewState) {
+        SdfPath cameraPath;
+        const auto text = qt::QStringToString(viewStateObject.value("cameraPath").toString());
+        if (!text.empty() && SdfPath::IsValidPathString(text)) {
+            const SdfPath path(text);
+            READ_LOCKER(locker, &d.stageLock, "stageLock");
+            if (path.IsAbsolutePath() && path.IsPrimPath() && d.stage) {
+                const auto prim = d.stage->GetPrimAtPath(path);
+                if (prim && prim.IsA<UsdGeomCamera>())
+                    cameraPath = path;
+            }
+        }
+        d.viewState->setCameraPath(cameraPath);
+        d.viewState->setMaterialPurpose(parseMaterialPurpose(viewStateObject.value("materialPurpose").toString())
+                                            .value_or(MaterialPurpose::Preview));
+        d.viewState->setIprMaterialPurpose(parseMaterialPurpose(viewStateObject.value("iprMaterialPurpose").toString())
+                                               .value_or(MaterialPurpose::Full));
+    }
     Q_EMIT d.session->boundingBoxChanged(bbox);
     return true;
 }
@@ -2043,6 +2065,7 @@ SessionPrivate::saveState(const QString& filename, bool markSaved, const QString
             cameraObject["orthographicHeight"] = camera->camera().GetVerticalAperture() / 10.0;
         root["viewCamera"] = cameraObject;
         QJsonObject viewStateObject;
+        viewStateObject["cameraPath"] = qt::SdfPathToQString(d.viewState->cameraPath());
         viewStateObject["backgroundColor"] = d.viewState->backgroundColor().name(QColor::HexArgb);
         viewStateObject["gridColor"] = d.viewState->gridColor().name(QColor::HexArgb);
         viewStateObject["gridEnabled"] = d.viewState->gridEnabled();
@@ -2057,6 +2080,8 @@ SessionPrivate::saveState(const QString& filename, bool markSaved, const QString
         viewStateObject["showGuides"] = d.viewState->showGuides();
         viewStateObject["showProxy"] = d.viewState->showProxy();
         viewStateObject["showRender"] = d.viewState->showRender();
+        viewStateObject["materialPurpose"] = materialPurposeName(d.viewState->materialPurpose());
+        viewStateObject["iprMaterialPurpose"] = materialPurposeName(d.viewState->iprMaterialPurpose());
         viewStateObject["doubleSidedMode"] = doubleSidedMode(d.viewState->doubleSidedMode());
         viewStateObject["renderMode"] = renderMode(d.viewState->renderMode());
         viewStateObject["complexityLevel"] = complexityLevel(d.viewState->complexityLevel());
@@ -2162,6 +2187,11 @@ SessionPrivate::close()
     }
     d.commandStack->clear();
     d.selectionList->clear();
+    if (d.viewState) {
+        d.viewState->setCameraPath({});
+        d.viewState->setMaterialPurpose(MaterialPurpose::Preview);
+        d.viewState->setIprMaterialPurpose(MaterialPurpose::Full);
+    }
     updateStage();
     return true;
 }

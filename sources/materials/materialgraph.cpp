@@ -32,6 +32,7 @@
 #include <QPointer>
 #include <QScrollBar>
 #include <QSet>
+#include <QSignalBlocker>
 #include <QStyleOptionGraphicsItem>
 #include <QWheelEvent>
 #include <algorithm>
@@ -947,6 +948,24 @@ void
 MaterialGraphPrivate::applyFilter(const QString& text)
 {
     const QString filter = text.trimmed();
+    const auto output = d.ui->network->currentData().toString();
+    QSet<const QGraphicsItem*> reachable;
+    if (!output.isEmpty()) {
+        const auto root = d.material.surfaceOutputs.value(output).first;
+        QMultiHash<const QGraphicsItem*, const QGraphicsItem*> upstream;
+        for (const auto& edge : d.edges) {
+            if (edge.input && edge.output)
+                upstream.insert(edge.input->parentItem(), edge.output->parentItem());
+        }
+        QList<const QGraphicsItem*> pending { d.nodes.value(QString::fromStdString(root.GetString())) };
+        while (!pending.isEmpty()) {
+            const auto* node = pending.takeLast();
+            if (!node || reachable.contains(node))
+                continue;
+            reachable.insert(node);
+            pending.append(upstream.values(node));
+        }
+    }
 
     for (auto it = d.nodes.begin(); it != d.nodes.end(); ++it) {
         GraphNodeItem* node = it.value();
@@ -954,9 +973,10 @@ MaterialGraphPrivate::applyFilter(const QString& text)
             continue;
 
         const QString path = QString::fromStdString(node->path().GetString());
-        const bool visible = filter.isEmpty() || node->name().contains(filter, Qt::CaseInsensitive)
-                             || node->typeName().contains(filter, Qt::CaseInsensitive)
-                             || path.contains(filter, Qt::CaseInsensitive);
+        const bool visible = (output.isEmpty() || reachable.contains(node))
+                             && (filter.isEmpty() || node->name().contains(filter, Qt::CaseInsensitive)
+                                 || node->typeName().contains(filter, Qt::CaseInsensitive)
+                                 || path.contains(filter, Qt::CaseInsensitive));
         node->setVisible(visible);
     }
 
@@ -1542,6 +1562,14 @@ MaterialGraph::MaterialGraph(QWidget* parent)
         p->d.ui->clear->setEnabled(!text.isEmpty());
     });
     connect(p->d.ui->clear, &QToolButton::clicked, p->d.ui->filter, &QLineEdit::clear);
+    p->d.ui->network->hide();
+    connect(p->d.ui->network, &QComboBox::currentIndexChanged, this, [this] {
+        p->applyFilter(p->d.ui->filter->text());
+        const auto key = p->d.ui->network->currentData().toString();
+        if (!key.isEmpty())
+            p->selectNode(p->d.material.surfaceOutputs.value(key).first);
+        frameAll();
+    });
 }
 
 MaterialGraph::~MaterialGraph() = default;
@@ -1550,7 +1578,25 @@ void
 MaterialGraph::setMaterial(const MaterialEntry& material)
 {
     const bool materialChanged = p->d.material.materialPath != material.materialPath;
+    const bool outputsChanged = p->d.material.surfaceOutputs != material.surfaceOutputs;
     p->d.material = material;
+    if (materialChanged || outputsChanged) {
+        auto* selector = p->d.ui->network;
+        const QString previous = materialChanged ? QString() : selector->currentData().toString();
+        const QSignalBlocker blocker(selector);
+        selector->clear();
+        selector->setVisible(material.surfaceOutputs.size() > 1);
+        selector->addItem(tr("All networks"), QString());
+        for (auto it = material.surfaceOutputs.cbegin(); it != material.surfaceOutputs.cend(); ++it) {
+            QString context = it.key() == QStringLiteral("outputs:surface") ? tr("Universal")
+                                                                            : it.key().section(':', 1, -2);
+            if (context == QStringLiteral("mtlx"))
+                context = QStringLiteral("MaterialX");
+            selector->addItem(QStringLiteral("%1 · %2").arg(context, MaterialUtils::shaderTypeLabel(it.value().second)),
+                              it.key());
+        }
+        selector->setCurrentIndex(qMax(0, selector->findData(previous)));
+    }
     if (materialChanged) {
         p->d.viewInitialized = false;
         p->d.canvasRect = QRectF(-50000.0, -50000.0, 100000.0, 100000.0);

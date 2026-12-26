@@ -4,6 +4,7 @@
 
 #include "materialdialog.h"
 #include "application.h"
+#include "colormanagement.h"
 #include "commandmaterial.h"
 #include "commandprim.h"
 #include "commandproperty.h"
@@ -24,6 +25,7 @@
 #include "tracelocks.h"
 #include "ui.h"
 #include "usdutils.h"
+#include "viewstate.h"
 #include <OpenImageIO/imagebuf.h>
 #include <OpenImageIO/imagebufalgo.h>
 #include <QAction>
@@ -135,7 +137,6 @@ public:
     static bool usesNativeSurfacePreview(const QString& shaderId);
     static QString oiioColorSpace(const OIIO::ImageSpec& spec);
     static QString automaticTextureColorSpace(const OIIO::ImageSpec& spec);
-    static float linearToSrgb(float value);
     static int namedChannel(const OIIO::ImageSpec& spec, const QStringList& names);
     static QImage loadTextureWithOpenImageIO(const QString& filename, const QString& taggedColorSpace);
 
@@ -242,15 +243,6 @@ MaterialDialogPrivate::automaticTextureColorSpace(const OIIO::ImageSpec& spec)
         return QStringLiteral("linear");
     }
     return QStringLiteral("sRGB");
-}
-
-float
-MaterialDialogPrivate::linearToSrgb(float value)
-{
-    value = std::max(0.0f, value);
-    if (value <= 0.0031308f)
-        return value * 12.92f;
-    return 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
 }
 
 int
@@ -489,6 +481,10 @@ MaterialDialogPrivate::init()
                 d.followSelectionPending = true;
         }
     });
+    connect(session()->viewState(), &ViewState::purposesChanged, this, [this] {
+        if (d.ui->browserWidget->followEnabled() && d.dialog->isVisible())
+            selectFromStage(true);
+    });
 
     connect(d.ui->browserWidget, &MaterialBrowser::materialActivated, this,
             [this](const SdfPath& path) { openMaterialGraph(path); });
@@ -713,6 +709,7 @@ MaterialDialogPrivate::showNewMaterialMenu(QWidget* anchor, const QPoint& global
 
     QMenu menu(anchor);
     QAction* previewSurface = menu.addAction(tr("USD Preview Surface"));
+    menu.addSeparator();
     QAction* standardSurface = menu.addAction(tr("MaterialX Standard Surface"));
     QAction* openPBRSurface = menu.addAction(tr("MaterialX OpenPBR Surface"));
     QAction* gltfPbr = menu.addAction(tr("MaterialX glTF PBR"));
@@ -1546,7 +1543,7 @@ MaterialDialogPrivate::imageNodePreview(const MaterialNodeInfo& node)
         return {};
 
     QImage result(canvasSize, QImage::Format_RGBA8888);
-    result.fill(ui()->color(UI::ColorRole::Render));
+    result.fill(Qt::transparent);
 
     constexpr int margin = 16;
     const QSize available(std::max(1, canvasSize.width() - margin * 2), std::max(1, canvasSize.height() - margin * 2));
@@ -2022,6 +2019,7 @@ MaterialDialogPrivate::selectFromStage(bool materialsOnly)
     }
 
     QSet<SdfPath> materialPaths;
+    const auto purpose = materialBindingPurpose(session()->viewState()->materialPurpose());
     {
         READ_LOCKER(locker, session()->stageLock(), "stageLock");
         const UsdStageRefPtr stage = session()->stageUnsafe();
@@ -2047,8 +2045,8 @@ MaterialDialogPrivate::selectFromStage(bool materialsOnly)
             for (const UsdPrim& prim : UsdPrimRange(root, UsdTraverseInstanceProxies())) {
                 if (!inspected.insert(prim.GetPath()).second)
                     continue;
-                const UsdShadeMaterial bound = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(&bindings,
-                                                                                                     &collections);
+                const UsdShadeMaterial bound
+                    = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(&bindings, &collections, purpose);
                 if (bound)
                     materialPaths.insert(bound.GetPath());
             }

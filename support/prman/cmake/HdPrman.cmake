@@ -37,8 +37,26 @@ function(stageviz_add_hdprman application)
     endif()
 
     if(NOT reason)
-        stageviz_find_renderman_sdk(sdk sdk_version)
-        if(NOT sdk)
+        foreach(version IN LISTS STAGEVIZ_RENDERMAN_VERSIONS)
+            stageviz_find_renderman_sdk_for_version("${version}" sdk)
+            if(NOT sdk)
+                continue()
+            endif()
+            message(STATUS "hdPrman: RenderMan ${version} SDK at ${sdk} (Release and RelWithDebInfo)")
+            list(APPEND build_commands COMMAND "${CMAKE_COMMAND}"
+                "-Dconfiguration=$<CONFIG>"
+                "-Dbuild_dir=${CMAKE_BINARY_DIR}/prman/${version}$<$<CONFIG:RelWithDebInfo>:/symbols>"
+                "-Dplugin_dir=$<TARGET_FILE_DIR:${application}>/plugin/hdprman/${version}"
+                "-Dgenerator=${CMAKE_GENERATOR}"
+                "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"
+                "-Dtoolset=${CMAKE_GENERATOR_TOOLSET}"
+                "-Dinstance=${CMAKE_GENERATOR_INSTANCE}"
+                "-Dusd_prefix=${usd_prefix}"
+                "-Dusd_source=${usd_source}"
+                "-Drenderman_sdk=${sdk}"
+                -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/BuildHdPrman.cmake")
+        endforeach()
+        if(NOT build_commands)
             set(reason "RenderMan Pro Server 28.0 or 27.3 SDK was not found")
         endif()
     endif()
@@ -49,28 +67,12 @@ function(stageviz_add_hdprman application)
         return()
     endif()
 
-    message(STATUS "hdPrman: RenderMan ${sdk_version} SDK at ${sdk} (Release and RelWithDebInfo)")
     message(STATUS "hdPrman: OpenUSD delegate sources at ${delegate_source}")
     add_custom_target(stageviz_hdprman
-        COMMAND "${CMAKE_COMMAND}"
-            "-Dconfiguration=$<CONFIG>"
-            "-Dbuild_dir=${CMAKE_BINARY_DIR}/prman/${sdk_version}$<$<CONFIG:RelWithDebInfo>:/symbols>"
-            "-Dplugin_dir=$<TARGET_FILE_DIR:${application}>/plugin/usd/hdprman"
-            "-Dgenerator=${CMAKE_GENERATOR}"
-            "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"
-            "-Dtoolset=${CMAKE_GENERATOR_TOOLSET}"
-            "-Dinstance=${CMAKE_GENERATOR_INSTANCE}"
-            "-Dusd_prefix=${usd_prefix}"
-            "-Dusd_source=${usd_source}"
-            "-Drenderman_sdk=${sdk}"
-            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/BuildHdPrman.cmake"
+        ${build_commands}
         COMMENT "Building and staging the RenderMan Hydra delegate"
         VERBATIM
         USES_TERMINAL)
     add_dependencies(${application} stageviz_hdprman)
 
-    if(CMAKE_GENERATOR MATCHES "^Visual Studio ")
-        set_property(TARGET ${application} APPEND_STRING PROPERTY VS_DEBUGGER_ENVIRONMENT
-            "$<$<CONFIG:Release,RelWithDebInfo>:\nRMANTREE=${sdk}\nRMAN_SHADERPATH=${sdk}/lib/shaders;$<TARGET_FILE_DIR:${application}>/plugin/usd/hdprman/resources/shaders;$(RMAN_SHADERPATH)>")
-    endif()
 endfunction()

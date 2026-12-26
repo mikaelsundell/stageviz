@@ -20,9 +20,21 @@
             },
             "Render::Selection::Outline": {
                 "source": [ "Render::Selection::Outline.Fragment" ]
+            },
+            "Render::ColorSample": {
+                "source": [ "Render::ColorSample.Fragment" ]
             }
         }
     }
+}
+
+-- glsl Render::ColorSample.Fragment
+
+void
+main(void)
+{
+    hd_FragColor = uvOut.x < 0.5 ? HgiTexelFetch_linearIn(uSamplePixel)
+                                : HgiTexelFetch_displayIn(uSamplePixel);
 }
 
 -- glsl Render::AmbientOcclusion::Raw.Fragment

@@ -52,10 +52,12 @@
 #include <QPolygonF>
 #include <QResizeEvent>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QSet>
 #include <QThread>
 #include <QTimer>
 #include <QToolTip>
+#include <QWindow>
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -126,6 +128,7 @@ public:
     void mousePressEvent(QMouseEvent* event);
     void mouseMoveEvent(QMouseEvent* event);
     void mouseReleaseEvent(QMouseEvent* event);
+    void requestColorSample(const QPointF& position);
     void wheelEvent(QWheelEvent* event);
     bool eventFilter(QObject* object, QEvent* event) override;
     void updateStage(UsdStageRefPtr stage);
@@ -144,6 +147,8 @@ public Q_SLOTS:
 
 public:
     void updateRenderEngineSettings();
+    ColorManagementSettings colorManagementSettings();
+    void updateDisplayBackground();
     void navigationIdle();
 
     bool projectWorldToScreen(const GfVec3d& world, QPointF& screen) override;
@@ -161,6 +166,9 @@ public:
     void updateRenderSettingsWarning();
     void updateSceneStats();
     void updatePerformanceStats();
+    void watchDisplay();
+    void watchScreen(QScreen* screen);
+    void refreshDisplay();
     void recordFramePresentation();
     void resetFrameRate();
 
@@ -261,6 +269,9 @@ public:
         QImage sceneStats;
         QRect cameraStatsRect;
         QImage performanceStats;
+        QPointer<QWindow> displayWindow;
+        QMetaObject::Connection screenDpiConnection;
+        QTimer displayRefreshTimer;
         QString graphicsRenderer;
         QString renderSettingsWarning;
         GfBBox3d selectionBBox;
@@ -273,6 +284,11 @@ public:
         QList<SdfPath> mask;
         QList<SdfPath> selection;
         QList<SdfPath> visibleCapture;
+        bool sampleToolEnabled = false;
+        QPoint colorSamplePixel = QPoint(-1, -1);
+        QColor backgroundInput;
+        QColor displayBackground;
+        ColorManagementSettings backgroundSettings;
         QSet<SdfPath> visibleCaptureSet;
         QScopedPointer<RenderEngine> renderEngine;
         QPointer<ViewContext> context;
@@ -307,6 +323,8 @@ ViewportWidgetPrivate::init()
     d.overlay->show();
     d.overlay->raise();
     d.glwidget->installEventFilter(this);
+    d.displayRefreshTimer.setSingleShot(true);
+    connect(&d.displayRefreshTimer, &QTimer::timeout, this, &ViewportWidgetPrivate::refreshDisplay);
     connect(d.glwidget, &QOpenGLWidget::frameSwapped, this, &ViewportWidgetPrivate::recordFramePresentation);
     connect(d.glwidget, &QOpenGLWidget::frameSwapped, d.overlay, qOverload<>(&QWidget::update));
     d.frameRateIdleTimer.setSingleShot(true);
@@ -400,6 +418,7 @@ ViewportWidgetPrivate::initContext()
     connect(&d.cameraScrollTimer, &QTimer::timeout, this, &ViewportWidgetPrivate::finishCameraNavigation);
     connect(viewState(), &ViewState::backgroundColorChanged, this, [this](const QColor&) {
         updateRenderEngineSettings();
+        updateDisplayBackground();
         d.glwidget->update();
     });
     connect(viewState(), &ViewState::gridColorChanged, this, [this](const QColor&) {
@@ -455,6 +474,7 @@ ViewportWidgetPrivate::initContext()
     });
     connect(viewState(), &ViewState::colorManagementChanged, this, [this]() {
         updateRenderEngineSettings();
+        updateDisplayBackground();
         d.glwidget->update();
         updateOverlay();
     });
@@ -636,6 +656,9 @@ ViewportWidgetPrivate::refreshSceneCamera()
     const auto path = viewState()->cameraPath();
     float exposure = 1.0f;
     d.sceneCamera.reset();
+    // The session restores the camera path before publishing the replacement stage.
+    if (!d.stage && !path.IsEmpty())
+        return;
     if (!path.IsEmpty()) {
         {
             READ_LOCKER(locker, d.context->stageLock(), "stageLock");
@@ -891,6 +914,7 @@ ViewportWidgetPrivate::navigateCamera(ViewCamera::CameraMode mode, double x, dou
 void
 ViewportWidgetPrivate::close()
 {
+    d.glwidget->setSampleToolEnabled(false);
     d.displayModeWarmupTimer.stop();
     d.materialStatusPaintTimer.stop();
     d.hasPresentedStage = false;
@@ -922,6 +946,7 @@ ViewportWidgetPrivate::close()
 
     if (d.renderEngine)
         d.renderEngine->setStage(nullptr);
+    updateDisplayBackground();
 
     if (viewState() && viewState()->sceneStatsEnabled())
         updateSceneStats();
@@ -970,15 +995,23 @@ ViewportWidgetPrivate::paintGL(bool viewportPaint)
     renderTimer.start();
     TfErrorMark mark;
     bool rendered = false;
+    const QPoint samplePixel = viewportPaint && d.sampleToolEnabled ? d.colorSamplePixel : QPoint(-1, -1);
+    d.renderEngine->setColorSamplePixel(GfVec2i(samplePixel.x(), samplePixel.y()));
     {
         READ_LOCKER(locker, d.context->stageLock(), "stageLock");
         if (d.stage)
             rendered = d.renderEngine->renderToCurrentFramebuffer(true);
     }
+    const auto sample = d.renderEngine->takeColorSample();
+    d.renderEngine->setColorSamplePixel(GfVec2i(-1));
+    if (samplePixel.x() >= 0)
+        Q_EMIT d.glwidget->colorSampleChanged(samplePixel, sample);
     if (!mark.IsClean())
         mark.Clear();
     if (!rendered)
         return;
+    if (viewportPaint)
+        updateDisplayBackground();
 
     d.warmupWaitingForSwap = !d.navigating && d.renderEngine->hasDeferredDisplayModeWarmup();
     d.renderPerformanceMs = renderTimer.nsecsElapsed() / 1e6;
@@ -1088,11 +1121,7 @@ ViewportWidgetPrivate::paintOverlay(QPainter& painter)
 {
     PerfScope scope("viewport.overlay_paint");
     if (!d.stage) {
-        QColor background = Qt::black;
-        if (viewState() && viewState()->backgroundColor().isValid())
-            background = viewState()->backgroundColor();
-
-        painter.fillRect(d.glwidget->rect(), background);
+        painter.fillRect(d.glwidget->rect(), d.displayBackground.isValid() ? d.displayBackground : QColor(Qt::black));
     }
 
     drawLetterbox(painter);
@@ -1182,6 +1211,16 @@ ViewportWidgetPrivate::paintOverlay(QPainter& painter)
                     const auto label = labels.join(QStringLiteral(" · "));
                     drawLabel(colorLabelRect(label, top), Qt::AlignCenter, label);
                     top += rowStep;
+                    const float exposure = viewState()->exposure();
+                    const float gamma = viewState()->gamma();
+                    if (exposure != 0.0f || gamma != 1.0f) {
+                        const QLocale locale;
+                        const auto compensation = tr("EV ×%1 · Gamma %2")
+                                                      .arg(locale.toString(std::exp2(exposure), 'g', 5),
+                                                           locale.toString(gamma, 'g', 5));
+                        drawLabel(colorLabelRect(compensation, top), Qt::AlignCenter, compensation);
+                        top += rowStep;
+                    }
                 }
                 if (showSettingsWarning)
                     drawLabel(colorLabelRect(d.renderSettingsWarning, top), Qt::AlignCenter, d.renderSettingsWarning,
@@ -1388,7 +1427,7 @@ ViewportWidgetPrivate::contextMenuEvent(QContextMenuEvent* event)
     if (!event || !d.stage || !d.context)
         return;
 
-    if (d.suppressContextMenu) {
+    if (d.suppressContextMenu || d.sampleToolEnabled) {
         d.suppressContextMenu = false;
         event->accept();
         return;
@@ -1409,6 +1448,10 @@ ViewportWidgetPrivate::contextMenuEvent(QContextMenuEvent* event)
 void
 ViewportWidgetPrivate::mouseDoubleClickEvent(QMouseEvent* event)
 {
+    if (d.sampleToolEnabled) {
+        mousePressEvent(event);
+        return;
+    }
     if (event->button() == Qt::LeftButton && (event->modifiers() & (Qt::AltModifier | Qt::MetaModifier))) {
         focusEvent(event);
     }
@@ -1419,6 +1462,19 @@ ViewportWidgetPrivate::mousePressEvent(QMouseEvent* event)
 {
     if (!d.stage)
         return;
+
+    d.suppressContextMenu = false;
+    if (d.sampleToolEnabled) {
+        if (event->button() == Qt::RightButton) {
+            d.suppressContextMenu = true;
+            d.glwidget->setSampleToolEnabled(false);
+        }
+        else if (event->button() == Qt::LeftButton) {
+            requestColorSample(event->position());
+        }
+        event->accept();
+        return;
+    }
 
     if (event->button() == Qt::LeftButton && viewState() && viewState()->cameraAxisEnabled()
         && !d.auxiliary->axisImage().isNull()) {
@@ -1501,6 +1557,13 @@ ViewportWidgetPrivate::mouseMoveEvent(QMouseEvent* event)
     if (!d.stage)
         return;
 
+    if (d.sampleToolEnabled) {
+        if (event->buttons() & Qt::LeftButton)
+            requestColorSample(event->position());
+        event->accept();
+        return;
+    }
+
     const QPoint pos = event->pos();
     if (d.drag) {
         QPoint delta = deviceRatio(pos) - deviceRatio(d.mousepos);
@@ -1537,6 +1600,13 @@ ViewportWidgetPrivate::mouseReleaseEvent(QMouseEvent* event)
     if (!d.stage)
         return;
 
+    if (d.sampleToolEnabled) {
+        if (event->button() == Qt::LeftButton)
+            requestColorSample(event->position());
+        event->accept();
+        return;
+    }
+
     if (d.drag) {
         d.suppressContextMenu = event->button() == Qt::RightButton;
         d.drag = false;
@@ -1557,6 +1627,12 @@ ViewportWidgetPrivate::mouseReleaseEvent(QMouseEvent* event)
 bool
 ViewportWidgetPrivate::eventFilter(QObject* object, QEvent* event)
 {
+    if (object == d.glwidget && event && (event->type() == QEvent::Show || event->type() == QEvent::WinIdChange))
+        watchDisplay();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    if ((object == d.glwidget || object == d.displayWindow) && event && event->type() == QEvent::DevicePixelRatioChange)
+        d.displayRefreshTimer.start();
+#endif
     if (object == d.glwidget && event && event->type() == QEvent::Resize && d.overlay) {
         d.overlay->setGeometry(d.glwidget->rect());
         d.overlay->raise();
@@ -1667,7 +1743,7 @@ ViewportWidgetPrivate::updateStage(UsdStageRefPtr stage)
 {
     SignalGuard::Scope guard(this);
     const bool replacing = d.stage != stage;
-    if (d.stage != stage) {
+    if (replacing) {
         d.materialStatusPaintTimer.stop();
         d.hasPresentedStage = false;
         d.showingMaterialStatus = false;
@@ -1680,8 +1756,6 @@ ViewportWidgetPrivate::updateStage(UsdStageRefPtr stage)
         d.cameraMetersPerUnit = stage ? UsdGeomGetStageMetersPerUnit(stage) : 0.01;
         updateRenderSettingsWarning();
     }
-    if (replacing && viewState())
-        viewState()->setCameraPath({});
     d.guides->invalidate();
     d.sceneTotalsDirty = true;
     d.cachedSceneTotals = {};
@@ -1694,6 +1768,8 @@ ViewportWidgetPrivate::updateStage(UsdStageRefPtr stage)
     d.visibleCaptureSet.clear();
     if (d.renderEngine)
         d.renderEngine->setStage(stage);
+    if (replacing)
+        refreshSceneCamera();
 
     ensureAuxiliaryMaterials();
     if (viewState() && viewState()->sceneStatsEnabled()) {
@@ -2003,6 +2079,7 @@ ViewportWidgetPrivate::updateRenderEngineSettings()
     settings.showGuides = state->showGuides();
     settings.showProxy = state->showProxy();
     settings.showRender = state->showRender();
+    settings.materialPurpose = state->materialPurpose();
     settings.defaultCameraLightEnabled = state->defaultCameraLightEnabled();
     settings.defaultDomeLightEnabled = state->defaultDomeLightEnabled();
     settings.domeLightTexture = state->domeLightTexture();
@@ -2010,13 +2087,48 @@ ViewportWidgetPrivate::updateRenderEngineSettings()
     // Copy the canonical AO state as one unit so renderer defaults and viewport
     // controls cannot drift apart as new look controls are added.
     settings.ambientOcclusion = state->ambientOcclusionSettings();
-    settings.colorManagement = state->colorManagementSettings();
-    if (state->cameraSettingsEnabled())
-        settings.colorManagement.cameraExposure = d.sceneCameraExposure;
+    settings.colorManagement = colorManagementSettings();
     settings.defaultAmbient = d.defaultAmbient;
     settings.defaultSpecular = d.defaultSpecular;
     settings.defaultShininess = d.defaultShininess;
     d.renderEngine->setSettings(settings);
+}
+
+ColorManagementSettings
+ViewportWidgetPrivate::colorManagementSettings()
+{
+    const auto* state = viewState();
+    if (!state)
+        return {};
+
+    auto settings = state->colorManagementSettings();
+    if (d.stage && state->cameraSettingsEnabled())
+        settings.cameraExposure = d.sceneCameraExposure;
+    return settings;
+}
+
+void
+ViewportWidgetPrivate::updateDisplayBackground()
+{
+    const auto* state = viewState();
+    if (!state)
+        return;
+
+    const QColor color = state->backgroundColor().isValid() ? state->backgroundColor() : QColor(Qt::black);
+    auto settings = colorManagementSettings();
+    if (d.stage && d.renderEngine)
+        settings.renderingSpace = d.renderEngine->renderingSpace();
+    if (color == d.backgroundInput && settings == d.backgroundSettings)
+        return;
+
+    d.backgroundInput = color;
+    d.backgroundSettings = settings;
+    const auto display = displayColorFromSrgb(color, settings);
+    const auto next = display.isValid() ? display : color;
+    if (next != d.displayBackground) {
+        d.displayBackground = next;
+        Q_EMIT d.glwidget->displayBackgroundChanged(next);
+    }
 }
 
 bool
@@ -2188,6 +2300,45 @@ ViewportWidgetPrivate::drawBorder(QPainter& painter)
 }
 
 void
+ViewportWidgetPrivate::watchDisplay()
+{
+    auto* window = d.glwidget->window()->windowHandle();
+    if (d.displayWindow == window)
+        return;
+    if (d.displayWindow)
+        disconnect(d.displayWindow, &QWindow::screenChanged, this, &ViewportWidgetPrivate::watchScreen);
+    d.displayWindow = window;
+    if (window)
+        connect(window, &QWindow::screenChanged, this, &ViewportWidgetPrivate::watchScreen);
+    watchScreen(window ? window->screen() : nullptr);
+}
+
+void
+ViewportWidgetPrivate::watchScreen(QScreen* screen)
+{
+    disconnect(d.screenDpiConnection);
+    if (screen)
+        d.screenDpiConnection = connect(screen, &QScreen::logicalDotsPerInchChanged, this,
+                                        [this] { d.displayRefreshTimer.start(); });
+    d.displayRefreshTimer.start();
+}
+
+void
+ViewportWidgetPrivate::refreshDisplay()
+{
+    if (auto* state = viewState()) {
+        if (state->sceneStatsEnabled())
+            updateSceneStats();
+        if (state->performanceStatsEnabled())
+            updatePerformanceStats();
+        if (state->cameraAxisEnabled())
+            updateAxis();
+    }
+    updateOverlay();
+    d.glwidget->update();
+}
+
+void
 ViewportWidgetPrivate::updateSceneStats()
 {
     PerfScope perfScope("ui.scene_statistics");
@@ -2302,7 +2453,7 @@ ViewportWidgetPrivate::updateSceneStats()
     }
     qsizetype width = labelWidth + columnSpacing + valueWidth + marginLeft;
     qsizetype height = rows.size() * rowHeight + marginTop;
-    d.sceneStats = QImage(width * dpr, height * dpr, QImage::Format_ARGB32_Premultiplied);
+    d.sceneStats = QImage(qRound(width * dpr), qRound(height * dpr), QImage::Format_ARGB32_Premultiplied);
     d.sceneStats.setDevicePixelRatio(dpr);
     d.sceneStats.fill(Qt::transparent);
     QPainter p(&d.sceneStats);
@@ -2668,6 +2819,37 @@ ViewportWidget::setScaleEnabled(bool enabled)
 }
 
 void
+ViewportWidgetPrivate::requestColorSample(const QPointF& position)
+{
+    if (!QRectF(d.glwidget->rect()).contains(position))
+        return;
+    const auto size = widgetSize();
+    const QPoint pixel(std::clamp(int(deviceRatio(position.x())), 0, size[0] - 1),
+                       std::clamp(int(deviceRatio(position.y())), 0, size[1] - 1));
+    d.colorSamplePixel = pixel;
+    d.glwidget->update();
+}
+
+void
+ViewportWidget::setSampleToolEnabled(bool enabled)
+{
+    enabled = enabled && bool(p->d.stage);
+    if (p->d.sampleToolEnabled == enabled)
+        return;
+
+    p->d.sampleToolEnabled = enabled;
+    p->d.colorSamplePixel = QPoint(-1, -1);
+    if (enabled) {
+        setFocus(Qt::OtherFocusReason);
+        setCursor(Qt::CrossCursor);
+    }
+    else {
+        unsetCursor();
+    }
+    Q_EMIT sampleToolEnabledChanged(enabled);
+}
+
+void
 ViewportWidget::close()
 {
     p->close();
@@ -2736,6 +2918,8 @@ ViewportWidget::retargetStage(UsdStageRefPtr stage, bool begin, bool equivalent)
 void
 ViewportWidget::updateStage(UsdStageRefPtr stage)
 {
+    if (stage != p->d.stage)
+        setSampleToolEnabled(false);
     p->updateStage(stage);
 }
 
@@ -2844,6 +3028,7 @@ void
 ViewportWidget::initializeGL()
 {
     initializeOpenGLFunctions();
+    p->watchDisplay();
     const GLubyte* renderer = glGetString(GL_RENDERER);
     p->d.graphicsRenderer = renderer ? QString::fromUtf8(reinterpret_cast<const char*>(renderer)) : QString();
     p->updateOverlay();

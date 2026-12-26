@@ -89,10 +89,11 @@ bindMaterial(const QList<SdfPath>& paths, const SdfPath& materialPath);
  *
  * @param paths Geometry, subset, group, instance or proxy paths to assign.
  * @param materialPath Path to an existing UsdShadeMaterial prim.
+ * @param purpose USD material binding purpose. An empty token authors the all-purpose binding.
  * @return Undoable material-assignment command.
  */
 Command
-assignMaterial(const QList<SdfPath>& paths, const SdfPath& materialPath);
+assignMaterial(const QList<SdfPath>& paths, const SdfPath& materialPath, const TfToken& purpose = {});
 
 /**
  * @brief Removes selected prims' material-binding relationships from the edit layer.

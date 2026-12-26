@@ -1183,39 +1183,9 @@ MaterialUtils::sceneMaterials(UsdStageRefPtr stage)
         if (!prim.IsA<UsdShadeMaterial>())
             continue;
 
-        const UsdShadeMaterial material(prim);
-        QString shaderId;
-        const UsdShadeShader shader = surfaceShader(material, &shaderId);
-        if (!shader)
-            continue;
-
         MaterialEntry entry;
-        entry.materialPath = prim.GetPath();
-        entry.shaderPath = shader.GetPath();
-        entry.name = QString::fromStdString(prim.GetName().GetString());
-        entry.shaderId = shaderId;
-        entry.layerIdentifiers = materialLayerIdentifiers(prim);
-        const auto layers = stage::primLayerInfo(prim);
-        entry.definingLayerIdentifier = layers.definingLayer
-                                            ? QString::fromStdString(layers.definingLayer->GetIdentifier())
-                                            : QString();
-        entry.rootLayerIdentifier = QString::fromStdString(stage->GetRootLayer()->GetIdentifier());
-        entry.parameters = readParameters(shader, shaderId);
-
-        for (const CanonicalParameter& mapping : kParameters) {
-            const TfToken name = mappedInputName(shaderId, QString::fromUtf8(mapping.key));
-            if (name.IsEmpty())
-                continue;
-            const UsdShadeInput input = shader.GetInput(name);
-            if (!input)
-                continue;
-            MaterialInputInfo info = inspectInput(input, shaderId);
-            info.parameter = QString::fromUtf8(mapping.key);
-            info.label = QString::fromUtf8(mapping.label);
-            info.group = QString::fromUtf8(mapping.group);
-            entry.inputs.insert(info.parameter, info);
-        }
-        entries.append(entry);
+        if (materialEntry(stage, prim.GetPath(), &entry))
+            entries.append(std::move(entry));
     }
 
     std::sort(entries.begin(), entries.end(), [](const MaterialEntry& a, const MaterialEntry& b) {
@@ -1245,6 +1215,13 @@ MaterialUtils::materialEntry(UsdStageRefPtr stage, const SdfPath& materialPath, 
     result.shaderPath = shader.GetPath();
     result.name = QString::fromStdString(prim.GetName().GetString());
     result.shaderId = shaderId;
+    for (const auto& output : material.GetSurfaceOutputs()) {
+        const auto root = resolveOutputToShader(output);
+        if (root) {
+            result.surfaceOutputs.insert(QString::fromStdString(output.GetAttr().GetName().GetString()),
+                                         { root.GetPath(), shaderIdForPrim(root.GetPrim()) });
+        }
+    }
     result.layerIdentifiers = materialLayerIdentifiers(prim);
     const auto layers = stage::primLayerInfo(prim);
     result.definingLayerIdentifier = layers.definingLayer

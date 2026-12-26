@@ -122,6 +122,10 @@ def run(disposable=False):
     assert combo().currentText() == "Inherit" and filename.GetColorSpace() == "lin_rec709"
     linear_rec709_rgb = srgb_pixels("lin_rec709_scene")
     assert_thumbnail(linear_rec709_rgb)
+    swatch = editor.findChild(QtWidgets.QWidget, "swatch")
+    image = swatch.grab().toImage()
+    inset = round(3 * image.devicePixelRatio())
+    assert image.pixelColor(inset, inset).getRgb()[:3] == tuple(stageviz.ui().color(stageviz.UI.ColorRole.ItemAlt)[:3])
     choose("ACEScg")
     assert filename.GetColorSpace() == "lin_ap1_scene"
     assert_thumbnail(srgb_pixels("lin_ap1_scene"))

@@ -3843,6 +3843,28 @@ sessionStateDirtyApi()
                 && current.viewState()->ambientOcclusionEnabled()
                 && closeEnough(current.viewState()->ambientOcclusionContactRadius(), 17.0),
             "orthographic scale and ambient occlusion round trip");
+    const SdfPath cameraPath("/World/Camera");
+    current.stage()->DefinePrim(cameraPath, TfToken("Camera"));
+    require(current.saveToFile(filename), "save the camera prim");
+    current.viewState()->setCameraPath(cameraPath);
+    require(current.isStateDirty() && current.saveState(sidecar), "remembering the active camera dirties only state");
+    current.viewState()->setCameraPath({});
+    require(current.loadState(sidecar) && current.viewState()->cameraPath() == cameraPath && !current.isStateDirty(),
+            "remembered USD camera restores cleanly");
+    require(current.loadFromFile(filename) && current.viewState()->cameraPath() == cameraPath,
+            "reopening the stage restores the active USD camera");
+    auto invalidState = QJsonDocument::fromJson(read(sidecar)).object();
+    auto viewState = invalidState.value("viewState").toObject();
+    viewState["cameraPath"] = "/World/MissingCamera";
+    invalidState["viewState"] = viewState;
+    const auto invalidStatePath = dir.filePath("missing-camera.session");
+    QFile invalidFile(invalidStatePath);
+    require(invalidFile.open(QIODevice::WriteOnly), "open missing-camera companion state");
+    require(invalidFile.write(QJsonDocument(invalidState).toJson()) > 0, "write missing-camera companion state");
+    invalidFile.close();
+    require(current.loadState(invalidStatePath) && current.viewState()->cameraPath().IsEmpty()
+                && !current.isStateDirty(),
+            "missing camera falls back to the default view");
     camera->setCameraDistance(savedDistance + 1);
     const QString copied = dir.filePath("state-copy.usda");
     require(current.copyToFile(copied) && current.isStateDirty(), "copy leaves source state dirty");

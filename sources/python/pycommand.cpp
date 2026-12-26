@@ -19,10 +19,12 @@
 #include "commandstage.h"
 #include "commandtransform.h"
 #include "commandvisibility.h"
+#include "materialpurpose.h"
 #include "pyutils.h"
 #include "qtutils.h"
 #include "session.h"
 #include "tracelocks.h"
+#include <cmath>
 #include <cstdint>
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/base/gf/vec3d.h>
@@ -882,6 +884,45 @@ PyCommand_setStageUp(PyObject*, PyObject* args)
 }
 
 static PyObject*
+PyCommand_setStageMetersPerUnit(PyObject*, PyObject* args)
+{
+    double value = 0.0;
+    if (!PyArg_ParseTuple(args, "d:set_stage_meters_per_unit", &value))
+        return nullptr;
+    if (!std::isfinite(value) || value <= 0.0) {
+        PyErr_SetString(PyExc_ValueError, "Meters per unit must be positive and finite");
+        return nullptr;
+    }
+    return runCommand(setStageMetersPerUnit(value));
+}
+
+static PyObject*
+PyCommand_setStageTimeCodesPerSecond(PyObject*, PyObject* args)
+{
+    double value = 0.0;
+    if (!PyArg_ParseTuple(args, "d:set_stage_time_codes_per_second", &value))
+        return nullptr;
+    if (!std::isfinite(value) || value <= 0.0) {
+        PyErr_SetString(PyExc_ValueError, "Time codes per second must be positive and finite");
+        return nullptr;
+    }
+    return runCommand(setStageTimeCodesPerSecond(value));
+}
+
+static PyObject*
+PyCommand_setStageTimeCodeRange(PyObject*, PyObject* args)
+{
+    double start = 0.0, end = 0.0;
+    if (!PyArg_ParseTuple(args, "dd:set_stage_time_code_range", &start, &end))
+        return nullptr;
+    if (!std::isfinite(start) || !std::isfinite(end)) {
+        PyErr_SetString(PyExc_ValueError, "Start and end time codes must be finite");
+        return nullptr;
+    }
+    return runCommand(setStageTimeCodeRange(start, end));
+}
+
+static PyObject*
 PyCommand_setRenderingColorSpace(PyObject*, PyObject* args)
 {
     const char* value = nullptr;
@@ -1731,13 +1772,19 @@ PyCommand_assignMaterial(PyObject*, PyObject* args)
 {
     PyObject* pyPaths = nullptr;
     PyObject* pyMaterialPath = nullptr;
-    if (!PyArg_ParseTuple(args, "OO", &pyPaths, &pyMaterialPath))
+    const char* purposeName = "default";
+    if (!PyArg_ParseTuple(args, "OO|s:assign_material", &pyPaths, &pyMaterialPath, &purposeName))
         return nullptr;
     QList<SdfPath> paths;
     SdfPath materialPath;
     if (!parsePathListArg(pyPaths, "paths", &paths) || !parsePathArg(pyMaterialPath, "material_path", &materialPath))
         return nullptr;
-    return runCommand(assignMaterial(paths, materialPath));
+    const auto purpose = parseMaterialPurpose(QString::fromUtf8(purposeName));
+    if (!purpose) {
+        PyErr_SetString(PyExc_ValueError, "Expected default, preview or full");
+        return nullptr;
+    }
+    return runCommand(assignMaterial(paths, materialPath, materialBindingPurpose(*purpose)));
 }
 
 static PyObject*
@@ -1821,6 +1868,12 @@ static PyMethodDef PyCommand_methods[] = {
     { "set_edit_layer", reinterpret_cast<PyCFunction>(PyCommand_setEditLayer), METH_VARARGS,
       "Set the active local edit layer by SdfLayer identifier with undo support." },
     { "set_stage_up", reinterpret_cast<PyCFunction>(PyCommand_setStageUp), METH_VARARGS, "Set the stage up axis." },
+    { "set_stage_meters_per_unit", reinterpret_cast<PyCFunction>(PyCommand_setStageMetersPerUnit), METH_VARARGS,
+      "Set the stage unit scale." },
+    { "set_stage_time_codes_per_second", reinterpret_cast<PyCFunction>(PyCommand_setStageTimeCodesPerSecond),
+      METH_VARARGS, "Set the stage time-code rate." },
+    { "set_stage_time_code_range", reinterpret_cast<PyCFunction>(PyCommand_setStageTimeCodeRange), METH_VARARGS,
+      "Set the start and end time codes together." },
     { "set_rendering_color_space", reinterpret_cast<PyCFunction>(PyCommand_setRenderingColorSpace), METH_VARARGS,
       "Set the active USD RenderSettings working color space with undo support." },
     { "set_default_prim", reinterpret_cast<PyCFunction>(PyCommand_setDefaultPrim), METH_VARARGS,

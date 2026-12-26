@@ -4,6 +4,7 @@
 #pragma once
 
 #include "colormanagement.h"
+#include "materialpurpose.h"
 #include "stageviz.h"
 #include "viewcamera.h"
 #include <QColor>
@@ -444,6 +445,26 @@ public:
     void setShowRender(bool enabled);
 
     /**
+     * @brief Returns the material binding purpose requested by the viewport.
+     */
+    MaterialPurpose materialPurpose() const;
+
+    /**
+     * @brief Sets the viewport material binding purpose without editing USD.
+     */
+    void setMaterialPurpose(MaterialPurpose purpose);
+
+    /**
+     * @brief Returns the IPR material binding purpose.
+     */
+    MaterialPurpose iprMaterialPurpose() const;
+
+    /**
+     * @brief Sets the IPR material binding purpose without editing USD.
+     */
+    void setIprMaterialPurpose(MaterialPurpose purpose);
+
+    /**
      * @brief Returns the viewport double-sided rendering mode.
      */
     DoubleSidedMode doubleSidedMode() const;
@@ -739,6 +760,11 @@ Q_SIGNALS:
      * @brief Emitted when viewport purpose visibility changes.
      */
     void purposesChanged();
+
+    /**
+     * @brief Emitted when the IPR material binding purpose changes.
+     */
+    void iprMaterialPurposeChanged();
 
     /**
      * @brief Emitted when the viewport double-sided rendering mode changes.

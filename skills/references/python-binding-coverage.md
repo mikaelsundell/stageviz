@@ -19,7 +19,7 @@ This document records deliberate boundaries rather than claiming C++ parity.
 | command | Undo/redo/history queries plus selection, composition/layers, metadata, creation, namespace, properties, transforms/pivots and material connection commands | Python functions dispatch commands and return None; they do not return Command objects or generic transactions. Some commands finish asynchronously. Supported attribute values are a limited subset of VtValue. |
 | Render / ViewportCapture | Weak active-viewport access, prim diagnostics, owned color/object-ID snapshots, and the menu's tiled visible-path scan/collection | No public constructors. `capturePaths(accumulate=True)` shares the menu collection; False is a fresh scan without collection changes. Image snapshots use a separate viewport-resolution scan. Capture requires an initialized supported viewport/graphics context. |
 | RenderEngine | Owned offscreen renderer, stage/size/camera setters, selected settings, file rendering, AOV/Hgi queries | Partial native interface; see below. |
-| HydraRenderer | Static available_renderers() and runtime_info(), constructor by registered plugin ID, render_frame(width, height, fit_resolution=False, aov="color", channel="rgb", camera_path="", settings_path="", min_samples=0, max_samples=0, all_aovs=False, background=(0, 0, 0)), save_linear_exr(filename), save_image(filename, display=False), save_aovs(filename, aov=""), sample_pixel(x, y), set_paused(paused), set_renderer_settings(settings), renderer_settings(), available_aovs(), available_channels(), close() | Active USD stage and playhead, viewport camera or explicit authored override, optional USD RenderSettings and RenderMan sample counts, CPU color preview, float AOV and display export, original AOV pixel values and display color. No new constants. |
+| HydraRenderer | Static available_renderers(), runtime_info() and set_renderman_preference(version), constructor by registered plugin ID, render_frame(width, height, fit_resolution=False, aov="color", channel="rgb", camera_path="", settings_path="", min_samples=0, max_samples=0, all_aovs=False, background=(0, 0, 0)), save_linear_exr(filename), save_image(filename, display=False), save_aovs(filename, aov=""), sample_pixel(x, y), set_paused(paused), set_renderer_settings(settings), renderer_settings(), available_aovs(), available_channels(), close() | Active USD stage and playhead, viewport camera or explicit authored override, optional USD RenderSettings and RenderMan sample counts, CPU color preview, float AOV and display export, original AOV pixel values and display color. `runtime_info()["max_preview_dimension"]` reports the shared per-axis preview cap. No new constants. |
 
 `command.apply_api_schema` applies a registered single-apply schema through the
 native undo stack. Schema identifiers come from the OpenUSD schema registry.
@@ -49,7 +49,19 @@ loaders. Other non-regular local inputs raise `OSError`.
 
 `command.assign_material` shares the Material Editor and viewport assignment
 workflow. Proxy children promote to the closest non-proxy ancestor and receive
-that instance's shared direct binding. Geometry remains instanced.
+that instance's shared direct binding. Geometry remains instanced. The optional
+third positional argument selects `default`, `preview` or `full`.
+
+`command.set_stage_meters_per_unit`, `command.set_stage_time_codes_per_second`
+and `command.set_stage_time_code_range` share the Stage property editor's
+undoable editing paths for units, time-code rate and playback range.
+
+`ViewState.materialPurpose` and `ViewState.setMaterialPurpose` control the Storm
+viewport. `ViewState.iprMaterialPurpose` and `ViewState.setIprMaterialPurpose`
+control the separately saved IPR selection. `HydraRenderer.set_purposes` applies
+independent material and geometry choices to a preview renderer. These methods
+use `default`, `preview`, and `full` as the material purpose tokens
+and add no Python constants.
 
 `command.set_attribute_values` accepts either paths plus one shared value or a
 mapping of paths to separate complete values. Component edits are resolved by

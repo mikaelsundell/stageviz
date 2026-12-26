@@ -522,7 +522,7 @@ Use `merge_stage`, `merge_flattened_stage`, `add_sublayer`, `add_reference`, and
 : Alias of `flattenPaths`. USDZ destinations package the selected snapshot and its texture/asset dependencies. Export selected hierarchies and dependencies, preserving session-layer opinions, load rules and muted-layer composition. Clear an omitted default prim and filter missing root-order names in the output without changing the source stage. Empty paths fail.
 
 `loadState(filename) -> bool`
-: Restore companion Stageviz state, including camera projection/orthographic scale, view and ambient-occlusion settings, payload load rules, muted layers, layer locks, the active local edit layer and layer colors. An unavailable, muted or locked saved edit layer falls back to the root. This does not author USD layer files.
+: Restore companion Stageviz state, including the active USD camera path, camera projection and orthographic scale, view and ambient-occlusion settings, payload load rules, muted layers, layer locks, the active local edit layer and layer colors. A missing camera falls back to the default view. An unavailable, muted or locked saved edit layer falls back to the root. This does not author USD layer files.
 
 `saveState(filename) -> bool`
 : Save that state to the explicitly supplied companion-state filename. Automatic
@@ -852,6 +852,21 @@ the composed layer stack, so retain their identifier before muting.
 `set_stage_up(value) -> None`
 : Use `stageviz.StageUpY` or `stageviz.StageUpZ`; author the USD stage up axis with undo support.
 
+`set_stage_meters_per_unit(value) -> None`
+: Set `metersPerUnit` in the stage root layer. The value must be positive and
+  finite. The undoable command changes metadata without rescaling geometry.
+  The argument is positional.
+
+`set_stage_time_codes_per_second(value) -> None`
+: Set `timeCodesPerSecond` in the stage root layer. The value must be positive
+  and finite. The undoable command leaves authored time samples in place.
+  The argument is positional.
+
+`set_stage_time_code_range(start, end) -> None`
+: Set both stage time-code endpoints in the root layer in one undoable command.
+  Both values must be finite. Undo restores the previous authored state of
+  each endpoint. Arguments are positional.
+
 `set_default_prim(path) -> None`
 : Set an existing root prim as the USD default prim.
 
@@ -1064,7 +1079,7 @@ Other value types are rejected by this binding.
   opinions that the current target cannot override. Undo restores the exact
   previous local material subtree in the original target. Positional-only.
 
-`assign_material(paths, material_path) -> None`
+`assign_material(paths, material_path, purpose="default") -> None`
 : Bind an existing material directly to selected ordinary prims, groups or
   instance roots. Proxy selections resolve upward to their nearest non-proxy
   ancestor, normally the instance root; duplicate owners are processed once.
@@ -1079,6 +1094,8 @@ Other value types are rejected by this binding.
   instancing or source assets are changed. Undo and redo use the original edit
   target and restore exact authored property/API-schema state.
   Independent per-proxy materials require making the instance editable first.
+  Pass `"preview"` or `"full"` to author that USD binding purpose. Undo and
+  redo affect only the selected purpose. The arguments are positional.
 
 `clear_material(paths) -> None`
 : Remove material-binding relationships authored on the selected prims in the
@@ -1220,6 +1237,24 @@ The wrapper is non-owning.
 
 `setShowRender(enabled) -> None`
 : Set viewport render purpose visibility through native Hydra controls. Saved with preserved view state; independent of Outliner filtering and isolation. Default-purpose geometry remains included.
+
+`materialPurpose() -> str`
+: Return the viewport material binding request as `"default"`, `"preview"`
+  or `"full"`. The initial choice is `"preview"`.
+
+`setMaterialPurpose(purpose) -> None`
+: Set the viewport request to `"default"`, `"preview"` or `"full"`.
+  This is preserved view state and does not author a USD relationship. The
+  argument is positional.
+
+`iprMaterialPurpose() -> str`
+: Return the IPR material binding request as `"default"`, `"preview"`
+  or `"full"`. The initial choice is `"full"`.
+
+`setIprMaterialPurpose(purpose) -> None`
+: Set the IPR request to `"default"`, `"preview"` or `"full"`, independently
+  of the viewport. This is preserved view state and does not author a USD
+  relationship. The argument is positional.
 
 `sceneMaterialsEnabled() -> bool`
 
@@ -1591,7 +1626,7 @@ stageviz.UI.AxisX
 
 #### IconRole members
 
-`Arrow`, `BranchClosed`, `BranchOpen`, `Camera`, `Checked`, `Clear`, `Close`, `Code`, `Collapse`, `DefaultPrim`, `Display`, `Down`, `DropDown`, `Expand`, `Export`, `ExportImage`, `Follow`, `FrameAll`, `Geometry`, `Hidden`, `Instance`, `Layer`, `EditLayer`, `Left`, `Light`, `List`, `Lock`, `Material`, `Move`, `Nested`, `New`, `Open`, `Over`, `Override`, `Pause`, `Play`, `PartiallyChecked`, `Payload`, `Pick`, `Pivot`, `Prim`, `Proxy`, `Redo`, `Right`, `Rotate`, `Run`, `Scale`, `Select`, `Shaded`, `Transform`, `Undock`, `Undo`, `Unlock`, `Up`, `Visible`, `Wireframe`.
+`Application`, `Arrow`, `BranchClosed`, `BranchOpen`, `Camera`, `Checked`, `Clear`, `Close`, `Code`, `Collapse`, `DefaultPrim`, `Display`, `Down`, `DropDown`, `Expand`, `Export`, `ExportImage`, `Follow`, `FrameAll`, `Geometry`, `Hidden`, `Instance`, `Layer`, `EditLayer`, `Left`, `Light`, `List`, `Lock`, `Material`, `Move`, `Nested`, `New`, `Open`, `Over`, `Override`, `Pause`, `Play`, `PartiallyChecked`, `Payload`, `Pick`, `Pivot`, `Prim`, `Proxy`, `Redo`, `Right`, `Rotate`, `Run`, `Scale`, `Select`, `Shaded`, `Transform`, `Undock`, `Undo`, `Unlock`, `Up`, `Visible`, `Wireframe`.
 
 #### UIScale members
 
@@ -1686,7 +1721,8 @@ when RenderMan XPU uses a GPU. Use preview instances on the application thread.
   default fits the camera's aspect ratio within the requested dimensions. Pass
   `True` as the third positional argument to render at the exact requested size,
   expanding the camera framing where needed without moving the viewport camera.
-  Dimensions must be integers from 1 through 2048. A frame is
+  Dimensions must be integers from 1 through the `max_preview_dimension`
+  reported by `runtime_info()` (currently 8192 per axis). A frame is
   `(width, height, pixels, converged)`, with immutable, tightly packed,
   native-endian Qt RGB32 bytes for a display preview. `None` means the frame
   is pending, the stage is busy, or there is no stage. Poll from a Qt timer in
@@ -1740,6 +1776,13 @@ when RenderMan XPU uses a GPU. Use preview instances on the application thread.
 : Return the output tokens the delegate advertises. Before initialization the
   list contains only `color`. An unsupported output raises `ValueError` when requested.
 
+`set_purposes(material, guides, proxy, render) -> None`
+: Override the next render's purposes independently of the viewport. Material
+  accepts `"default"`, `"preview"` or `"full"`. The three booleans control
+  visibility of the corresponding USD geometry purposes. Until this method
+  is called, binding selection follows the delegate and geometry visibility
+  follows ViewState. Arguments are positional.
+
 `set_renderer_settings(settings) -> None`
 : Replace the renderer's explicit Hydra delegate overrides. Pass a dictionary
   with string keys. Values can be `bool`, signed 32-bit `int`, finite `float`,
@@ -1762,8 +1805,19 @@ when RenderMan XPU uses a GPU. Use preview instances on the application thread.
 
 `runtime_info() -> dict`
 : Static method returning the Stageviz host's `configuration`, `runtime`,
-  `qt_version`, and the OpenUSD `usd_version` tuple. Windows RenderMan IPR
-  requires the Release MSVC runtime.
+  `qt_version`, the OpenUSD `usd_version` tuple, and `max_preview_dimension`,
+  the limit for each IPR dimension. On Windows,
+  `packaged_renderman` indicates that Stageviz manages the bundled delegates.
+  `renderman_version` and `renderman_root` describe the installation selected
+  for this process, or are empty when none was selected.
+  `renderman_startup_preference` records the preference used at startup and
+  `renderman_preference` reports the saved preference for the next launch.
+  Windows RenderMan IPR requires the Release MSVC runtime.
+
+`set_renderman_preference(version) -> None`
+: Static method saving `"auto"`, `"28.0"` or `"27.3"` for the next launch.
+  Raises `ValueError` for other values. Restart Stageviz to change the active
+  packaged delegate.
 
 `close() -> None`
 : Release the renderer and its stage references. Calling again is safe.

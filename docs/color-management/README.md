@@ -129,10 +129,19 @@ asset inputs:texture:file = @./studio-acescg.exr@ (
 
 Use **Render → View transform** to choose how the working space is
 shown on your display. The viewport and IPR share that view and the exposure
-and gamma controls. In Prman IPR, the pixel sampler shows the linear channel
-values and the displayed 8-bit RGB. Use a float EXR export to preserve the
-rendering space and values above `1.0`. Use the 8-bit display export to keep
-the view you see on screen.
+and gamma controls. In the viewport, select **Sample** in the left toolbar
+and drag over the image. The tools panel shows the scene-linear RGBA and
+the display-transformed 8-bit RGB before editor overlays. Click the color
+swatch to copy the coordinates and both sets of values. Right-click to exit
+Sample or press Esc to return to Select. Prman IPR has the same two readouts
+in its status bar.
+Use a float EXR export to preserve the rendering space and values above `1.0`.
+Use the 8-bit display export to keep the view you see on screen.
+
+The viewport background picker edits an sRGB color. Its toolbar chip previews
+that color through the same rendering space, exposure, view and gamma as the
+viewport. Prman IPR's render background follows the same conversion. Its
+viewer background colors the checkerboard and the surrounding UI.
 
 **Render → Exposure → Use camera settings** applies the active scene camera's
 USD exposure to both the viewport and Prman IPR. New cameras use the USD

@@ -253,6 +253,11 @@ public:
     void close();
 
     /**
+     * @brief Enables or dismisses the viewport color sampling tool.
+     */
+    void setSampleToolEnabled(bool enabled);
+
+    /**
      * @}
      */
 
@@ -406,6 +411,21 @@ public:
      */
 
 Q_SIGNALS:
+    /**
+     * @brief Reports the background after the active display transform.
+     */
+    void displayBackgroundChanged(const QColor& color);
+
+    /**
+     * @brief Reports whether the color sampler is active.
+     */
+    void sampleToolEnabledChanged(bool enabled);
+
+    /**
+     * @brief Reports the color at the sampled device pixel, or an invalid color when cleared.
+     */
+    void colorSampleChanged(const QPoint& pixel, const ViewportColorSample& sample);
+
     /**
      * @brief Forwarded when the active transform tool or reference frame changes.
      */

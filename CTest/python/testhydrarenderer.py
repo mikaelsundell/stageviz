@@ -21,9 +21,27 @@ import testbench as tb
 
 def test_discovery():
     runtime = stageviz.HydraRenderer.runtime_info()
-    assert set(runtime) == {"configuration", "runtime", "qt_version", "usd_version"}
+    assert set(runtime) == {
+        "configuration", "runtime", "qt_version", "usd_version", "max_preview_dimension", "packaged_renderman",
+        "renderman_version", "renderman_root", "renderman_startup_preference", "renderman_preference",
+    }
     assert runtime["configuration"] and runtime["runtime"] and runtime["qt_version"]
+    assert runtime["max_preview_dimension"] >= 8192
     assert len(runtime["usd_version"]) == 3 and all(type(part) is int for part in runtime["usd_version"])
+    preference = runtime["renderman_preference"]
+    try:
+        for version in ("auto", "28.0", "27.3"):
+            stageviz.HydraRenderer.set_renderman_preference(version)
+            current = stageviz.HydraRenderer.runtime_info()
+            assert current == {**runtime, "renderman_preference": version}
+        try:
+            stageviz.HydraRenderer.set_renderman_preference("unsupported")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("RenderMan version preference must reject unsupported values")
+    finally:
+        stageviz.HydraRenderer.set_renderman_preference(preference)
     session = stageviz.session()
     filename = session.filename()
     paths = list(session.paths())
@@ -31,6 +49,10 @@ def test_discovery():
     text = stage.GetRootLayer().ExportToString() if stage else None
     tb.snapshot_qt_state("before Hydra metadata discovery")
     plugins = stageviz.HydraRenderer.available_renderers()
+    if runtime["packaged_renderman"] and runtime["renderman_version"]:
+        bundled = [plugin for plugin in plugins if plugin["id"].startswith("HdPrman")]
+        assert bundled and all(Path(plugin["library_path"]).parent.name == runtime["renderman_version"]
+                               for plugin in bundled), bundled
     assert isinstance(plugins, list)
     ids = set()
     for plugin in plugins:
@@ -82,12 +104,14 @@ def test_discovery():
             assert renderer.renderer_settings() == controls
         renderer.set_renderer_settings({})
         assert renderer.renderer_settings() == {}
-        try:
-            renderer.render_frame(0, 64)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("invalid render dimensions must be rejected")
+        limit = runtime["max_preview_dimension"]
+        for width, height in ((0, 64), (limit + 1, 64), (64, limit + 1)):
+            try:
+                renderer.render_frame(width, height)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"invalid render dimensions must be rejected: {width} × {height}")
         renderer.close()
         renderer.close()
         try:
@@ -328,15 +352,21 @@ def test_renderman_shelf(renderman_root):
     stageviz.command.new_prim("/", "IprShelfSphere", "Sphere")
     assert tb.wait_for_commands()
     session.viewState().camera().frame(((-1, -1, -1), (1, 1, 1)))
+    packaged = stageviz.HydraRenderer.runtime_info()["packaged_renderman"]
     with patch.dict(os.environ, {"RMANTREE": "", "RENDERMAN_LOCATION": ""}):
         with patch.dict(os.environ, {"ProgramFiles": ""}):
-            with patch.object(widgets.QFileDialog, "getExistingDirectory", return_value="") as browse:
-                cancelled = runpy.run_path(str(script))
-                assert cancelled["_stageviz_renderman_preview"] is None
-                browse.assert_called_once()
-            with patch.object(widgets.QFileDialog, "getExistingDirectory", return_value=renderman_root) as browse:
-                tool = runpy.run_path(str(script))
-                browse.assert_called_once()
+            if packaged:
+                with patch.object(widgets.QFileDialog, "getExistingDirectory") as browse:
+                    tool = runpy.run_path(str(script))
+                    browse.assert_not_called()
+            else:
+                with patch.object(widgets.QFileDialog, "getExistingDirectory", return_value="") as browse:
+                    cancelled = runpy.run_path(str(script))
+                    assert cancelled["_stageviz_renderman_preview"] is None
+                    browse.assert_called_once()
+                with patch.object(widgets.QFileDialog, "getExistingDirectory", return_value=renderman_root) as browse:
+                    tool = runpy.run_path(str(script))
+                    browse.assert_called_once()
         preview = tool["_stageviz_renderman_preview"]
         try:
             assert preview._renderman_root == Path(renderman_root).resolve()
@@ -385,6 +415,8 @@ def test_renderman_shelf(renderman_root):
             tb.process_events(40)
             width = preview.findChild(widgets.QSpinBox, "renderManResolutionWidth")
             height = preview.findChild(widgets.QSpinBox, "renderManResolutionHeight")
+            limit = stageviz.HydraRenderer.runtime_info()["max_preview_dimension"]
+            assert width.maximum() == height.maximum() == limit
             zoom = preview.findChild(widgets.QComboBox, "renderManPreviewZoom")
             aspect = preview.findChild(widgets.QComboBox, "renderManPreviewAspect")
             controls = preview.findChild(widgets.QWidget, "renderManPreviewControls")
@@ -413,9 +445,15 @@ def test_renderman_shelf(renderman_root):
                 assert tabs.currentIndex() == 0
                 tabs.setCurrentIndex(1)
                 runtime = settings_dialog.findChild(widgets.QPlainTextEdit, "renderManRuntimeDetails")
-                assert tabs.currentWidget() == runtime and runtime.isReadOnly()
+                assert tabs.currentWidget().isAncestorOf(runtime) and runtime.isReadOnly()
                 assert str(Path(renderman_root).resolve()).casefold() in runtime.toPlainText().casefold()
                 assert "Delegate library:" in runtime.toPlainText()
+                if packaged:
+                    version_preference = settings_dialog.findChild(widgets.QComboBox, "renderManVersionPreference")
+                    assert [version_preference.itemData(i) for i in range(version_preference.count())] == [
+                        "auto", "28.0", "27.3",
+                    ]
+                    assert f"RenderMan Pro Server {version}" in runtime.toPlainText()
                 tabs.setCurrentIndex(0)
                 settings_dialog.findChild(widgets.QSpinBox, "renderManMinimumSamples").setValue(2)
                 settings_dialog.findChild(widgets.QSpinBox, "renderManMaximumSamples").setValue(16)

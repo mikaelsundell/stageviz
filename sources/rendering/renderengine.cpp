@@ -5,6 +5,7 @@
 #include "renderengine.h"
 #include "application.h"
 #include "gizmoprojection.h"
+#include "materialpurposesceneindex.h"
 #include "notice.h"
 #include "paths.h"
 #include "perfscope.h"
@@ -381,6 +382,7 @@ namespace {
     struct SceneIndices {
         HdMergingSceneIndexRefPtr merging;
         TfRefPtr<RenderSceneIndex> renderSceneIndex;
+        MaterialPurposeSceneIndex::RefPtr materialPurpose;
         RenderSelection selection;
         UsdImagingSceneIndices auxiliary;
         HdSceneIndexBaseRefPtr auxiliaryMaterials;
@@ -609,6 +611,7 @@ namespace {
                 warmTaskParams.captureObjects = false;
                 warmTaskParams.captureGpuPick = false;
                 warmTaskParams.captureElementId = false;
+                warmTaskParams.colorSamplePixel = GfVec2i(-1);
                 warmTaskParams.captureProjectionMatrices.clear();
                 // Use the same engine and task resources, but do not present
                 // the alternate mode to the widget's current framebuffer.
@@ -661,6 +664,16 @@ namespace {
             const HdTaskSharedPtr& task = renderIndex->GetTask(m_renderTaskPath);
             auto* renderTask = dynamic_cast<RenderTask*>(task.get());
             return renderTask ? renderTask->takeCapturedElementId() : -1;
+        }
+
+        ViewportColorSample takeColorSample()
+        {
+            HdRenderIndex* index = _GetRenderIndex();
+            if (!index || !index->HasTask(m_renderTaskPath))
+                return {};
+            const auto task = index->GetTask(m_renderTaskPath);
+            auto* renderTask = dynamic_cast<RenderTask*>(task.get());
+            return renderTask ? renderTask->takeColorSample() : ViewportColorSample {};
         }
 
     private:
@@ -747,7 +760,8 @@ namespace {
                     // Apply document presentation overrides before merging the
                     // auxiliary scene. Viewport support content such as the grid
                     // remains outside document-specific material overrides.
-                    TfRefPtr<RenderSceneIndex> renderSceneIndex = RenderSceneIndex::New(inputScene);
+                    sceneIndices->materialPurpose = MaterialPurposeSceneIndex::New(inputScene);
+                    TfRefPtr<RenderSceneIndex> renderSceneIndex = RenderSceneIndex::New(sceneIndices->materialPurpose);
                     HdMergingSceneIndexRefPtr mergingSceneIndex = HdMergingSceneIndex::New();
 
                     mergingSceneIndex->AddInputScene(renderSceneIndex, SdfPath::AbsoluteRootPath());
@@ -907,6 +921,8 @@ public:
         QColor selectionColor = ui()->color(UI::ColorRole::Selection);
         QColor secondarySelectionColor = ui()->color(UI::ColorRole::SelectionAlt);
         bool linearColorCapture = false;
+        GfVec2i colorSamplePixel = GfVec2i(-1);
+        ViewportColorSample colorSample;
         bool captureVisibleRequested = false;
         bool captureObjectsRequested = false;
         ViewportObjectIds capturedObjects;
@@ -1257,6 +1273,7 @@ RenderEngine::Private::updateDocumentRenderSceneIndex()
         return;
 
     TfRefPtr<RenderSceneIndex> renderSceneIndex = sceneIndices.renderSceneIndex;
+    sceneIndices.materialPurpose->setPurpose(d.settings.materialPurpose);
 
     std::weak_ptr<RenderDevice> device = d.device;
     renderSceneIndex->setTextureObserver([device](const SdfAssetPath& asset) {
@@ -1303,7 +1320,7 @@ RenderEngine::Private::updateAuxiliaryRenderSceneIndex()
 void
 RenderEngine::Private::updateRenderParams()
 {
-    d.params.clearColor = renderingColorFromSrgb(qt::QColorToGfVec4f(d.settings.clearColor), d.renderingSpace);
+    d.params.clearColor = renderingColorFromSrgb(d.settings.clearColor, d.renderingSpace);
     d.params.drawMode = d.settings.drawMode;
     d.params.complexity = d.settings.complexity;
     d.params.frame = d.settings.timeCode;
@@ -1512,6 +1529,8 @@ RenderEngine::Private::makeRenderTaskParams(const SdfPathVector& renderPaths, co
     const GfMatrix4d projectionMatrix = frustum.ComputeProjectionMatrix();
     RenderTaskParams renderTaskParams;
     renderTaskParams.applyColorManagement = !d.linearColorCapture && d.settings.aov == HdAovTokens->color;
+    if (renderTaskParams.applyColorManagement)
+        renderTaskParams.colorSamplePixel = d.colorSamplePixel;
     renderTaskParams.colorManagement = d.settings.colorManagement;
     renderTaskParams.colorManagement.renderingSpace = d.renderingSpace;
     renderTaskParams.ambientOcclusion = d.settings.ambientOcclusion;
@@ -1607,7 +1626,7 @@ RenderEngine::Private::makeRenderTaskParams(const SdfPathVector& renderPaths, co
     renderTaskParams.orthographic = d.camera.GetProjection() == GfCamera::Orthographic;
 
     if (renderTaskParams.ambientOcclusion.enabled || renderTaskParams.selectionOutline.enabled
-        || renderTaskParams.prepareSelection) {
+        || renderTaskParams.prepareSelection || renderTaskParams.colorSamplePixel[0] >= 0) {
         const QString shader = renderShaderPath();
         if (!shader.isEmpty()) {
             renderTaskParams.shaderPath = TfToken(shader.toStdString());
@@ -1981,6 +2000,8 @@ RenderEngine::Private::render(bool deferDisplayModeWarmup)
             warmDocument(renderStage, renderPaths, documentParams, renderTaskParams, false);
     }
     collectCaptures(renderTaskParams);
+    if (renderTaskParams.colorSamplePixel[0] >= 0)
+        d.colorSample = d.engine->takeColorSample();
 
     if (const auto filter = d.engine->sceneIndices().renderSceneIndex;
         filter && filter->materialCount() && !filter->pendingMaterialCount() && !d.preparingMaterials
@@ -2299,6 +2320,21 @@ RenderEngine::materialCount() const
 {
     const auto filter = p->d.engine ? p->d.engine->sceneIndices().renderSceneIndex : nullptr;
     return filter ? filter->materialCount() : 0;
+}
+
+void
+RenderEngine::setColorSamplePixel(const GfVec2i& pixel)
+{
+    p->d.colorSamplePixel = pixel;
+    p->d.colorSample = {};
+}
+
+ViewportColorSample
+RenderEngine::takeColorSample()
+{
+    const auto sample = p->d.colorSample;
+    p->d.colorSample = {};
+    return sample;
 }
 
 bool

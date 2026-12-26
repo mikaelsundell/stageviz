@@ -37,6 +37,76 @@ def _renderman_version(root):
     return ".".join(part[1] for part in parts) if all(parts) else None
 
 
+def _runtime_page(details, runtime):
+    page = QtWidgets.QWidget()
+    layout = QtWidgets.QVBoxLayout(page)
+    preference = None
+    if runtime.get("packaged_renderman"):
+        form = QtWidgets.QFormLayout()
+        preference = QtWidgets.QComboBox()
+        preference.setObjectName("renderManVersionPreference")
+        for label, value in (("Auto (prefer 28.0)", "auto"), ("28.0", "28.0"), ("27.3", "27.3")):
+            preference.addItem(label, value)
+        preference.setCurrentIndex(preference.findData(runtime["renderman_preference"]))
+        form.addRow("Preferred version", preference)
+        layout.addLayout(form)
+        restart = QtWidgets.QLabel()
+        restart.setObjectName("renderManRestartNotice")
+        restart.setWordWrap(True)
+        layout.addWidget(restart)
+
+        def update_notice():
+            pending = preference.currentData()
+            if pending == runtime["renderman_startup_preference"]:
+                message = ""
+            elif pending == "auto":
+                message = "Restart Stageviz to select the RenderMan version automatically."
+            else:
+                message = f"Restart Stageviz to apply the RenderMan {pending} preference."
+            restart.setText(message)
+            restart.setVisible(bool(message))
+
+        preference.currentIndexChanged.connect(update_notice)
+        update_notice()
+
+    def save_preference():
+        if preference is not None:
+            stageviz.HydraRenderer.set_renderman_preference(preference.currentData())
+
+    text = QtWidgets.QPlainTextEdit(details)
+    text.setObjectName("renderManRuntimeDetails")
+    text.setAccessibleName("RenderMan runtime details")
+    text.setReadOnly(True)
+    text.setTabChangesFocus(True)
+    layout.addWidget(text)
+    return page, save_preference
+
+
+def _show_unavailable_runtime(parent, runtime):
+    dialog = QtWidgets.QDialog(parent)
+    dialog.setObjectName("renderManSettings")
+    dialog.setWindowTitle("Prman IPR Settings")
+    dialog.resize(510, 300)
+    layout = QtWidgets.QVBoxLayout(dialog)
+    preferred = runtime["renderman_startup_preference"]
+    details = ("No matching RenderMan Pro Server installation was found for a packaged delegate."
+               if preferred == "auto" else
+               f"RenderMan Pro Server {preferred} or its matching delegate is unavailable.")
+    page, save_preference = _runtime_page(details, runtime)
+    tabs = QtWidgets.QTabWidget()
+    tabs.setObjectName("renderManSettingsTabs")
+    tabs.addTab(page, "Runtime")
+    layout.addWidget(tabs)
+    buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok
+                                         | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+        save_preference()
+    dialog.deleteLater()
+
+
 def _renderman_root(parent, plugin_dir):
     executable = "prman.exe" if sys.platform == "win32" else "prman"
     marker = plugin_dir / "stageviz-renderman-version.txt"
@@ -287,7 +357,6 @@ class _PreviewScrollArea(QtWidgets.QScrollArea):
 class RenderManPreview(QtWidgets.QDockWidget):
     _zoom_levels = (25, 50, 75, 100, 125, 150, 200, 300, 400, 800)
     _aspect_ratios = (("1:1", 1.0), ("4:3", 4 / 3), ("16:9", 16 / 9), ("9:16", 9 / 16), ("2.39:1", 2.39))
-    _resolution_limit = 2048
 
     def __init__(self, parent, plugins, renderman_root, runtime):
         super().__init__("Prman IPR", parent)
@@ -296,6 +365,7 @@ class RenderManPreview(QtWidgets.QDockWidget):
         self._plugins = plugins
         self._backend = "RIS"
         self._runtime = runtime
+        self._resolution_limit = runtime.get("max_preview_dimension", 2048)
         self._renderman_root = renderman_root
         self._renderer = None
         self._dll_directories = []
@@ -304,6 +374,8 @@ class RenderManPreview(QtWidgets.QDockWidget):
         self._pan_position = None
         self._selection_origin = None
         self._settings_path = ""
+        state = stageviz.session().viewState()
+        self._geometry_purposes = [state.showGuides(), state.showProxy(), state.showRender()]
         self._manual_resolution = (640, 360)
         self._samples = (0, 0)
         self._quality = {}
@@ -439,6 +511,13 @@ class RenderManPreview(QtWidgets.QDockWidget):
         settings = QtWidgets.QPushButton("Settings")
         settings.setObjectName("renderManSettingsButton")
         settings.clicked.connect(self._show_settings)
+        self._purposes = QtWidgets.QToolButton()
+        self._purposes.setObjectName("renderManPurposes")
+        self._purposes.setToolTip("Purposes")
+        self._purposes.setCheckable(True)
+        self._purposes.setIcon(QtGui.QIcon(stageviz.ui().iconPath(stageviz.UI.IconRole.Display)))
+        self._purposes.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._setup_purposes()
         self._settings_warning = QtWidgets.QLabel()
         self._settings_warning.setObjectName("renderManMissingSettings")
         self._settings_warning.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
@@ -450,6 +529,7 @@ class RenderManPreview(QtWidgets.QDockWidget):
         self._settings_warning.setPalette(warning_palette)
         self._settings_warning.setStyleSheet(f"QLabel#renderManMissingSettings {{ color: {warning_color.name()}; }}")
         self._settings_warning.hide()
+        self._status.addPermanentWidget(self._purposes)
         self._status.addPermanentWidget(settings)
         self._set_resolution()
 
@@ -478,8 +558,38 @@ class RenderManPreview(QtWidgets.QDockWidget):
         self._paused_settings_timer = QtCore.QTimer(self)
         self._paused_settings_timer.setInterval(250)
         self._paused_settings_timer.timeout.connect(self._update_settings_warning)
+        self._paused_settings_timer.timeout.connect(self._update_purpose_button)
         self.visibilityChanged.connect(self._sync_timer)
         QtWidgets.QApplication.instance().aboutToQuit.connect(self._release_renderer)
+
+    def event(self, event):
+        types = QtCore.QEvent.Type
+        if event.type() == types.NonClientAreaMouseButtonDblClick and self.isFloating():
+            if event.button() == QtCore.Qt.MouseButton.LeftButton:
+                if sys.platform != "win32":
+                    if self.isMaximized():
+                        self.showNormal()
+                    else:
+                        self.showMaximized()
+                event.accept()
+                return True
+        if event.type() == types.MouseButtonDblClick and not self.isFloating() and self.widget() is not None:
+            if event.button() == QtCore.Qt.MouseButton.LeftButton and event.position().y() < self.widget().geometry().top():
+                event.accept()
+                return True
+        return super().event(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.isFloating():
+            window = self.windowHandle()
+            if window is not None:
+                types = QtCore.Qt.WindowType
+                flags = window.flags() | types.WindowMinMaxButtonsHint
+                if sys.platform == "win32":
+                    # Keep the dock's owner while using a Windows dialog caption.
+                    flags = (flags & ~types.WindowType_Mask) | types.Dialog
+                window.setFlags(flags)
 
     def _sync_timer(self):
         if self.isVisible() and not self._paused:
@@ -501,10 +611,12 @@ class RenderManPreview(QtWidgets.QDockWidget):
     def _runtime_details(self):
         plugin = self._plugins[self._backend]
         runtime = self._runtime
+        version = runtime.get("renderman_version") or _renderman_version(self._renderman_root)
         usd_version = ".".join(map(str, runtime["usd_version"]))
         return (
             f'Stageviz {runtime["configuration"]} • {runtime["runtime"]}\n'
             f'OpenUSD {usd_version} • Qt {runtime["qt_version"]}\n'
+            f'RenderMan Pro Server {version or "version unavailable"}\n'
             f'Renderer: {self._backend}\n'
             f'Render delegate: {plugin["id"]}\n'
             f'Delegate library: {plugin["library_path"]}\n'
@@ -868,6 +980,7 @@ class RenderManPreview(QtWidgets.QDockWidget):
                         self._set_resolution()
             quality = {} if render_settings_path else self._quality
             self._renderer.set_renderer_settings({**quality, **self._denoise})
+            self._renderer.set_purposes(self._update_purpose_button(), *self._geometry_purposes)
             frame = self._renderer.render_frame(self._width.value(), self._height.value(), True, self._aov.currentData(),
                                                 self._channel.currentData(), "", render_settings_path, *self._samples,
                                                 True, self._render_background.getRgb()[:3])
@@ -917,6 +1030,58 @@ class RenderManPreview(QtWidgets.QDockWidget):
             self._set_dimensions(*self._manual_resolution)
         self._set_resolution()
 
+    def _setup_purposes(self):
+        menu = QtWidgets.QMenu(self._purposes)
+        menu.setObjectName("renderManPurposesMenu")
+        header = menu.addAction("Purposes")
+        header.setEnabled(False)
+        default = menu.addAction("Default")
+        default.setCheckable(True)
+        default.setChecked(True)
+        default.setEnabled(False)
+        for index, title in ((2, "Render"), (1, "Proxy"), (0, "Guide")):
+            action = menu.addAction(title)
+            action.setObjectName(f"renderManGeometryPurpose_{title.lower()}")
+            action.setCheckable(True)
+            action.setChecked(self._geometry_purposes[index])
+            action.toggled.connect(lambda checked, i=index: self._set_geometry_purpose(i, checked))
+        menu.addSeparator()
+        menu.addAction("Material purposes").setEnabled(False)
+        self._material_purpose_group = QtGui.QActionGroup(menu)
+        for title, purpose in (("Default", "default"), ("Preview", "preview"), ("Full", "full")):
+            action = QtGui.QAction(title, menu)
+            action.setObjectName(f"renderManMaterialPurpose_{purpose}")
+            action.setCheckable(True)
+            action.setData(purpose)
+            self._material_purpose_group.addAction(action)
+            menu.addAction(action)
+            action.triggered.connect(lambda checked, value=purpose: self._set_material_purpose(value))
+        self._purposes.setMenu(menu)
+        menu.aboutToShow.connect(self._sync_material_purpose)
+        self._sync_material_purpose()
+
+    def _sync_material_purpose(self):
+        purpose = self._update_purpose_button()
+        for action in self._material_purpose_group.actions():
+            action.setChecked(action.data() == purpose)
+
+    def _update_purpose_button(self):
+        purpose = stageviz.session().viewState().iprMaterialPurpose()
+        self._purposes.setChecked(not all(self._geometry_purposes) or purpose != "full")
+        return purpose
+
+    def _set_geometry_purpose(self, index, enabled):
+        self._geometry_purposes[index] = enabled
+        self._update_purpose_button()
+        self._set_resolution()
+
+    def _set_material_purpose(self, purpose):
+        state = stageviz.session().viewState()
+        if state.iprMaterialPurpose() != purpose:
+            state.setIprMaterialPurpose(purpose)
+            self._update_purpose_button()
+            self._set_resolution()
+
     def _show_settings(self):
         dialog = QtWidgets.QDialog(self)
         dialog.setObjectName("renderManSettings")
@@ -931,11 +1096,7 @@ class RenderManPreview(QtWidgets.QDockWidget):
         scroll.setWidgetResizable(True)
         scroll.setWidget(options)
         tabs.addTab(scroll, "Options")
-        runtime = QtWidgets.QPlainTextEdit(self._runtime_details())
-        runtime.setObjectName("renderManRuntimeDetails")
-        runtime.setAccessibleName("RenderMan runtime details")
-        runtime.setReadOnly(True)
-        runtime.setTabChangesFocus(True)
+        runtime, save_preference = _runtime_page(self._runtime_details(), stageviz.HydraRenderer.runtime_info())
         tabs.addTab(runtime, "Runtime")
         layout.addWidget(tabs)
         backend = QtWidgets.QComboBox()
@@ -1186,6 +1347,7 @@ class RenderManPreview(QtWidgets.QDockWidget):
         buttons.accepted.connect(accept)
         layout.addWidget(buttons)
         if dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted:
+            save_preference()
             if view_state.cameraPath() and initial_exposure != camera_exposure.isChecked():
                 view_state.setCameraSettingsEnabled(camera_exposure.isChecked())
             path = source.currentData()
@@ -1563,11 +1725,19 @@ def show_renderman_preview():
             "Use build_app.bat release-debug to debug IPR with Release dependencies."
         )
         return None
+    if runtime.get("packaged_renderman") and not runtime["renderman_version"]:
+        _show_unavailable_runtime(parent, runtime)
+        return None
     registered = {plugin["id"]: plugin for plugin in stageviz.HydraRenderer.available_renderers()}
     plugins = {
         "RIS": registered.get("HdPrmanLoaderRendererPlugin") or registered.get("HdPrmanRendererPlugin"),
         "XPU": registered.get("HdPrmanXpuLoaderRendererPlugin") if sys.platform in ("win32", "linux") else None,
     }
+    if runtime.get("packaged_renderman"):
+        bundle = (Path(QtCore.QCoreApplication.applicationDirPath()) / "plugin" / "hdprman"
+                  / runtime["renderman_version"]).resolve()
+        plugins = {backend: plugin if plugin and Path(plugin["library_path"]).resolve().parent == bundle else None
+                   for backend, plugin in plugins.items()}
     if plugins["RIS"] is None:
         QtWidgets.QMessageBox.warning(
             parent, "Prman IPR", "Register hdPrman built for Stageviz's OpenUSD to open a RenderMan RIS preview."
@@ -1575,7 +1745,7 @@ def show_renderman_preview():
         return None
 
     plugin_dir = Path(plugins["RIS"]["library_path"]).parent
-    root = _renderman_root(parent, plugin_dir)
+    root = Path(runtime["renderman_root"]) if runtime.get("packaged_renderman") else _renderman_root(parent, plugin_dir)
     if root is None:
         return None
     _configure_renderman(root, plugin_dir)

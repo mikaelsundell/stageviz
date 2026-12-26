@@ -346,8 +346,10 @@ including repeated enumeration of a registered plugin with a missing library.
 It requires neither RenderMan nor a graphics context. The embedded companion is
 `python/testhydrarenderer.py`. Set `STAGEVIZ_TEST_HYDRA_RENDERER` to a registered
 CPU renderer ID to exercise camera motion, geometry and light edits, and
-undo/redo in a disposable process. With the RenderMan RIS loader and `RMANTREE`
-set, it also exercises the shelf script's installation prompt and verifies that
+undo/redo in a disposable process. Discovery also checks that changing the
+RenderMan preference leaves the active bundle unchanged until restart. With
+the RenderMan RIS loader and `RMANTREE` set, the suite exercises standalone
+installation discovery or the packaged Runtime controls, and verifies that
 a newly created spotlight lights the scene. It covers live Light menu changes
 and verifies that an open preview switches to the replacement stage.
 The RIS color-space check switches between explicit and stage-default
@@ -1255,6 +1257,13 @@ purposes, rendered/captured object paths, independent isolation masks and saved
 view state. An external MCP check verifies filtered geometry remains composed.
 Default-purpose geometry stays included by USD's native rendering controls.
 
+`testmaterialpurpose` switches Default, Preview and Full against three
+emissive materials. It checks live Storm pixels, inherited bindings,
+purpose-specific assignment, undo/redo and clearing only the chosen
+relationship. With `STAGEVIZ_TEST_HYDRA_RENDERER` and optionally
+`STAGEVIZ_TEST_PRMAN_XPU` set, it checks that each IPR switches those same
+bindings independently of the viewport.
+
 ### Material assignment to packaged face subsets
 
 `material_assignment_subsets_api` verifies that assigning a whole mesh overrides
@@ -1408,7 +1417,7 @@ Mesh conversion: `stageviz.convert_to_mesh_api` checks six implicit shapes, topo
 
 Live transform clipping: `stageviz.camera_preview_clipping_api` and `stageviz.gui.viewport_transform_clipping_api` cover temporary far-plane expansion, unchanged camera navigation, deferred bounds notifications, release cleanup and undo/redo. `testdragclipping.py` verifies real axis dragging beyond stale bounds, rendered visibility and restored USD state.
 
-Tools panel visibility: `stageviz.gui.viewer_tools_panel_api` covers both stacked pages, the migrated Playback preference and saved Tools visibility. `testtoolspanel.py` checks View > Tools across Select/Move/Rotate/Scale, selection changes, released viewport space and Qt screenshots.
+Tools panel visibility: `stageviz.gui.viewer_tools_panel_api` covers the timeline and manipulator pages, the migrated Playback preference and saved Tools visibility. `testtoolspanel.py` checks View > Tools across Select/Move/Rotate/Scale, selection changes, released viewport space and Qt screenshots. It also checks the Sample tool's fixed-width readout, full clipboard text, live view-transform updates, and return to Select with Esc.
 
 Spin-box keyboard focus belongs only to explicit double-click text editing. Numeric editor regressions check focus-free mouse scrubbing and arrow steps, application complexity shortcuts after release, manual-entry shortcut ownership, and undo/redo.
 

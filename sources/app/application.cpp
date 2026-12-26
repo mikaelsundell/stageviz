@@ -16,6 +16,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFileOpenEvent>
+#include <QIcon>
 #include <QPointer>
 #include <QSettings>
 #include <QStandardPaths>
@@ -76,7 +77,9 @@ ApplicationPrivate::init()
     const QString pluginUsdDir = os::getApplicationPath() + "/plugin/usd";
 #endif
 #if DEPLOY_BUILD || defined(Q_OS_WIN)
-    initHydraPlugins(pluginUsdDir);
+    const auto rendererPluginDir = initHydraPlugins(QDir(pluginUsdDir + "/..").absolutePath());
+    if (!rendererPluginDir.isEmpty())
+        pluginDirs << rendererPluginDir;
     if (QDir(pluginUsdDir).exists())
         pluginDirs << pluginUsdDir << pluginUsdDir + "/*/plugInfo.json";
 #endif
@@ -134,6 +137,7 @@ ApplicationPrivate::init()
     d.session.reset(new Session());
     d.settings.reset(new Settings());
     d.ui.reset(new UI());
+    QApplication::setWindowIcon(QIcon(d.ui->iconPath(UI::IconRole::Application)));
     d.pythonInterpreter.reset(new PythonInterpreter());
     d.mcpServer.reset(new McpServer());
 }

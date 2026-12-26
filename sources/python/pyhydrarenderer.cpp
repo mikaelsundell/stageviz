@@ -3,6 +3,7 @@
 
 #include "pyhydrarenderer.h"
 #include "application.h"
+#include "hydraplugins.h"
 #include "hydrarenderer.h"
 #include <QThread>
 #include <cmath>
@@ -288,6 +289,25 @@ namespace {
         return {};
     }
 
+    PyObject* setPurposes(RendererObject* self, PyObject* args)
+    {
+        const char* name;
+        int guides, proxy, render;
+        if (!PyArg_ParseTuple(args, "sppp:set_purposes", &name, &guides, &proxy, &render))
+            return nullptr;
+        const auto purpose = parseMaterialPurpose(QString::fromUtf8(name));
+        if (!purpose) {
+            PyErr_SetString(PyExc_ValueError, "Expected default, preview or full");
+            return nullptr;
+        }
+        if (!self->renderer || QThread::currentThread() != QCoreApplication::instance()->thread()) {
+            PyErr_SetString(PyExc_RuntimeError, "Purpose settings require an open renderer on the application thread");
+            return nullptr;
+        }
+        self->renderer->setPurposes(*purpose, guides != 0, proxy != 0, render != 0);
+        Py_RETURN_NONE;
+    }
+
     PyObject* setRendererSettings(RendererObject* self, PyObject* args)
     {
         PyObject* values;
@@ -390,8 +410,28 @@ namespace {
 #else
         const char* runtime = "platform default";
 #endif
-        return Py_BuildValue("{s:s,s:s,s:s,s:(iii)}", "configuration", PROJECT_CONFIG, "runtime", runtime, "qt_version",
-                             qVersion(), "usd_version", PXR_MAJOR_VERSION, PXR_MINOR_VERSION, PXR_PATCH_VERSION);
+        const auto& plugins = hydraPluginRuntime();
+        return Py_BuildValue("{s:s,s:s,s:s,s:(iii),s:i,s:O,s:s,s:s,s:s,s:s}", "configuration", PROJECT_CONFIG,
+                             "runtime", runtime, "qt_version", qVersion(), "usd_version", PXR_MAJOR_VERSION,
+                             PXR_MINOR_VERSION, PXR_PATCH_VERSION, "max_preview_dimension",
+                             HydraRenderer::maxPreviewDimension, "packaged_renderman",
+                             plugins.packagedRenderMan ? Py_True : Py_False, "renderman_version",
+                             plugins.renderManVersion.toUtf8().constData(), "renderman_root",
+                             plugins.renderManRoot.toUtf8().constData(), "renderman_startup_preference",
+                             plugins.renderManStartupPreference.toUtf8().constData(), "renderman_preference",
+                             preferredRenderManVersion().toUtf8().constData());
+    }
+
+    PyObject* setRenderManPreference(PyObject*, PyObject* args)
+    {
+        const char* version;
+        if (!PyArg_ParseTuple(args, "s:set_renderman_preference", &version))
+            return nullptr;
+        if (!setPreferredRenderManVersion(QString::fromUtf8(version))) {
+            PyErr_SetString(PyExc_ValueError, "Expected auto, 28.0 or 27.3");
+            return nullptr;
+        }
+        Py_RETURN_NONE;
     }
 
     PyObject* availableAovs(RendererObject* self, PyObject* args)
@@ -449,6 +489,8 @@ namespace {
                                 "Return original pixel components and the corresponding display RGB." },
                               { "set_paused", reinterpret_cast<PyCFunction>(setPaused), METH_VARARGS,
                                 "Pause or resume the delegate's background rendering." },
+                              { "set_purposes", reinterpret_cast<PyCFunction>(setPurposes), METH_VARARGS,
+                                "Set material and geometry purposes independently of the viewport." },
                               { "set_renderer_settings", reinterpret_cast<PyCFunction>(setRendererSettings),
                                 METH_VARARGS, "Replace typed delegate setting overrides for the next preview." },
                               { "renderer_settings", reinterpret_cast<PyCFunction>(rendererSettings), METH_NOARGS,
@@ -459,6 +501,8 @@ namespace {
                                 "Return the channels of the last available output buffer." },
                               { "runtime_info", runtimeInfo, METH_NOARGS | METH_STATIC,
                                 "Return Stageviz build and runtime details for the preview host." },
+                              { "set_renderman_preference", setRenderManPreference, METH_VARARGS | METH_STATIC,
+                                "Select the preferred packaged RenderMan version for the next launch." },
                               { "close", reinterpret_cast<PyCFunction>(closeRenderer), METH_NOARGS,
                                 "Release the delegate and close this preview." },
                               { nullptr, nullptr, 0, nullptr } };

@@ -32,6 +32,12 @@ origin. **F** frames the selection. Alt-double-click centers the view on a
 picked surface and sets the orbit target. Alt+Shift-double-click sets the
 active USD camera's depth-of-field focus distance to that surface without
 moving the camera or its orbit target.
+
+Clear the selection to edit stage units, the up axis, the time-code rate,
+and the start and end time codes in the Property Editor. These edits are
+undoable. Changing `metersPerUnit` updates the stage's unit metadata and leaves
+existing geometry and camera values as authored.
+
 RenderMan IPR applies the scene camera's depth of field. A short focus
 distance can blur the entire subject while it stays sharp in Storm. Set focus
 on the subject with Alt+Shift-double-click in the viewport, or use **Disable
@@ -55,7 +61,8 @@ on both sides of the framing guide.
 1. Install RenderMan Pro Server and configure a valid license.
 2. On Windows, build Stageviz with `build_app.bat Release` or
    `build_app.bat release-debug` with the RenderMan 28.0 or 27.3 SDK present.
-   Automatic discovery prefers 28.0.
+   The integrated build can package both delegates. At launch, Auto selects
+   28.0 when available and falls back to 27.3.
    The [normal and standalone build instructions](../support/prman/README.md)
    cover building against Stageviz's OpenUSD 25.11 installation.
    For a full OpenUSD build, enable `PXR_BUILD_PRMAN_PLUGIN` and set
@@ -68,13 +75,15 @@ on both sides of the framing guide.
 4. Drag [prmanipr.py](../support/prman/prmanipr.py) onto the Python
    shelf and activate the new item. Stageviz finds the installation matching
    the delegate's SDK version. For a nonstandard installation, set
-   `RENDERMAN_LOCATION` or `RMANTREE`, or select the folder when prompted.
+   `RENDERMAN_LOCATION` or `RMANTREE` before launch.
    You can rename the shelf item to **Prman IPR**.
 
 The **AOV** and **Channel** menus select the output and displayed components.
 Use the mouse wheel to zoom around the pointer, left-drag a rectangle to zoom
 to that area, middle-drag to pan, and **A** to fit the image. Open **Settings → Runtime** to
-see the host runtime, OpenUSD and Qt versions, delegate library, and RenderMan installation.
+see the host runtime, OpenUSD and Qt versions, delegate library, and active
+RenderMan version and installation. Choose **Auto**, **28.0**, or **27.3**
+there and restart Stageviz to apply a different version.
 
 The preview follows the active viewport's Light menu. Camera light, scene lights, dome light, dome background,
 and the selected HDRI update live. Ambient occlusion is a screen-space preview
@@ -82,6 +91,30 @@ effect for delegates that expose a float depth AOV. The preview follows the
 replacement stage after New or Open. Hydra scene synchronization and frame
 readback run on the application thread. The preview copies its pixels before
 returning them to Python.
+
+IPR width and height can each be set up to 8192 pixels. Memory use grows with
+the pixel count and the enabled AOVs. When **Remember state** is enabled,
+Stageviz saves the viewport's active USD camera in the stage's
+`.session` file. The viewport and IPR return to the default camera if the saved
+camera is unavailable.
+
+### Geometry and material purposes
+
+The viewport and Prman IPR each have a **Purposes** menu. The geometry
+checkboxes control which Guide, Proxy, and Render prims appear. The
+**Material purposes** section in the same menu controls which binding shades
+those prims. Storm starts with **Preview** selected and Prman IPR starts with
+**Full** selected. Each choice is saved independently in the stage's companion
+session file when **Remember state** is enabled. **Default** uses the unqualified
+USD material binding. **Preview** and **Full** fall back to that binding when
+there is no matching binding.
+
+Use the Material Editor's **Assign** menu to author a binding by purpose.
+**Relationships → Material** shows the resolved material and binding owner,
+including inherited bindings, and lets you clear the selected purpose's local
+opinion. A material that contains multiple surface outputs exposes them in its
+graph's network selector. The renderer still chooses the render context within
+the material that won the binding.
 
 ### Color management
 
@@ -108,7 +141,7 @@ Temporary preview controls include noise threshold, integrator, pixel filter,
 motion blur and depth of field. Delegate settings are passed through the typed
 `HydraRenderer.set_renderer_settings` binding. The RenderMan interactive
 denoiser uses internal auxiliary AOVs which do not appear in the export menu.
-Large resolutions scale to the IPR's 2048-pixel limit with their aspect preserved.
+Resolutions above the preview limit scale down to fit while preserving their aspect ratio.
 The **Aspect ratio** control draws a centered framing guide independently of
 resolution. The guide and letterbox are viewer overlays and stay out of exports.
 The IPR toolbar and **View → Prman IPR** menu share a **Pause render** /
@@ -143,7 +176,9 @@ selects the OCIO display transform.
 Both can be shown at the top of the viewport through **Display → Head-up
 display**. When both readouts are enabled, they share one line such as
 `Linear Rec.709 · Un-tone-mapped`. The **Raw** view leaves the transform name
-off the readout.
+off the readout. When the color readout is visible and either EV or gamma
+compensation is active, a second line shows the EV multiplier and gamma,
+for example `EV ×1 · Gamma 1.2`.
 New stages start in Linear Rec.709. Use **Render → Rendering space**
 to choose Linear Rec.709 or ACEScg at any time. The command authors
 `renderingColorSpace` on the stage's active USD RenderSettings in the root

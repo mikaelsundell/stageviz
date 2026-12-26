@@ -188,17 +188,27 @@ QLabel
     border: 0px;
 }
 
-QLineEdit
+QLineEdit,
+QLabel[SampleValue="true"]
 {
     color: $color.text;
     font-size: $font.size.small;
     background-color: $color.basealt;
+    border: 1px solid $color.borderalt;
+    border-radius: 0px;
+}
+
+QLabel[SampleValue="true"]
+{
+    padding: 0px 4px;
+}
+
+QLineEdit
+{
     selection-background-color: $color.highlight;
     height: 18px;
     min-height: 18px;
     min-width: 50px;
-    border: 1px solid $color.borderalt;
-    border-radius: 0px;
     padding: 2px;
     padding-left: 5px;
     padding-right: 5px;

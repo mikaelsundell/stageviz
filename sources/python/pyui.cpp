@@ -152,7 +152,8 @@ addUIEnums()
                                             { "Warning", static_cast<long>(UI::ColorRole::Warning) },
                                             { "Readonly", static_cast<long>(UI::ColorRole::Readonly) } };
 
-    static const EnumEntry iconRoles[] = { { "Arrow", static_cast<long>(UI::IconRole::Arrow) },
+    static const EnumEntry iconRoles[] = { { "Application", static_cast<long>(UI::IconRole::Application) },
+                                           { "Arrow", static_cast<long>(UI::IconRole::Arrow) },
                                            { "BranchClosed", static_cast<long>(UI::IconRole::BranchClosed) },
                                            { "BranchOpen", static_cast<long>(UI::IconRole::BranchOpen) },
                                            { "Camera", static_cast<long>(UI::IconRole::Camera) },

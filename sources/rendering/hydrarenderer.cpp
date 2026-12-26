@@ -3,6 +3,7 @@
 
 #include "hydrarenderer.h"
 #include "colormanagement.h"
+#include "materialpurposesceneindex.h"
 #include "renderresources.h"
 #include "session.h"
 #include "viewcamera.h"
@@ -14,6 +15,7 @@
 #include <QScopeGuard>
 #include <QThread>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -189,9 +191,8 @@ namespace {
         const int channel = channels.indexOf(requestedChannel) - 1;
         const bool applyColor = beauty && channel != 3;
         const bool composite = background != qRgb(0, 0, 0) && count == 4;
-        const auto backdrop = renderingColorFromSrgb(GfVec4f(qRed(background) / 255.0f, qGreen(background) / 255.0f,
-                                                             qBlue(background) / 255.0f, 1.0f),
-                                                     renderingSpace);
+        const auto backdrop = composite ? renderingColorFromSrgb(QColor::fromRgb(background), renderingSpace)
+                                        : GfVec4f(0.0f);
 
         buffer.Resolve();
         const void* pixels = buffer.Map();
@@ -402,6 +403,9 @@ public:
         VtDictionary rendererSettings;
         UsdStageRefPtr stage;
         std::unique_ptr<PreviewEngine> engine;
+        MaterialPurposeSceneIndex::RefPtr materialPurposeIndex;
+        std::optional<MaterialPurpose> materialPurpose;
+        std::optional<std::array<bool, 3>> geometryPurposes;
         std::optional<GlfSimpleLightVector> lights;
         std::optional<bool> domeBackground;
         TfTokenVector supportedAovs { HdAovTokens->color };
@@ -458,6 +462,7 @@ HydraRenderer::setRendererSettings(const VtDictionary& settings)
         return;
     p->d.rendererSettings = settings;
     p->d.engine.reset();
+    p->d.materialPurposeIndex.Reset();
     p->d.supportedAovs = { HdAovTokens->color };
     p->d.channels = previewChannels(4);
     p->d.linearBeauty = {};
@@ -487,8 +492,9 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
     auto* application = QCoreApplication::instance();
     if (!application || QThread::currentThread() != application->thread())
         throw std::runtime_error("Hydra preview frames must be requested on the Stageviz application thread");
-    if (width <= 0 || height <= 0 || width > 2048 || height > 2048)
-        throw std::invalid_argument("Preview dimensions must be between 1 and 2048 pixels");
+    if (width <= 0 || height <= 0 || width > maxPreviewDimension || height > maxPreviewDimension)
+        throw std::invalid_argument("Preview dimensions must be between 1 and " + std::to_string(maxPreviewDimension)
+                                    + " pixels");
     if (!previewChannels(4).contains(channel) && channel != QStringLiteral("value"))
         throw std::invalid_argument("Unknown preview channel");
     if (minSamples < 0 || maxSamples < 0 || (maxSamples && minSamples > maxSamples))
@@ -506,6 +512,7 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
         // A stage replacement needs a clean render index, including when both
         // documents use the same USD paths for different objects.
         p->d.engine.reset();
+        p->d.materialPurposeIndex.Reset();
         p->d.stage.Reset();
     }
     if (!stage)
@@ -538,8 +545,10 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
                                     + ". The current renderer supports Linear Rec.709.");
     }
     // Both RenderMan options and compiled materials belong to the old space.
-    if (p->d.engine && p->d.renderingSpace != renderingSpace)
+    if (p->d.engine && p->d.renderingSpace != renderingSpace) {
         p->d.engine.reset();
+        p->d.materialPurposeIndex.Reset();
+    }
     const SdfPath cameraId = cameraPath.isEmpty() ? viewState->cameraPath() : SdfPath(cameraPath.toStdString());
     const UsdGeomCamera sceneCamera(cameraId.IsPrimPath() ? stage->GetPrimAtPath(cameraId) : UsdPrim());
     if (!cameraPath.isEmpty() && !sceneCamera)
@@ -567,6 +576,7 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
         // Keep Hydra presentation off the GPU. RenderMan XPU configures its own CUDA devices.
         params.gpuEnabled = false;
         params.enableUsdDrawModes = false;
+        MaterialPurposeSceneIndex::Installation install(p->d.materialPurposeIndex);
         auto engine = std::make_unique<PreviewEngine>(params);
         if (engine->GetCurrentRendererId() != p->d.rendererId || !engine->SetRendererAov(HdAovTokens->color))
             throw std::runtime_error(
@@ -592,6 +602,8 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
     }
 
     auto& engine = *p->d.engine;
+    if (p->d.materialPurposeIndex)
+        p->d.materialPurposeIndex->setPurpose(p->d.materialPurpose);
     if (p->d.settingsPath != settingsId) {
         engine.SetActiveRenderSettingsPrimPath(settingsId);
         p->d.settingsPath = settingsId;
@@ -645,9 +657,11 @@ HydraRenderer::renderFrame(Session& session, int width, int height, bool fitReso
 
     UsdImagingGLRenderParams params;
     params.frame = frameTime;
-    params.showGuides = viewState->showGuides();
-    params.showProxy = viewState->showProxy();
-    params.showRender = viewState->showRender();
+    const auto purposes = p->d.geometryPurposes.value_or(
+        std::array { viewState->showGuides(), viewState->showProxy(), viewState->showRender() });
+    params.showGuides = purposes[0];
+    params.showProxy = purposes[1];
+    params.showRender = purposes[2];
     params.enableUsdDrawModes = false;
     params.gammaCorrectColors = false;
     params.enableLighting = true;
@@ -758,6 +772,13 @@ HydraRenderer::saveLinearExr(const QString& filename) const
     if (!filename.endsWith(QStringLiteral(".exr"), Qt::CaseInsensitive))
         throw std::invalid_argument("Choose a destination ending in .exr");
     saveImage(filename, false);
+}
+
+void
+HydraRenderer::setPurposes(MaterialPurpose material, bool guides, bool proxy, bool render)
+{
+    p->d.materialPurpose = material;
+    p->d.geometryPurposes = std::array { guides, proxy, render };
 }
 
 void

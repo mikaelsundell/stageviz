@@ -188,6 +188,7 @@ struct MaterialEntry {
     SdfPath shaderPath;
     QString name;
     QString shaderId;
+    QMap<QString, std::pair<SdfPath, QString>> surfaceOutputs;
     /**
      * @brief Identifiers of layers contributing opinions to the material prim.
      */

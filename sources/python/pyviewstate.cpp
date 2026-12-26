@@ -659,6 +659,56 @@ PyViewState_showRender(PyViewStateObject* self, PyObject*)
 }
 
 static PyObject*
+PyViewState_materialPurpose(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    return PyUnicode_FromString(materialPurposeName(self->viewState->materialPurpose()).toUtf8().constData());
+}
+
+static PyObject*
+PyViewState_setMaterialPurpose(PyViewStateObject* self, PyObject* args)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    const char* name;
+    if (!PyArg_ParseTuple(args, "s:setMaterialPurpose", &name))
+        return nullptr;
+    const auto purpose = parseMaterialPurpose(QString::fromUtf8(name));
+    if (!purpose) {
+        PyErr_SetString(PyExc_ValueError, "Expected default, preview or full");
+        return nullptr;
+    }
+    self->viewState->setMaterialPurpose(*purpose);
+    Py_RETURN_NONE;
+}
+
+static PyObject*
+PyViewState_iprMaterialPurpose(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    return PyUnicode_FromString(materialPurposeName(self->viewState->iprMaterialPurpose()).toUtf8().constData());
+}
+
+static PyObject*
+PyViewState_setIprMaterialPurpose(PyViewStateObject* self, PyObject* args)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    const char* name;
+    if (!PyArg_ParseTuple(args, "s:setIprMaterialPurpose", &name))
+        return nullptr;
+    const auto purpose = parseMaterialPurpose(QString::fromUtf8(name));
+    if (!purpose) {
+        PyErr_SetString(PyExc_ValueError, "Expected default, preview or full");
+        return nullptr;
+    }
+    self->viewState->setIprMaterialPurpose(*purpose);
+    Py_RETURN_NONE;
+}
+
+static PyObject*
 PyViewState_setShowRender(PyViewStateObject* self, PyObject* args)
 {
     if (!checkViewState(self->viewState))
@@ -1241,6 +1291,14 @@ static PyMethodDef PyViewState_methods[] = {
       "Get viewport render purpose visibility" },
     { "setShowRender", reinterpret_cast<PyCFunction>(PyViewState_setShowRender), METH_VARARGS,
       "Set viewport render purpose visibility" },
+    { "materialPurpose", reinterpret_cast<PyCFunction>(PyViewState_materialPurpose), METH_NOARGS,
+      "Get the viewport material binding purpose" },
+    { "setMaterialPurpose", reinterpret_cast<PyCFunction>(PyViewState_setMaterialPurpose), METH_VARARGS,
+      "Set the viewport material binding purpose" },
+    { "iprMaterialPurpose", reinterpret_cast<PyCFunction>(PyViewState_iprMaterialPurpose), METH_NOARGS,
+      "Get the IPR material binding purpose" },
+    { "setIprMaterialPurpose", reinterpret_cast<PyCFunction>(PyViewState_setIprMaterialPurpose), METH_VARARGS,
+      "Set the IPR material binding purpose" },
     { "sceneMaterialsEnabled", reinterpret_cast<PyCFunction>(PyViewState_sceneMaterialsEnabled), METH_NOARGS,
       "Get the scene material state" },
     { "setSceneMaterialsEnabled", reinterpret_cast<PyCFunction>(PyViewState_setSceneMaterialsEnabled), METH_VARARGS,

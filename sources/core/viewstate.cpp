@@ -25,6 +25,8 @@ public:
         bool showGuides = true;
         bool showProxy = true;
         bool showRender = true;
+        MaterialPurpose materialPurpose = MaterialPurpose::Preview;
+        MaterialPurpose iprMaterialPurpose = MaterialPurpose::Full;
         ViewState::AmbientOcclusionSettings ambientOcclusion;
         bool sceneLightsEnabled = true;
         bool defaultCameraLightEnabled = true;
@@ -452,6 +454,36 @@ bool
 ViewState::showGuides() const
 {
     return p->d.showGuides;
+}
+
+MaterialPurpose
+ViewState::materialPurpose() const
+{
+    return p->d.materialPurpose;
+}
+
+void
+ViewState::setMaterialPurpose(MaterialPurpose purpose)
+{
+    if (p->d.materialPurpose == purpose)
+        return;
+    p->d.materialPurpose = purpose;
+    Q_EMIT purposesChanged();
+}
+
+MaterialPurpose
+ViewState::iprMaterialPurpose() const
+{
+    return p->d.iprMaterialPurpose;
+}
+
+void
+ViewState::setIprMaterialPurpose(MaterialPurpose purpose)
+{
+    if (p->d.iprMaterialPurpose == purpose)
+        return;
+    p->d.iprMaterialPurpose = purpose;
+    Q_EMIT iprMaterialPurposeChanged();
 }
 
 void

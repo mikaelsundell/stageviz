@@ -66,6 +66,7 @@ public:
      */
     enum IconRole {
         // Keep role values stable for callers using integer IDs.
+        Application = 56,
         Arrow = 0,
         BranchClosed = 1,
         BranchOpen = 2,

@@ -61,6 +61,12 @@ srgbToLinear(float value)
 }
 
 float
+linearToSrgb(float value)
+{
+    return value <= 0.0031308f ? value * 12.92f : 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
+}
+
+float
 cameraExposureScale(const UsdGeomCamera& camera, UsdTimeCode time)
 {
     const float scale = camera ? camera.ComputeLinearExposureScale(time) : 1.0f;
@@ -81,6 +87,7 @@ public:
     static OCIO::ConstConfigRcPtr config();
     static QString configName();
     static QStringList views();
+    static OCIO::DisplayViewTransformRcPtr displayTransform(const ColorManagementSettings& settings);
     static OCIO::ConstCPUProcessorRcPtr displayProcessor(const ColorManagementSettings& settings);
     static QImage displayImage(const QImage& linear, const ColorManagementSettings& settings);
 
@@ -176,9 +183,10 @@ ColorTransformPrivate::configName()
 }
 
 GfVec4f
-renderingColorFromSrgb(const GfVec4f& color, RenderingSpace space)
+renderingColorFromSrgb(const QColor& color, RenderingSpace space)
 {
-    GfVec4f result(srgbToLinear(color[0]), srgbToLinear(color[1]), srgbToLinear(color[2]), color[3]);
+    GfVec4f result(srgbToLinear(color.redF()), srgbToLinear(color.greenF()), srgbToLinear(color.blueF()),
+                   color.alphaF());
     if (space == RenderingSpace::ACEScg) {
         static const auto processor = ColorTransformPrivate::config()
                                           ->getProcessor(ocioRenderingSpace(RenderingSpace::LinearRec709),
@@ -186,6 +194,31 @@ renderingColorFromSrgb(const GfVec4f& color, RenderingSpace space)
                                           ->getDefaultCPUProcessor();
         processor->applyRGB(result.data());
     }
+    return result;
+}
+
+QColor
+displayColorFromSrgb(const QColor& color, const ColorManagementSettings& settings)
+{
+    if (!color.isValid())
+        return {};
+
+    // Preview the straight color even when the background carries coverage.
+    // A one-pixel image uses the same exposure, view, gamma, and byte encoding as IPR.
+    QImage linear(1, 1, QImage::Format_RGBA32FPx4_Premultiplied);
+    if (linear.isNull())
+        return {};
+    const auto scene = renderingColorFromSrgb(color, settings.renderingSpace);
+    auto* rgba = reinterpret_cast<float*>(linear.bits());
+    rgba[0] = scene[0];
+    rgba[1] = scene[1];
+    rgba[2] = scene[2];
+    rgba[3] = 1.0f;
+    const auto display = colorManagementImage(linear, settings);
+    if (display.isNull())
+        return {};
+    QColor result = display.pixelColor(0, 0);
+    result.setAlphaF(color.alphaF());
     return result;
 }
 
@@ -209,6 +242,16 @@ ColorTransformPrivate::replaceAll(std::string& text, const std::string& from, co
     }
 }
 
+OCIO::DisplayViewTransformRcPtr
+ColorTransformPrivate::displayTransform(const ColorManagementSettings& settings)
+{
+    const auto transform = OCIO::DisplayViewTransform::Create();
+    transform->setSrc(ocioRenderingSpace(settings.renderingSpace));
+    transform->setDisplay("sRGB - Display");
+    transform->setView(settings.view.toUtf8().constData());
+    return transform;
+}
+
 OCIO::ConstCPUProcessorRcPtr
 ColorTransformPrivate::displayProcessor(const ColorManagementSettings& settings)
 {
@@ -222,11 +265,7 @@ ColorTransformPrivate::displayProcessor(const ColorManagementSettings& settings)
     const auto cached = processors.constFind(key);
     if (cached != processors.cend())
         return cached.value();
-    const auto transform = OCIO::DisplayViewTransform::Create();
-    transform->setSrc(space);
-    transform->setDisplay("sRGB - Display");
-    transform->setView(settings.view.toUtf8().constData());
-    const auto processor = config()->getProcessor(transform)->getDefaultCPUProcessor();
+    const auto processor = config()->getProcessor(displayTransform(settings))->getDefaultCPUProcessor();
     processors.insert(key, processor);
     return processor;
 }
@@ -336,11 +375,7 @@ ColorTransform::prepare(const ColorManagementSettings& settings, HgiFormat forma
         std::string code;
         std::string arguments;
         if (settings.view != QStringLiteral("Raw")) {
-            const auto transform = OCIO::DisplayViewTransform::Create();
-            transform->setSrc(ocioRenderingSpace(settings.renderingSpace));
-            transform->setDisplay("sRGB - Display");
-            transform->setView(settings.view.toUtf8().constData());
-            const auto processor = p->config()->getProcessor(transform)->getDefaultGPUProcessor();
+            const auto processor = p->config()->getProcessor(p->displayTransform(settings))->getDefaultGPUProcessor();
             auto desc = OCIO::GpuShaderDesc::CreateShaderDesc();
             desc->setFunctionName("stagevizDisplay");
             desc->setResourcePrefix("stagevizOcio");

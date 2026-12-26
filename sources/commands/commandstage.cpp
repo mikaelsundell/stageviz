@@ -6,14 +6,17 @@
 #include "commandutils.h"
 #include "tracelocks.h"
 #include "usdutils.h"
+#include <cmath>
 #include <memory>
 #include <pxr/usd/sdf/attributeSpec.h>
 #include <pxr/usd/sdf/changeBlock.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/primSpec.h>
+#include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/usd/editContext.h>
 #include <pxr/usd/usd/editTarget.h>
 #include <pxr/usd/usd/prim.h>
+#include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdRender/settings.h>
 #include <pxr/usd/usdRender/tokens.h>
 
@@ -27,15 +30,12 @@ Command
 stageUp(Session::StageUp stageUp)
 {
     auto state = std::make_shared<Session::StageUp>(Session::StageUp::Y);
-
     return Command(
         [stageUp, state](Session* session) {
             session->beginProgressBlock("Set stage up", 1);
-
             command::runWorker([session, stageUp, state]() {
                 *state = session->stageUp();
                 session->setStageUp(stageUp);
-
                 command::queueToSession(session, [session, stageUp]() {
                     using Status = Session::Notify::Status;
                     const QString axis = (stageUp == Session::StageUp::Z) ? "Z" : "Y";
@@ -48,10 +48,8 @@ stageUp(Session::StageUp stageUp)
         },
         [state](Session* session) {
             session->beginProgressBlock("Undo set stage up", 1);
-
             command::runWorker([session, state]() {
                 session->setStageUp(*state);
-
                 command::queueToSession(session, [session, state]() {
                     using Status = Session::Notify::Status;
                     const QString axis = (*state == Session::StageUp::Z) ? "Z" : "Y";
@@ -62,6 +60,96 @@ stageUp(Session::StageUp stageUp)
                 });
             });
         });
+}
+
+static Command
+setStageFields(const QString& name, const QList<std::pair<TfToken, double>>& fields, bool valid)
+{
+    struct State {
+        SdfLayerHandle root;
+        QList<VtValue> previous;
+        bool applied = false;
+    };
+    auto state = std::make_shared<State>();
+    auto run = [name, fields, valid, state](Session* session, bool undo) {
+        if (!session || (undo && !state->applied))
+            return;
+        command::beginDeferred(session, (undo ? "Undo " : "Set ") + name, 1);
+        command::runWorker([=]() {
+            bool success = false;
+            {
+                WRITE_LOCKER(locker, session->stageLock(), "stageLock");
+                const auto stage = session->stageUnsafe();
+                const auto root = stage ? stage->GetRootLayer() : SdfLayerHandle();
+                if (valid && root && root->PermissionToEdit() && (!undo || root == state->root)) {
+                    const auto path = SdfPath::AbsoluteRootPath();
+                    QList<VtValue> current;
+                    for (const auto& field : fields)
+                        current.append(root->GetField(path, field.first));
+                    if (!undo) {
+                        state->root = root;
+                        state->previous = current;
+                    }
+                    auto write = [&](const TfToken& field, const VtValue& value) {
+                        if (value.IsEmpty())
+                            root->EraseField(path, field);
+                        else
+                            root->SetField(path, field, value);
+                        return root->GetField(path, field) == value;
+                    };
+                    SdfChangeBlock block;
+                    success = true;
+                    for (qsizetype i = 0; i < fields.size(); ++i) {
+                        const auto& [field, value] = fields.at(i);
+                        success = write(field, undo ? state->previous.at(i) : VtValue(value)) && success;
+                    }
+                    if (!success) {
+                        for (qsizetype i = 0; i < fields.size(); ++i)
+                            write(fields.at(i).first, current.at(i));
+                    }
+                    if (success)
+                        state->applied = !undo;
+                }
+            }
+            command::queueToSession(session, [=]() {
+                using Status = Session::Notify::Status;
+                command::finishDeferred(session,
+                                        success
+                                            ? (undo ? QString("Restored %1").arg(name) : QString("Set %1").arg(name))
+                                            : QString("Could not edit stage metadata %1").arg(name),
+                                        {}, success ? Status::Success : Status::Error);
+                if (success)
+                    session->notifyRedraw();
+            });
+        });
+    };
+    return Command([run](Session* session) { run(session, false); }, [run](Session* session) { run(session, true); });
+}
+
+Command
+setStageMetersPerUnit(double value)
+{
+    return setStageFields("stage units", { { UsdGeomTokens->metersPerUnit, value } },
+                          std::isfinite(value) && value > 0.0);
+}
+
+Command
+setStageTimeCodesPerSecond(double value)
+{
+    return setStageFields("stage time-code rate", { { SdfFieldKeys->TimeCodesPerSecond, value } },
+                          std::isfinite(value) && value > 0.0);
+}
+
+Command
+setStageTimeCodeRange(std::optional<double> start, std::optional<double> end)
+{
+    QList<std::pair<TfToken, double>> fields;
+    if (start)
+        fields.append({ SdfFieldKeys->StartTimeCode, *start });
+    if (end)
+        fields.append({ SdfFieldKeys->EndTimeCode, *end });
+    const bool valid = !fields.isEmpty() && (!start || std::isfinite(*start)) && (!end || std::isfinite(*end));
+    return setStageFields("stage time-code range", fields, valid);
 }
 
 Command

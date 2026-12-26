@@ -55,7 +55,11 @@ In the Outliner, **Tab** starts renaming, **Up/Down** moves selection and
 | --- | --- |
 | A / F / V | Frame all / frame selected / reset view |
 | Q / W / E / R | Select / Move / Rotate / Scale |
+| S in the viewport tools | Toggle Sample |
+| Esc in the viewport tools | Return to Select from Move, Rotate, Scale, Pivot, or Sample |
 | G | Toggle grid |
+| `+` (or `=`) / `-` | Step exposure up / down through the EV presets |
+| Shift + `+` / Shift + `-` | Step gamma up / down through the gamma presets |
 | 1 / 2 / 3 / 4 | Low / Medium / High / Very high complexity |
 | Alt+S / Alt+W | Shaded / wireframe |
 | D / Shift+D / Alt+D | Toggle dome light / toggle dome background / use default HDRI |
@@ -68,11 +72,17 @@ In the Outliner, **Tab** starts renaming, **Up/Down** moves selection and
 | Ctrl+Space / Shift+Space / Alt+Space | Toggle Stage statistics / GPU performance / Camera axis |
 | M / P / Shift+P / Backtick | Toggle Material Editor / Python / Progress / Console |
 
+Double-click a floating Material Editor, Prman IPR, Progress, Python or
+Console title bar to maximize or restore the window.
+
 | Gesture | Action |
 | --- | --- |
 | Alt+left-drag | Orbit around the current pivot |
 | Middle-drag | Pan |
 | Wheel or Alt+right-drag | Zoom |
+| Left-click or left-drag with Sample active | Sample viewport color in the tools panel |
+| Click the viewport sample swatch | Copy the coordinates, linear RGBA, and 8-bit display RGB |
+| Right-click with Sample active | Exit Sample |
 | Alt+left-double-click | Center the view on the picked surface and set the orbit pivot |
 | Alt+Shift+left-double-click | Set the active USD camera's depth-of-field focus distance |
 | Drag to sweep / Shift+drag to sweep | Select a region / extend the selection |

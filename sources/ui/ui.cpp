@@ -354,7 +354,7 @@ UIPrivate::updateTheme()
     map(UI::ColorRole::ItemAlt, QColor::fromHsl(220, 6, 42));
     map(UI::ColorRole::Progress, QColor::fromHsl(216, 82, 20));
     map(UI::ColorRole::Readonly, QColor::fromHsl(0, 0, 160));
-    map(UI::ColorRole::Render, QColor::fromHsl(0, 0, 40));
+    map(UI::ColorRole::Render, QColor::fromHsl(0, 0, 20));
     map(UI::ColorRole::RenderAlt, QColor::fromHsl(210, 6, 25));
     map(UI::ColorRole::Selection, QColor::fromHsl(35, 240, 160));
     map(UI::ColorRole::SelectionAlt, QColor::fromHsl(0, 0, 220));
@@ -363,6 +363,7 @@ UIPrivate::updateTheme()
     map(UI::ColorRole::TextAlt, QColor::fromHsl(0, 0, 150));
     map(UI::ColorRole::Warning, QColor::fromHsl(50, 130, 100));
 
+    d.icons[roleName(UI::IconRole::Application)] = ":/icons/resources/AppIcon.png";
     d.icons[roleName(UI::IconRole::Arrow)] = ":/icons/resources/Arrow.png";
     d.icons[roleName(UI::IconRole::BranchClosed)] = ":/icons/resources/BranchClosed.png";
     d.icons[roleName(UI::IconRole::BranchOpen)] = ":/icons/resources/BranchOpen.png";

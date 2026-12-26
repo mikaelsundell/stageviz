@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "materialpurpose.h"
 #include <QImage>
 #include <QList>
 #include <QString>
@@ -20,6 +21,11 @@ class Session;
  */
 class HydraRenderer final {
 public:
+    /**
+     * @brief Largest supported width or height for an interactive preview.
+     */
+    static constexpr int maxPreviewDimension = 8192;
+
     /**
      * @brief Describes a registered renderer without testing its availability.
      */
@@ -94,6 +100,11 @@ public:
                       const QString& output = QStringLiteral("color"), const QString& channel = QStringLiteral("rgb"),
                       const QString& cameraPath = {}, const QString& settingsPath = {}, int minSamples = 0,
                       int maxSamples = 0, bool allAovs = false, QRgb background = qRgb(0, 0, 0));
+
+    /**
+     * @brief Sets material binding and geometry purposes independently of the viewport.
+     */
+    void setPurposes(MaterialPurpose material, bool guides, bool proxy, bool render);
 
     /**
      * @brief Writes the last beauty buffer as a full-float scene-linear RGBA OpenEXR.

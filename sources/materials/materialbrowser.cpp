@@ -9,6 +9,7 @@
 #include "commandselection.h"
 #include "commandstack.h"
 #include "materialitem.h"
+#include "materialpurpose.h"
 #include "messagedialog.h"
 #include "mime.h"
 #include "perfscope.h"
@@ -19,6 +20,7 @@
 #include "tracelocks.h"
 #include "ui.h"
 #include "usdutils.h"
+#include "viewstate.h"
 #include <QAbstractItemView>
 #include <QAction>
 #include <QActionGroup>
@@ -68,6 +70,7 @@ namespace stageviz {
 class MaterialBrowserPrivate : public QObject {
 public:
     static constexpr int SwatchImageRole = Qt::UserRole + 1;
+    static constexpr int SurfaceOutputCountRole = Qt::UserRole + 2;
 
     void init();
     void rebuild();
@@ -82,7 +85,6 @@ public:
     void updateViewSizes();
     void showViewMenu();
     void showContextMenu(QAbstractItemView* view, const QPoint& position);
-    void assignMaterial(const MaterialEntry& material);
     void selectMaterials(const QList<MaterialEntry>& materials);
     void beginRename(QAbstractItemView* view, int row = -1);
     void commitRename(int row, const QString& name);
@@ -202,6 +204,16 @@ public:
 
             const QString text = opt.fontMetrics.elidedText(opt.text, Qt::ElideRight, textRect.width());
             painter->drawText(textRect, Qt::AlignCenter | Qt::TextSingleLine, text);
+
+            const int outputCount = index.data(MaterialBrowserPrivate::SurfaceOutputCountRole).toInt();
+            if (outputCount > 1) {
+                const QString badge = QString::number(outputCount);
+                const QSize size(opt.fontMetrics.horizontalAdvance(badge) + 10, textHeight);
+                const QRect rect(fullRect.topRight() - QPoint(size.width() + padding, -padding), size);
+                painter->fillRect(rect, opt.palette.color(group, QPalette::Base));
+                painter->setPen(opt.palette.color(group, QPalette::Text));
+                painter->drawText(rect, Qt::AlignCenter, badge);
+            }
 
             painter->restore();
         }
@@ -503,8 +515,11 @@ MaterialBrowserPrivate::showDisplayMenu()
         });
     };
 
-    for (const QString& type : std::as_const(orderedTypes))
+    for (const QString& type : std::as_const(orderedTypes)) {
         addTypeAction(type);
+        if (type == standardTypes.front() && orderedTypes.size() > 1)
+            menu.addSeparator();
+    }
     if (!orderedTypes.isEmpty() && !otherTypes.isEmpty())
         menu.addSeparator();
     for (const QString& type : std::as_const(otherTypes))
@@ -550,8 +565,10 @@ MaterialBrowserPrivate::showContextMenu(QAbstractItemView* view, const QPoint& p
     menu.setToolTipsVisible(true);
     menu.setAttribute(Qt::WA_NoMouseReplay);
 
-    QAction* assignAction = nullptr;
-    QMap<QAction*, SdfPath> subsetActions;
+    auto* assignMenu = menu.addMenu(tr("Assign"));
+    assignMenu->setObjectName("assignMaterialMenu");
+    assignMenu->setEnabled(hasSceneSelection);
+    QMap<QAction*, std::pair<QList<SdfPath>, TfToken>> assignments;
     {
         READ_LOCKER(locker, session()->stageLock(), "stageLock");
         const auto paths = session()->selectionList()->paths();
@@ -560,16 +577,19 @@ MaterialBrowserPrivate::showContextMenu(QAbstractItemView* view, const QPoint& p
         const auto subsets = mesh && mesh.IsA<UsdGeomMesh>() && !mesh.IsInstanceProxy()
                                  ? UsdShadeMaterialBindingAPI(mesh).GetMaterialBindSubsets()
                                  : std::vector<UsdGeomSubset>();
-        if (!subsets.empty()) {
-            auto* assignMenu = menu.addMenu(tr("Assign"));
-            assignMenu->setObjectName("assignMaterialMenu");
-            assignAction = assignMenu->addAction(tr("Whole object"));
-            assignAction->setObjectName("assignWholeObject");
-            auto* faces = assignMenu->addMenu(tr("Face subsets"));
-            faces->setObjectName("assignFaceSubsetsMenu");
+        const auto addAssignments = [&](QMenu* parent, const QString& label, MaterialPurpose purpose) {
+            const auto token = materialBindingPurpose(purpose);
+            const auto suffix = token.IsEmpty() ? QString() : QStringLiteral("_") + materialPurposeName(purpose);
+            auto* whole = parent->addAction(subsets.empty() ? label : tr("Whole object"));
+            whole->setObjectName(QStringLiteral("assignWholeObject") + suffix);
+            assignments.insert(whole, { paths, token });
+            if (subsets.empty())
+                return;
+            auto* faces = parent->addMenu(tr("Face subsets"));
+            faces->setObjectName(QStringLiteral("assignFaceSubsetsMenu") + suffix);
             faces->setToolTipsVisible(true);
             for (const auto& subset : subsets) {
-                const auto bound = UsdShadeMaterialBindingAPI(subset.GetPrim()).ComputeBoundMaterial();
+                const auto bound = UsdShadeMaterialBindingAPI(subset.GetPrim()).ComputeBoundMaterial(token);
                 const QString path = QString::fromStdString(subset.GetPath().GetString());
                 const QString materialPath = bound ? QString::fromStdString(bound.GetPath().GetString()) : QString();
                 const QString materialName = bound ? QString::fromStdString(bound.GetPrim().GetName().GetString())
@@ -578,16 +598,20 @@ MaterialBrowserPrivate::showContextMenu(QAbstractItemView* view, const QPoint& p
                     QStringLiteral("%1 — %2").arg(QString::fromStdString(subset.GetPrim().GetName().GetString()),
                                                   materialName));
                 action->setObjectName(QStringLiteral("assignFaceSubset_%1")
-                                          .arg(QString::fromStdString(subset.GetPrim().GetName().GetString())));
+                                          .arg(QString::fromStdString(subset.GetPrim().GetName().GetString()))
+                                      + suffix);
                 action->setData(path);
                 action->setToolTip(tr("%1\nCurrent material: %2").arg(path, bound ? materialPath : tr("Unassigned")));
-                subsetActions.insert(action, subset.GetPath());
+                assignments.insert(action, { { subset.GetPath() }, token });
             }
-        }
-        else
-            assignAction = menu.addAction(tr("Assign"));
+        };
+        addAssignments(assignMenu, tr("Default"), MaterialPurpose::Default);
+        assignMenu->addSeparator();
+        addAssignments(subsets.empty() ? assignMenu : assignMenu->addMenu(tr("Preview")), tr("Preview"),
+                       MaterialPurpose::Preview);
+        addAssignments(subsets.empty() ? assignMenu : assignMenu->addMenu(tr("Full")), tr("Full"),
+                       MaterialPurpose::Full);
     }
-    assignAction->setEnabled(hasSceneSelection);
 
     menu.addSeparator();
 
@@ -618,6 +642,8 @@ MaterialBrowserPrivate::showContextMenu(QAbstractItemView* view, const QPoint& p
         auto* action = replaceMenu->addAction(pair.first);
         action->setObjectName(QStringLiteral("replaceMaterialNetwork_%1").arg(static_cast<int>(pair.second)));
         replaceActions.insert(action, pair.second);
+        if (pair.second == MaterialType::PreviewSurface)
+            replaceMenu->addSeparator();
     }
     {
         READ_LOCKER(locker, session()->stageLock(), "stageLock");
@@ -637,12 +663,9 @@ MaterialBrowserPrivate::showContextMenu(QAbstractItemView* view, const QPoint& p
     QAction* action = menu.exec(view->viewport()->mapToGlobal(position));
     if (!action)
         return;
-    if (action == assignAction) {
-        assignMaterial(contextMaterial);
-    }
-    else if (subsetActions.contains(action)) {
+    if (const auto assignment = assignments.constFind(action); assignment != assignments.cend()) {
         session()->commandStack()->execute(
-            new Command(stageviz::assignMaterial({ subsetActions.value(action) }, contextMaterial.materialPath)));
+            new Command(stageviz::assignMaterial(assignment->first, contextMaterial.materialPath, assignment->second)));
     }
     else if (action == selectAction) {
         const QList<MaterialEntry> selected = d.browser->selectedEntries();
@@ -706,6 +729,7 @@ MaterialBrowserPrivate::selectMaterials(const QList<MaterialEntry>& materials)
         materialPaths.insert(material.materialPath);
 
     QList<SdfPath> paths;
+    const auto purpose = materialBindingPurpose(session()->viewState()->materialPurpose());
 
     {
         READ_LOCKER(locker, session()->stageLock(), "stageLock");
@@ -723,22 +747,13 @@ MaterialBrowserPrivate::selectMaterials(const QList<MaterialEntry>& materials)
                 continue;
 
             const UsdShadeMaterial bound = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(&bindings,
-                                                                                                 &collections);
+                                                                                                 &collections, purpose);
             if (bound && materialPaths.find(bound.GetPath()) != materialPaths.end())
                 paths.append(prim.GetPath());
         }
     }
 
     session()->commandStack()->execute(new Command(selectPaths(paths)));
-}
-
-
-void
-MaterialBrowserPrivate::assignMaterial(const MaterialEntry& material)
-{
-    const QList<SdfPath> paths = session()->selectionList()->paths();
-    if (!paths.isEmpty())
-        session()->commandStack()->execute(new Command(stageviz::assignMaterial(paths, material.materialPath)));
 }
 
 
@@ -903,6 +918,8 @@ MaterialBrowserPrivate::updateRow(int row)
     const QString path = QString::fromStdString(entry.materialPath.GetString());
     const QString type = MaterialUtils::shaderTypeLabel(entry.shaderId);
     QList<QPair<QString, QString>> fields { { QStringLiteral("Shader type"), type }, { QStringLiteral("Path"), path } };
+    if (entry.surfaceOutputs.size() > 1)
+        fields.append({ tr("Surface outputs"), entry.surfaceOutputs.keys().join(QStringLiteral(", ")) });
     fields.append(
         qt::layerToolTipFields(entry.definingLayerIdentifier,
                                entry.layerIdentifiers.isEmpty() ? QString() : entry.layerIdentifiers.constLast(),
@@ -919,6 +936,7 @@ MaterialBrowserPrivate::updateRow(int row)
         item->setText(entry.name);
         item->setToolTip(tooltip);
         item->setData(SwatchImageRole, image);
+        item->setData(SurfaceOutputCountRole, entry.surfaceOutputs.size());
         item->setIcon(icon);
     }
 
@@ -1124,7 +1142,7 @@ MaterialBrowser::setEntries(const QList<MaterialEntry>& entries)
 
     auto sameMaterial = [&](const MaterialEntry& a, const MaterialEntry& b) {
         return a.materialPath == b.materialPath && a.shaderPath == b.shaderPath && a.shaderId == b.shaderId
-               && sameParameters(a.parameters, b.parameters);
+               && a.surfaceOutputs == b.surfaceOutputs && sameParameters(a.parameters, b.parameters);
     };
 
     QList<MaterialEntry> orderedEntries = entries;

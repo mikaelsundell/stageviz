@@ -244,14 +244,13 @@ REM search paths for deploywin.py
 set "deploy_search_paths=%prefix%;%prefix_bin%;%prefix_lib%;%prefix%\python;%prefix_lib%\python;%prefix_plugin_root%;%prefix_plugin_usd%;%prefix_usd_root%;%python_runtime_dir%;%python_runtime_dir%\DLLs"
 
 REM directories that deploywin.py should copy as-is
-set "copy_dirs=%prefix_plugin_usd%|plugin\usd|plugins;%prefix_usd_root%|usd;%python_runtime_dir%\DLLs|DLLs;%python_runtime_dir%\Lib|Lib"
+set "copy_dirs=%prefix_plugin_usd%|plugin\usd|plugins;%prefix_usd_root%|usd|plugins;%python_runtime_dir%\DLLs|DLLs;%python_runtime_dir%\Lib|Lib"
 set "copy_dirs=%copy_dirs%;%app_dir%support\fileformats|support\fileformats;%app_dir%support\python|support\python"
 set "external_dlls="
-set "hdprman_dir=%build_dir%\%current_build_type%\plugin\usd\hdprman"
-if /I not "%current_build_type%"=="Debug" if exist "%hdprman_dir%\hdPrmanLoader.dll" (
-    echo Including the built RenderMan Hydra delegate
-    set "copy_dirs=!copy_dirs!;%hdprman_dir%|plugin\usd\hdprman|plugins"
-    set "deploy_search_paths=!deploy_search_paths!;%hdprman_dir%"
+set "hdprman_dir=%build_dir%\%current_build_type%\plugin\hdprman"
+if /I not "%current_build_type%"=="Debug" for %%V in (28.0 27.3) do if exist "%hdprman_dir%\%%V\hdPrmanLoader.dll" (
+    echo Including the RenderMan %%V Hydra delegate
+    set "copy_dirs=!copy_dirs!;%hdprman_dir%\%%V|plugin\hdprman\%%V|bundled-plugins"
     set "external_dlls=libprman.dll;libpxrcore.dll;libstats.dll"
 )
 

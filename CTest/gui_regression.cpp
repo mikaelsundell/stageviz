@@ -815,12 +815,12 @@ renderPrimitiveSelectionApi()
 void
 renderCpuDisplayImageApi()
 {
-    const GfVec4f picked(0.5f, 0.25f, 0.75f, 0.4f);
+    const QColor picked = QColor::fromRgbF(0.5f, 0.25f, 0.75f, 0.4f);
     const auto rec709 = stageviz::renderingColorFromSrgb(picked, stageviz::RenderingSpace::LinearRec709);
     const auto acescg = stageviz::renderingColorFromSrgb(picked, stageviz::RenderingSpace::ACEScg);
-    require(std::abs(rec709[0] - 0.214041f) < 0.00001f && rec709[3] == picked[3],
+    require(std::abs(rec709[0] - 0.214041f) < 0.00001f && rec709[3] == picked.alphaF(),
             "sRGB picker color is decoded and alpha is preserved");
-    require(std::abs(acescg[0] - rec709[0]) > 0.01f && acescg[3] == picked[3],
+    require(std::abs(acescg[0] - rec709[0]) > 0.01f && acescg[3] == picked.alphaF(),
             "an ACEScg renderer receives the picker color in the declared gamut");
 
     QImage linear(3, 1, QImage::Format_RGBA32FPx4_Premultiplied);
@@ -1450,7 +1450,7 @@ propertyMaterialLightDropdownApi()
         }
     };
     drain();
-    auto* combo = tree.findChild<QComboBox*>();
+    auto* combo = qobject_cast<QComboBox*>(tree.itemWidget(address, stageviz::PropertyItem::Value));
     require(combo && combo->findText("mirror") >= 0, "MaterialX string opens a dropdown");
     current->commandStack()->clear();
     combo->setCurrentText("mirror");
@@ -2300,7 +2300,7 @@ propertyAssetEditorApi()
     tree.setCurrentItem(find(format.GetPath()), stageviz::PropertyItem::Value);
     tree.editItem(find(format.GetPath()), stageviz::PropertyItem::Value);
     drain();
-    auto* combo = tree.findChild<QComboBox*>();
+    auto* combo = qobject_cast<QComboBox*>(tree.itemWidget(find(format.GetPath()), stageviz::PropertyItem::Value));
     require(combo && combo->findText("angular") >= 0, "texture format opens the allowed-token dropdown");
     combo->setCurrentText("angular");
     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
@@ -2429,7 +2429,7 @@ propertyAssetEditorApi()
     embedded->setCurrentItem(embeddedFile, stageviz::PropertyItem::Value);
     embedded->editItem(embeddedFile, stageviz::PropertyItem::Value);
     drain();
-    auto* editor = embedded->findChild<QLineEdit*>();
+    auto* editor = qobject_cast<QLineEdit*>(embedded->itemWidget(embeddedFile, stageviz::PropertyItem::Value));
     const int helperLeft = embedded->header()->sectionViewportPosition(stageviz::PropertyItem::Browse);
     require(editor && editor->isVisible() && editor->geometry().right() < helperLeft,
             "asset text editor leaves the Open helper visible");
@@ -3093,14 +3093,8 @@ materialBrowserDisplayMenuApi()
                              [](auto* action) { return action->menu() && action->text() == "Packages"; }),
                 "empty Packages group is omitted");
         bool layerFound = false;
-        bool previewFound = false;
-        bool standardFound = false;
-        bool openPbrFound = false;
-        bool customFoundAfterDivider = false;
-        bool standardTypesBeforeDivider = false;
-        bool materialTypeDividerFound = false;
+        QStringList materialTypes;
         bool inMaterialTypes = false;
-        bool inCustomTypes = false;
         for (QAction* action : actions) {
             if (action->text() == "layer-a.usda" && action->isCheckable())
                 layerFound = true;
@@ -3110,32 +3104,19 @@ materialBrowserDisplayMenuApi()
             }
             if (!inMaterialTypes)
                 continue;
-            if (action->isSeparator()) {
-                materialTypeDividerFound = previewFound && standardFound && openPbrFound;
-                inCustomTypes = true;
-                continue;
-            }
-            if (action->text() == "USD Preview Surface" && action->isCheckable()) {
-                previewFound = true;
-                standardTypesBeforeDivider = !inCustomTypes;
+            if (action->isSeparator())
+                materialTypes.append(QString());
+            else if (action->isCheckable())
+                materialTypes.append(action->text());
+            if (action->text() == "USD Preview Surface" && action->isCheckable())
                 action->trigger();
-            }
-            if (action->text() == "MaterialX Standard Surface" && action->isCheckable()) {
-                standardFound = true;
-                standardTypesBeforeDivider = standardTypesBeforeDivider && !inCustomTypes;
-            }
-            if (action->text() == "MaterialX OpenPBR Surface" && action->isCheckable()) {
-                openPbrFound = true;
-                standardTypesBeforeDivider = standardTypesBeforeDivider && !inCustomTypes;
-            }
-            if (action->text() == "vray:MtlSingleBRDF" && action->isCheckable())
-                customFoundAfterDivider = inCustomTypes;
         }
-        layerAndTypeEntriesFound = layerFound && previewFound && standardFound && openPbrFound
-                                   && materialTypeDividerFound && standardTypesBeforeDivider && customFoundAfterDivider;
+        const QStringList expected { "USD Preview Surface",       "", "MaterialX Standard Surface",
+                                     "MaterialX OpenPBR Surface", "", "vray:MtlSingleBRDF" };
+        layerAndTypeEntriesFound = layerFound && materialTypes == expected;
     });
     require(firstMenuFound && layerAndTypeEntriesFound,
-            "Display menu groups standard material types above nonstandard shader types");
+            "Display menu separates USD Preview Surface, MaterialX, and other shader types");
     require(icons->item(0)->isHidden() && !icons->item(1)->isHidden() && !icons->item(2)->isHidden()
                 && !icons->item(3)->isHidden(),
             "material type filter hides only the selected shader type");

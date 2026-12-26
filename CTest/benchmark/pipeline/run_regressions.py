@@ -84,7 +84,8 @@ def phases(root, name, performance=False, performance_baseline=None):
                 ('cleanup', 'test.cleanup()')]
     if name == 'testtoolspanel':
         return [('setup', load + "; test=ns['ToolsPanelTest'](disposable=True); test.setup()"),
-                ('visibility', 'test.exercise()'), ('cleanup', 'test.cleanup()')]
+                ('visibility', 'test.exercise()'), ('color-sampler', 'test.color_sampler()'),
+                ('cleanup', 'test.cleanup()')]
     if name == 'testmatrixscrub':
         return [('setup', load + "; test=ns['MatrixScrubTest'](disposable=True); test.setup()"),
                 ('scrub', 'test.exercise()'), ('cleanup', 'test.cleanup()')]

@@ -7,6 +7,7 @@
 #include "commandproperty.h"
 #include "commandselection.h"
 #include "commandstack.h"
+#include "commandstage.h"
 #include "materialutils.h"
 #include "messagedialog.h"
 #include "notice.h"
@@ -29,6 +30,7 @@
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDir>
+#include <QDoubleValidator>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
@@ -46,6 +48,7 @@
 #include <QTreeWidgetItemIterator>
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -3241,17 +3244,59 @@ PropertyTreePrivate::updateStage(UsdStageRefPtr stage)
         return item;
     };
 
-    addChild("metersPerUnit", QString::number(UsdGeomGetStageMetersPerUnit(stage)));
-    addChild("upAxis", StringToQString(UsdGeomGetStageUpAxis(stage).GetString()));
-    addChild("timeCodesPerSecond", QString::number(stage->GetTimeCodesPerSecond()));
-    addChild("startTimeCode", QString::number(stage->GetStartTimeCode()));
-    addChild("endTimeCode", QString::number(stage->GetEndTimeCode()));
+    const auto root = stage->GetRootLayer();
+    const bool editable = root->PermissionToEdit();
+    auto addEditor = [&](const TfToken& field, const QString& value, QWidget* editor) {
+        auto* item = addChild(StringToQString(field.GetString()), value);
+        if (editable) {
+            editor->setObjectName(QStringLiteral("stageMetadata_") + item->text(PropertyItem::Name));
+            d.tree->setItemWidget(item, PropertyItem::Value, editor);
+        }
+        else {
+            delete editor;
+        }
+    };
+    auto addNumber = [&](const TfToken& field, double value, auto command, bool positive = false) {
+        const QLocale locale;
+        const auto text = locale.toString(value, 'g', QLocale::FloatingPointShortest);
+        auto* editor = new QLineEdit(text);
+        editor->setValidator(new QDoubleValidator(editor));
+        connect(editor, &QLineEdit::editingFinished, this, [this, editor, command, positive, value, text, locale]() {
+            if (d.update)
+                return;
+            bool ok = false;
+            const double number = locale.toDouble(editor->text(), &ok);
+            if (!ok || !std::isfinite(number) || (positive && number <= 0.0)) {
+                editor->setText(text);
+                return;
+            }
+            if (value != number)
+                session()->commandStack()->execute(new Command(command(number)));
+        });
+        addEditor(field, text, editor);
+    };
+    addNumber(UsdGeomTokens->metersPerUnit, UsdGeomGetStageMetersPerUnit(stage), setStageMetersPerUnit, true);
 
-    const std::string comment = stage->GetRootLayer()->GetComment();
+    const auto axis = StringToQString(UsdGeomGetStageUpAxis(stage).GetString());
+    auto* axes = new QComboBox;
+    axes->addItems({ QStringLiteral("Y"), QStringLiteral("Z") });
+    axes->setCurrentText(axis);
+    connect(axes, &QComboBox::textActivated, this, [axis](const QString& text) {
+        if (text != axis)
+            session()->commandStack()->execute(new Command(stageUp(text == "Y" ? Session::Y : Session::Z)));
+    });
+    addEditor(UsdGeomTokens->upAxis, axis, axes);
+    addNumber(SdfFieldKeys->TimeCodesPerSecond, stage->GetTimeCodesPerSecond(), setStageTimeCodesPerSecond, true);
+    addNumber(SdfFieldKeys->StartTimeCode, stage->GetStartTimeCode(),
+              [](double value) { return setStageTimeCodeRange(value, std::nullopt); });
+    addNumber(SdfFieldKeys->EndTimeCode, stage->GetEndTimeCode(),
+              [](double value) { return setStageTimeCodeRange(std::nullopt, value); });
+
+    const std::string comment = root->GetComment();
     if (!comment.empty())
         addChild("comment", StringToQString(comment));
 
-    const std::string filePath = stage->GetRootLayer()->GetRealPath();
+    const std::string filePath = root->GetRealPath();
     addChild("filePath", QFileInfo(StringToQString(filePath)).fileName())
         ->setData(PropertyItem::Value, PropertyItem::FilePathRole, StringToQString(filePath));
 

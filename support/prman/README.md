@@ -16,10 +16,10 @@ and a licensed RenderMan Pro Server installation.
 
 On Windows, `build_app.bat Release` builds the delegate when the active
 `THIRDPARTY_DIR` contains the x64 Release OpenUSD 25.11 install and the
-RenderMan Pro Server 28.0 or 27.3 SDK is available. Set `RENDERMAN_LOCATION`
-in CMake or the environment to choose the SDK explicitly. Automatic
-discovery checks `RMANTREE` and the standard Pixar installation folders,
-preferring 28.0 when both versions are available.
+RenderMan Pro Server 28.0 or 27.3 SDK is available. The integrated build
+builds a delegate for each installed SDK it finds. Set `RENDERMAN_LOCATION`
+in CMake or the environment to point to a custom SDK location. Discovery also
+checks `RMANTREE` and the standard Pixar installation folders.
 
 By default, the delegate sources are read from
 `<THIRDPARTY_DIR>/src/openusd/OpenUSD-25.11`. If the prefix contains only the
@@ -35,15 +35,16 @@ When configuring Stageviz directly with CMake, use
 `-DOPENUSD_SOURCE_DIR=C:/src/OpenUSD-25.11` to override the environment setting.
 
 The generated Visual Studio solution has a `stageviz_hdprman` target. Building
-Stageviz in Release runs that target. The target stages the delegate next to
-`Stageviz.exe` under `plugin/usd/hdprman`. Development and deployed Release
-builds discover it there on startup. Debug builds skip the delegate. The
+Stageviz in Release runs that target. It stages each delegate next to
+`Stageviz.exe` under `plugin/hdprman/<version>`. Development and deployed
+Release builds register only the selected bundle at startup. Debug builds skip the delegate. The
 delegate uses the Release MSVC runtime (`/MD`) and links to the Release
 OpenUSD libraries and the RenderMan SDK. Since Stageviz loads the delegate in
 process, the delegate and host must use compatible OpenUSD C++ ABIs.
-`--deploy` copies that package, both shelf scripts, and this README into the deployment.
-Install the RenderMan Pro Server version used to build the delegate on the
-machine running Stageviz. Set
+`--deploy` copies the built bundles, both shelf scripts, and this README.
+Versioned DLLs stay inside their bundles so Windows loads a single SDK build.
+Install a licensed RenderMan Pro Server version that matches one of the
+bundles on the machine running Stageviz. Set
 `STAGEVIZ_BUILD_HDPRMAN=OFF` when configuring Stageviz through CMake to disable
 the integration. On macOS and Linux, `stageviz_hdprman` is a placeholder for
 future build integration.
@@ -112,21 +113,27 @@ The generated top-level `plugInfo.json` registers that entire directory.
 
 For a standalone build, set `STAGEVIZ_PLUGIN_PATH` to the absolute path of
 `build.hdprman/install/plugin/usd` before launching Stageviz. An integrated
-Windows Release or release-debug build discovers `plugin/usd/hdprman` beside `Stageviz.exe`.
+Windows Release or release-debug build discovers `plugin/hdprman/<version>`
+beside `Stageviz.exe`.
 When launching a development build from a shell, put the matching Release
 third-party `bin` and `lib` directories on `PATH`.
 
 The installed delegate records its SDK version. For the integrated build,
 Stageviz sets `RMANTREE` to a matching installation before registering the USD
 plugins. It checks `RENDERMAN_LOCATION`, `RMANTREE`, and the standard
-Pixar installation folder. Prman IPR prompts for the matching installation if
-it cannot find one and sets up the runtime search paths before rendering.
+Pixar installation folder. **Auto** prefers 28.0 and falls back to 27.3
+when a matching bundle and installation are available. **Prman IPR →
+Settings → Runtime** shows the active version, paths, and backend. Choose
+**Auto**, **28.0**, or **27.3** there and restart Stageviz to apply a new
+preference. When the selected version is unavailable, the shelf script opens
+the Runtime tab so you can change the preference.
 For a standalone build, set `RMANTREE` to the matching installation before
 launching Stageviz.
 For a custom launcher, see the [OpenUSD RenderMan runtime guide](https://openusd.org/25.11/plugins_renderman.html#running-hdprman).
 
-Use the preview's **Resolution** fields to set the render size. The preview
-fits the viewport camera's framing to that resolution without moving the camera.
+Use the preview's **Resolution** fields to set the render size up to 8192
+pixels per axis. The preview fits the viewport camera's framing to that
+resolution without moving the camera.
 Use **AOV** and **Channel** to select a delegate output and its components.
 Use **Zoom** or scroll the mouse wheel over the image to zoom around the pointer.
 Left-drag a rectangle to zoom to that area and press **A** to fit the image.

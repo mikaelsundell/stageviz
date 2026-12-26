@@ -106,7 +106,7 @@ def should_skip_copied_directory_file(filename: str, mode: str) -> bool:
     lower = filename.lower()
 
     # plugin/usd trees and similar should be copied as-is, but keep import libs out
-    if mode == "plugins":
+    if mode in ("plugins", "bundled-plugins"):
         return lower.endswith(".lib")
 
     return False
@@ -128,7 +128,9 @@ def parse_directory_specs(value: str):
 
     Example:
       C:\prefix\plugin\usd|plugin\usd|plugins
-      C:\prefix\lib\usd|usd
+
+    A bundled-plugins tree supplies its own DLLs and replaces matching
+    entries in dependency trees marked plugins.
     """
     specs = []
     if not value:
@@ -369,10 +371,13 @@ def copy_extra_dependencies(dest_dir: str, search_paths):
             copy_file(dll_path, dest_dir)
 
 
-def make_copytree_ignore(mode: str):
+def make_copytree_ignore(mode: str, root: str, excluded_entries):
     def _ignore(src, names):
         ignored = []
         for name in names:
+            if norm(src) == root and name.lower() in excluded_entries:
+                ignored.append(name)
+                continue
             full_path = os.path.join(src, name)
 
             if os.path.isdir(full_path):
@@ -388,7 +393,7 @@ def make_copytree_ignore(mode: str):
     return _ignore
 
 
-def copy_directory_to_relative_dest(src: str, dest_root: str, dest_relative: str, mode: str = "default"):
+def copy_directory_to_relative_dest(src: str, dest_root: str, dest_relative: str, mode: str, excluded_entries):
     if not os.path.isdir(src):
         print(f"Warning: Directory not found: {src}")
         missing_directories.add(src)
@@ -406,7 +411,7 @@ def copy_directory_to_relative_dest(src: str, dest_root: str, dest_relative: str
             src,
             final_dest,
             dirs_exist_ok=True,
-            ignore=make_copytree_ignore(mode),
+            ignore=make_copytree_ignore(mode, norm(src), excluded_entries),
         )
         copied_directories.add(final_dest_key)
         print(f"Copied directory [{mode}]: {src} -> {final_dest}")
@@ -416,14 +421,17 @@ def copy_directory_to_relative_dest(src: str, dest_root: str, dest_relative: str
         return None
 
 
-def copy_requested_directories(dest_root: str, directory_specs):
+def copy_requested_directories(dest_root: str, directory_specs, bundled_entries):
     print("\nCopying requested directories...\n")
     copied_paths = []
 
     for src, dest_relative, mode in directory_specs:
-        copied_path = copy_directory_to_relative_dest(src, dest_root, dest_relative, mode)
+        excluded_entries = bundled_entries if mode == "plugins" else ()
+        copied_path = copy_directory_to_relative_dest(src, dest_root, dest_relative, mode, excluded_entries)
         if copied_path:
             copied_paths.append(copied_path)
+        elif mode == "bundled-plugins":
+            raise RuntimeError(f"Required plugin bundle could not be deployed: {src}")
 
     return copied_paths
 
@@ -569,6 +577,20 @@ def main():
     if len(sys.argv) >= 8:
         excluded_dlls.update(name.lower() for name in split_list_arg(sys.argv[7]))
 
+    bundled_entries = set()
+    for src, _, mode in directory_specs:
+        if mode != "bundled-plugins":
+            continue
+        for entry in Path(src).iterdir():
+            name = entry.name.lower()
+            if entry.is_file() and entry.suffix.lower() == ".dll":
+                # Preserve the bundle layout so Windows cannot load a same-named
+                # DLL from another SDK through the application's directory.
+                excluded_dlls.add(name)
+                bundled_entries.add(name)
+            elif (entry / "resources" / "plugInfo.json").is_file():
+                bundled_entries.add(name)
+
     ensure_directory(dest_dir)
 
     search_paths = collect_search_paths(extra_paths)
@@ -576,7 +598,7 @@ def main():
     copy_dependencies(exe_path, dest_dir, extra_paths)
     copy_extra_dependencies(dest_dir, search_paths)
 
-    copied_dirs = copy_requested_directories(dest_dir, directory_specs)
+    copied_dirs = copy_requested_directories(dest_dir, directory_specs, bundled_entries)
     for copied_dir in copied_dirs:
         scan_directory_for_binary_dependencies(copied_dir, dest_dir, extra_paths)
 

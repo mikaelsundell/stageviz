@@ -30,6 +30,7 @@
 #include <pxr/imaging/hdSt/renderPassShader.h>
 #include <pxr/imaging/hdSt/renderPassState.h>
 #include <pxr/imaging/hdSt/resourceRegistry.h>
+#include <pxr/imaging/hdSt/textureUtils.h>
 #include <pxr/imaging/hdSt/tokens.h>
 #include <pxr/imaging/hdSt/volume.h>
 #include <pxr/imaging/hdx/fullscreenShader.h>
@@ -39,6 +40,7 @@
 #include <pxr/imaging/hgi/hgi.h>
 #include <pxr/imaging/hgi/shaderFunctionDesc.h>
 #include <pxr/imaging/hgi/texture.h>
+#include <pxr/imaging/hgi/tokens.h>
 #include <pxr/imaging/hio/glslfx.h>
 #include <string>
 #include <unordered_map>
@@ -228,6 +230,7 @@ public:
         , blur(value, "Stageviz Ambient Occlusion Blur")
         , composite(value, "Stageviz Ambient Occlusion Composite")
         , selection(value, "Stageviz Selection Outline Composite")
+        , colorSampler(value, "Stageviz Color Sample")
     {
         HgiDepthStencilState depthState;
         depthState.depthTestEnabled = false;
@@ -236,6 +239,7 @@ public:
         blur.SetDepthState(depthState);
         composite.SetDepthState(depthState);
         selection.SetDepthState(depthState);
+        colorSampler.SetDepthState(depthState);
     }
 
     ~Shader()
@@ -243,6 +247,57 @@ public:
         destroyAoTextures();
         destroySelectedMask();
         destroySelectedInstanceMask();
+        if (sampleTexture)
+            hgi->DestroyTexture(&sampleTexture);
+    }
+
+    ViewportColorSample sampleColor(const TfToken& path, const HgiTextureHandle& linear,
+                                    const HgiTextureHandle& display, GfVec2i pixel)
+    {
+        if (!linear || !display || path.IsEmpty())
+            return {};
+        const auto& input = linear->GetDescriptor();
+        if (pixel[0] >= input.dimensions[0] || pixel[1] >= input.dimensions[1])
+            return {};
+        // Qt coordinates are top-left. OpenGL AOV texels have a bottom-left origin.
+        if (hgi->GetAPIName() == HgiTokens->OpenGL)
+            pixel[1] = input.dimensions[1] - 1 - pixel[1];
+
+        if (!sampleTexture) {
+            HgiTextureDesc desc;
+            desc.debugName = "Stageviz Color Sample";
+            desc.dimensions = GfVec3i(2, 1, 1);
+            desc.format = HgiFormatFloat32Vec4;
+            desc.usage = HgiTextureUsageBitsColorTarget;
+            sampleTexture = hgi->CreateTexture(desc);
+            if (!sampleTexture)
+                return {};
+        }
+        const auto displayFormat = display->GetDescriptor().format;
+        if (sampleShaderPath != path || sampleLinearFormat != input.format || sampleDisplayFormat != displayFormat) {
+            auto desc = baseFragmentDesc("Stageviz Color Sample");
+            desc.textures.push_back(textureDesc("linearIn", 0, input.format));
+            desc.textures.push_back(textureDesc("displayIn", 1, displayFormat));
+            HgiShaderFunctionAddConstantParam(&desc, "uSamplePixel", "ivec2");
+            colorSampler.SetProgram(path, TfToken("Render::ColorSample"), desc);
+            sampleShaderPath = path;
+            sampleLinearFormat = input.format;
+            sampleDisplayFormat = displayFormat;
+        }
+        colorSampler.BindTextures({ linear, display });
+        colorSampler.SetShaderConstants(sizeof(pixel), &pixel);
+        colorSampler.Draw(sampleTexture, HgiTextureHandle());
+
+        size_t bytes = 0;
+        const auto buffer = HdStTextureUtils::HgiTextureReadback<float>(hgi, sampleTexture, &bytes);
+        const auto* rgba = buffer.get();
+        if (!rgba || bytes < 8 * sizeof(float))
+            return {};
+        const auto channel = [](float value) {
+            return std::isnan(value) ? 0 : qRound(std::clamp(value, 0.0f, 1.0f) * 255.0f);
+        };
+        return { GfVec4f(rgba[0], rgba[1], rgba[2], rgba[3]),
+                 QColor(channel(rgba[4]), channel(rgba[5]), channel(rgba[6])) };
     }
 
     void destroyAoTextures()
@@ -449,6 +504,11 @@ public:
     HdxFullscreenShader blur;
     HdxFullscreenShader composite;
     HdxFullscreenShader selection;
+    HdxFullscreenShader colorSampler;
+    HgiTextureHandle sampleTexture;
+    TfToken sampleShaderPath;
+    HgiFormat sampleLinearFormat = HgiFormatInvalid;
+    HgiFormat sampleDisplayFormat = HgiFormatInvalid;
 
     HgiTextureHandle aoA;
     HgiTextureHandle aoB;
@@ -1357,11 +1417,20 @@ private:
     unsigned m_rprimPathCacheVersion = std::numeric_limits<unsigned>::max();
 };
 
+ViewportColorSample
+RenderTask::takeColorSample()
+{
+    const auto sample = m_colorSample;
+    m_colorSample = {};
+    return sample;
+}
+
 bool
 RenderTaskParams::enabled() const
 {
     return applyColorManagement || prepareSelection || ambientOcclusion.enabled || sceneIds.enabled
-           || selectionOutline.enabled || captureGpuPick || captureVisible || captureElementId || captureObjects;
+           || selectionOutline.enabled || captureGpuPick || captureVisible || captureElementId || captureObjects
+           || colorSamplePixel[0] >= 0;
 }
 
 bool
@@ -1375,17 +1444,18 @@ operator==(const RenderTaskParams& lhs, const RenderTaskParams& rhs)
     const auto& sb = rhs.selectionOutline;
 
     return lhs.applyColorManagement == rhs.applyColorManagement && lhs.colorManagement == rhs.colorManagement
-           && a.enabled == b.enabled && a.contactAmount == b.contactAmount && a.contactRadius == b.contactRadius
-           && a.broadAmount == b.broadAmount && a.broadRadius == b.broadRadius && a.normalBias == b.normalBias
-           && a.falloff == b.falloff && a.contrast == b.contrast && a.edgeSharpness == b.edgeSharpness
-           && a.blurEnabled == b.blurEnabled && a.blurRadius == b.blurRadius && a.quality == b.quality
-           && a.debugMode == b.debugMode && ia.enabled == ib.enabled && ia.cullStyle == ib.cullStyle
-           && ia.roots == ib.roots && ia.renderTags == ib.renderTags && ia.reprSelector == ib.reprSelector
-           && ia.size == ib.size && ia.viewport == ib.viewport && ia.viewMatrix == ib.viewMatrix
-           && ia.projectionMatrix == ib.projectionMatrix && sa.enabled == sb.enabled && sa.paths == sb.paths
-           && sa.leadPaths == sb.leadPaths && sa.directPaths == sb.directPaths
-           && sa.leadDirectPaths == sb.leadDirectPaths && sa.hydraRprims == sb.hydraRprims
-           && sa.leadHydraRprims == sb.leadHydraRprims && sa.hydraMappingResolved == sb.hydraMappingResolved
+           && lhs.colorSamplePixel == rhs.colorSamplePixel && a.enabled == b.enabled
+           && a.contactAmount == b.contactAmount && a.contactRadius == b.contactRadius && a.broadAmount == b.broadAmount
+           && a.broadRadius == b.broadRadius && a.normalBias == b.normalBias && a.falloff == b.falloff
+           && a.contrast == b.contrast && a.edgeSharpness == b.edgeSharpness && a.blurEnabled == b.blurEnabled
+           && a.blurRadius == b.blurRadius && a.quality == b.quality && a.debugMode == b.debugMode
+           && ia.enabled == ib.enabled && ia.cullStyle == ib.cullStyle && ia.roots == ib.roots
+           && ia.renderTags == ib.renderTags && ia.reprSelector == ib.reprSelector && ia.size == ib.size
+           && ia.viewport == ib.viewport && ia.viewMatrix == ib.viewMatrix && ia.projectionMatrix == ib.projectionMatrix
+           && sa.enabled == sb.enabled && sa.paths == sb.paths && sa.leadPaths == sb.leadPaths
+           && sa.directPaths == sb.directPaths && sa.leadDirectPaths == sb.leadDirectPaths
+           && sa.hydraRprims == sb.hydraRprims && sa.leadHydraRprims == sb.leadHydraRprims
+           && sa.hydraMappingResolved == sb.hydraMappingResolved
            && sa.leadHydraMappingResolved == sb.leadHydraMappingResolved && sa.proxyTargets == sb.proxyTargets
            && sa.leadProxyTargets == sb.leadProxyTargets && sa.color == sb.color
            && sa.secondaryColor == sb.secondaryColor && sa.radius == sb.radius
@@ -1505,7 +1575,7 @@ RenderTask::Prepare(HdTaskContext* ctx, HdRenderIndex* renderIndex)
         return;
 
     if ((m_params.applyColorManagement || m_params.prepareSelection || m_params.ambientOcclusion.enabled
-         || m_params.selectionOutline.enabled)
+         || m_params.selectionOutline.enabled || m_params.colorSamplePixel[0] >= 0)
         && !m_shader) {
         if (Hgi* hgi = _GetHgi())
             m_shader = std::make_unique<Shader>(hgi);
@@ -1686,6 +1756,10 @@ RenderTask::Execute(HdTaskContext* ctx)
         }
     }
 
+    HgiTextureHandle sampleLinear;
+    if (m_params.colorSamplePixel[0] >= 0)
+        _GetTaskContextData(ctx, HdAovTokens->color, &sampleLinear);
+
     // Display conversion follows scene AO and precedes editor outlines. It
     // changes only color; depth and integer picking/capture AOVs remain raw.
     if (m_params.applyColorManagement && m_shader) {
@@ -1703,6 +1777,14 @@ RenderTask::Execute(HdTaskContext* ctx)
                     _ToggleRenderTarget(ctx);
             }
         }
+    }
+
+    m_colorSample = {};
+    if (sampleLinear && m_shader) {
+        HgiTextureHandle display;
+        if (_GetTaskContextData(ctx, HdAovTokens->color, &display))
+            m_colorSample = m_shader->sampleColor(m_params.shaderPath, sampleLinear, display,
+                                                  m_params.colorSamplePixel);
     }
 
     if ((m_params.selectionOutline.enabled || m_selectionWarmup) && m_shader && selectedPrimId && selectedInstanceId

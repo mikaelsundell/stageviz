@@ -61,6 +61,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QObject>
 #include <QParallelAnimationGroup>
 #include <QPointer>
@@ -69,11 +70,13 @@
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QSettings>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStatusBar>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <algorithm>
 #include <functional>
 #include <pxr/base/gf/rotation.h>
@@ -336,7 +339,9 @@ ViewerPrivate::init()
     const QColor backgroundColor(settings()->value("backgroundColor", ui()->color(UI::ColorRole::Render)).toString());
     viewState->setBackgroundColor(backgroundColor);
     viewState->setGridColor(ui()->color(UI::ColorRole::Grid));
-    d.ui->backgroundColor->setStyleSheet("background-color: " + backgroundColor.name() + ";");
+    const auto displayBackground = displayColorFromSrgb(backgroundColor, viewState->colorManagementSettings());
+    d.ui->backgroundColor->setStyleSheet(
+        "background-color: " + (displayBackground.isValid() ? displayBackground : backgroundColor).name() + ";");
     d.backgroundColorFilter.reset(new MouseEvent);
     d.ui->backgroundColor->installEventFilter(d.backgroundColorFilter.data());
     d.viewer->installEventFilter(this);
@@ -505,7 +510,8 @@ ViewerPrivate::init()
         connect(cameraExposure, &QAction::triggered, state, &ViewState::setCameraSettingsEnabled);
         connect(state, &ViewState::colorManagementChanged, cameraExposure,
                 [state, cameraExposure] { cameraExposure->setChecked(state->cameraSettingsEnabled()); });
-        auto adjustment = [this, state](bool exposure, const QList<QAction*>& actions, const QList<float>& values) {
+        auto adjustment = [this, state](bool exposure, const QList<QAction*>& actions, const QList<float>& values,
+                                        QAction* increase, QAction* decrease) {
             auto* presets = new QActionGroup(this);
             presets->setExclusive(true);
             for (int i = 0; i < actions.size(); ++i) {
@@ -524,16 +530,42 @@ ViewerPrivate::init()
                     action->setChecked((exposure ? state->exposure() : state->gamma()) == value);
                 });
             }
+            const auto step = [state, exposure, values](bool increasing) {
+                const float current = exposure ? state->exposure() : state->gamma();
+                float next = current;
+                // Presets are ordered from highest to lowest, like their menus.
+                for (float value : values) {
+                    if (increasing && value > current)
+                        next = value;
+                    else if (!increasing && value < current) {
+                        next = value;
+                        break;
+                    }
+                }
+                if (exposure)
+                    state->setExposure(next);
+                else
+                    state->setGamma(next);
+            };
+            connect(increase, &QAction::triggered, this, [step]() { step(true); });
+            connect(decrease, &QAction::triggered, this, [step]() { step(false); });
         };
+        // On layouts where + requires Shift, the unshifted = key increases exposure.
+        d.ui->colorExposureIncrease->setShortcuts({ QKeySequence(Qt::Key_Plus), QKeySequence(Qt::Key_Equal) });
+        d.ui->colorExposureDecrease->setShortcut(QKeySequence(Qt::Key_Minus));
+        d.ui->colorGammaIncrease->setShortcuts(
+            { QKeySequence(Qt::SHIFT | Qt::Key_Plus), QKeySequence(Qt::SHIFT | Qt::Key_Equal) });
+        d.ui->colorGammaDecrease->setShortcuts(
+            { QKeySequence(Qt::SHIFT | Qt::Key_Minus), QKeySequence(Qt::SHIFT | Qt::Key_Underscore) });
         adjustment(true,
                    { d.ui->colorExposurePlus3, d.ui->colorExposurePlus2, d.ui->colorExposurePlus1,
                      d.ui->colorExposureZero, d.ui->colorExposureMinus1, d.ui->colorExposureMinus2,
                      d.ui->colorExposureMinus3 },
-                   { 3, 2, 1, 0, -1, -2, -3 });
+                   { 3, 2, 1, 0, -1, -2, -3 }, d.ui->colorExposureIncrease, d.ui->colorExposureDecrease);
         adjustment(false,
                    { d.ui->colorGamma20, d.ui->colorGamma15, d.ui->colorGamma12, d.ui->colorGamma10, d.ui->colorGamma08,
                      d.ui->colorGamma06, d.ui->colorGamma05 },
-                   { 2.0f, 1.5f, 1.2f, 1.0f, 0.8f, 0.6f, 0.5f });
+                   { 2.0f, 1.5f, 1.2f, 1.0f, 0.8f, 0.6f, 0.5f }, d.ui->colorGammaIncrease, d.ui->colorGammaDecrease);
         auto* group = new QActionGroup(this);
         group->setExclusive(true);
         for (const QString& view : state->colorViews()) {
@@ -662,7 +694,29 @@ ViewerPrivate::init()
     {
         d.ui->newStage->setDefaultAction(d.ui->fileNew);
         d.ui->open->setDefaultAction(d.ui->fileOpen);
-        d.ui->exportImage->setDefaultAction(d.ui->fileExportImage);
+        d.ui->viewportSampleTool->setIcon(ui()->icon(UI::IconRole::Pick));
+        connect(d.ui->viewportSampleTool, &QToolButton::toggled, renderView(), &RenderView::setSampleToolEnabled);
+        connect(renderView(), &RenderView::sampleToolEnabledChanged, d.ui->viewportSampleTool,
+                &QToolButton::setChecked);
+        auto* sampleShortcut = new QShortcut(QKeySequence(Qt::Key_S), d.ui->renderWidget);
+        sampleShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        sampleShortcut->setAutoRepeat(false);
+        connect(sampleShortcut, &QShortcut::activated, d.ui->viewportSampleTool, &QToolButton::click);
+        auto* selectShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), d.ui->renderWidget);
+        selectShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        selectShortcut->setAutoRepeat(false);
+        connect(selectShortcut, &QShortcut::activated, this, [this]() {
+            if (!d.ui->displaySelect->isEnabled())
+                return;
+            d.ui->viewportSampleTool->setChecked(false);
+            d.ui->displayPivot->setChecked(false);
+            d.ui->displaySelect->setChecked(true);
+        });
+        for (auto* action :
+             { d.ui->displaySelect, d.ui->displayMove, d.ui->displayRotate, d.ui->displayScale, d.ui->displayPivot }) {
+            connect(action, &QAction::triggered, d.ui->viewportSampleTool,
+                    [button = d.ui->viewportSampleTool]() { button->setChecked(false); });
+        }
         d.ui->exportAll->setDefaultAction(d.ui->fileExportAll);
         d.ui->frameAll->setDefaultAction(d.ui->displayFrameAll);
         d.ui->redo->setDefaultAction(d.ui->editRedo);
@@ -764,7 +818,7 @@ ViewerPrivate::init()
     connect(viewState, &ViewState::materialModeChanged, this, &ViewerPrivate::updateMaterialMode);
     connect(viewState, &ViewState::overrideMaterialChanged, this,
             [this](const SdfPath&) { updateMaterialMode(session()->viewState()->materialMode()); });
-    connect(viewState, &ViewState::backgroundColorChanged, this, [this](const QColor& color) {
+    connect(renderView(), &RenderView::displayBackgroundChanged, this, [this](const QColor& color) {
         d.ui->backgroundColor->setStyleSheet("background-color: " + color.name() + ";");
     });
     connect(viewState, &ViewState::defaultCameraLightEnabledChanged, this,
@@ -891,6 +945,7 @@ ViewerPrivate::initDocks()
         auto* dock = new QDockWidget(title, d.viewer.data());
         dock->setObjectName(QString::fromLatin1(name));
         dock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+        dock->installEventFilter(this);
         const QSize initialSize = content->size();
         dock->setWidget(content);
         d.viewer->addDockWidget(Qt::RightDockWidgetArea, dock);
@@ -898,7 +953,10 @@ ViewerPrivate::initDocks()
         dock->resize(initialSize);
         dock->hide();
         connect(action, &QAction::triggered, dock, [dock](bool visible) {
-            dock->setVisible(visible);
+            if (visible && dock->isFloating() && dock->isMinimized())
+                dock->showNormal();
+            else
+                dock->setVisible(visible);
             if (visible) {
                 dock->raise();
                 if (dock->isFloating())
@@ -927,7 +985,8 @@ ViewerPrivate::initDocks()
     connect(d.layerDialog, &LayerDialog::layerSaved, this, &ViewerPrivate::refreshModifiedFromLayers);
 
     d.consoleDialog = new ConsoleDialog(d.viewer.data());
-    d.consoleDialog->setWindowFlags(Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
+    d.consoleDialog->setWindowFlags(Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint
+                                    | Qt::WindowMinMaxButtonsHint);
 #ifdef Q_OS_MAC
     d.consoleDialog->setAttribute(Qt::WA_MacAlwaysShowToolWindow, true);
 #endif
@@ -1296,6 +1355,46 @@ ViewerPrivate::showDialog(QDialog* dialog)
 bool
 ViewerPrivate::eventFilter(QObject* object, QEvent* event)
 {
+    if (auto* dock = qobject_cast<QDockWidget*>(object);
+        dock && (dock == d.materialDialog || dock == d.progressDialog || dock == d.pythonDialog)) {
+        if (event->type() == QEvent::NonClientAreaMouseButtonDblClick && dock->isFloating()
+            && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+#ifndef Q_OS_WIN
+            if (dock->isMaximized())
+                dock->showNormal();
+            else
+                dock->showMaximized();
+#endif
+            // Windows already handles the native caption double-click.
+            event->accept();
+            return true;
+        }
+        if (event->type() == QEvent::MouseButtonDblClick && !dock->isFloating() && dock->widget()) {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() == Qt::LeftButton && mouse->position().y() < dock->widget()->geometry().top()) {
+                event->accept();
+                return true;
+            }
+        }
+    }
+    if (event->type() == QEvent::Show) {
+        auto* dock = qobject_cast<QDockWidget*>(object);
+        auto* tool = dock && dock->isFloating() ? static_cast<QWidget*>(dock) : nullptr;
+#ifdef Q_OS_WIN
+        if (object == d.consoleDialog)
+            tool = d.consoleDialog.data();
+#endif
+        if (tool && tool->windowHandle()) {
+            auto* window = tool->windowHandle();
+            auto flags = window->flags() | Qt::WindowMinMaxButtonsHint;
+#ifdef Q_OS_WIN
+            // Windows hides both caption buttons on native utility windows.
+            // Keep the Qt tool and its owner, and use an owned dialog caption.
+            flags = (flags & ~Qt::WindowFlags(Qt::WindowType_Mask)) | Qt::Dialog;
+#endif
+            window->setFlags(flags);
+        }
+    }
     if (qobject_cast<QDialog*>(object)) {
         switch (event->type()) {
         case QEvent::Show:
@@ -1319,7 +1418,7 @@ ViewerPrivate::eventFilter(QObject* object, QEvent* event)
             QTimer::singleShot(0, d.viewer, [this]() {
                 if (d.toolsSuppressed || QApplication::activeModalWidget())
                     return;
-                if (d.ui->viewConsole->isChecked() && d.consoleDialog) {
+                if (d.ui->viewConsole->isChecked() && d.consoleDialog && !d.consoleDialog->isMinimized()) {
                     d.consoleDialog->show();
                     d.consoleDialog->raise();
                 }
@@ -1334,6 +1433,7 @@ void
 ViewerPrivate::enable(bool enable)
 {
     d.ui->displayRenderingSpace->setEnabled(enable);
+    d.ui->viewportSampleTool->setEnabled(enable);
     QList<QAction*> actions = { d.ui->fileMergeStage,
                                 d.ui->fileMergeFlattened,
                                 d.ui->fileMergeReference,
@@ -2677,7 +2777,7 @@ ViewerPrivate::updateDisplayButton()
 {
     const auto state = session()->viewState();
     d.ui->viewportDisplay->setChecked(d.viewportDisplayMenuOpen || !state->showGuides() || !state->showProxy()
-                                      || !state->showRender());
+                                      || !state->showRender() || state->materialPurpose() != MaterialPurpose::Preview);
 }
 
 void
@@ -2705,6 +2805,20 @@ ViewerPrivate::showDisplayMenu()
     addPurpose(tr("Render"), "viewportPurposeRender", &ViewState::showRender, &ViewState::setShowRender);
     addPurpose(tr("Proxy"), "viewportPurposeProxy", &ViewState::showProxy, &ViewState::setShowProxy);
     addPurpose(tr("Guide"), "viewportPurposeGuide", &ViewState::showGuides, &ViewState::setShowGuides);
+    menu.addSeparator();
+    menu.addAction(tr("Material purposes"))->setEnabled(false);
+    auto* choices = new QActionGroup(&menu);
+    const QList<std::pair<MaterialPurpose, QString>> purposes { { MaterialPurpose::Default, tr("Default") },
+                                                                { MaterialPurpose::Preview, tr("Preview") },
+                                                                { MaterialPurpose::Full, tr("Full") } };
+    for (const auto& [purpose, title] : purposes) {
+        auto* action = menu.addAction(title);
+        action->setObjectName(QStringLiteral("viewportMaterialPurpose_") + materialPurposeName(purpose));
+        action->setCheckable(true);
+        choices->addAction(action);
+        action->setChecked(state->materialPurpose() == purpose);
+        connect(action, &QAction::triggered, &menu, [state, purpose] { state->setMaterialPurpose(purpose); });
+    }
     d.viewportDisplayMenuOpen = true;
     updateDisplayButton();
     menu.exec(d.ui->viewportDisplay->mapToGlobal(QPoint(0, d.ui->viewportDisplay->height())));
@@ -2760,14 +2874,10 @@ ViewerPrivate::toggleConsole(bool checked)
     if (!d.consoleDialog)
         return;
 
-    if (checked) {
-        d.consoleDialog->show();
-        d.consoleDialog->raise();
-        d.consoleDialog->activateWindow();
-    }
-    else {
+    if (checked)
+        showDialog(d.consoleDialog);
+    else
         d.consoleDialog->hide();
-    }
 }
 
 void

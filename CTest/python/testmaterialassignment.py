@@ -243,7 +243,7 @@ class MaterialAssignmentTest:
         assert observed and not errors, errors
         assert tb.wait_for_commands()
 
-    def material_menu(self, material, label):
+    def material_menu(self, material, label, submenu=None):
         dialog = self.dialog()
         icons = dialog.findChild(QtWidgets.QAbstractItemView, 'icons')
         assert tb.wait_until(lambda: icons.model().rowCount() == 3)
@@ -255,11 +255,11 @@ class MaterialAssignmentTest:
                                       | QtCore.QItemSelectionModel.SelectionFlag.Rows)
         tb.process_events(50)
         assert icons.currentIndex().data() == material
-        self.menu(icons.viewport(), icons.visualRect(icons.currentIndex()).center(), label, keyboard=True)
+        self.menu(icons.viewport(), icons.visualRect(icons.currentIndex()).center(), label, submenu=submenu, keyboard=True)
 
     def ui(self):
         self.command(stageviz.command.select_paths, [self.a])
-        self.material_menu('Blue', 'Assign')
+        self.material_menu('Blue', 'Default', submenu='Assign')
         self.expected.update({self.left: 'Blue', self.right: 'Blue'})
         self.snapshot('editor-parent-assign')
         self.material_menu('Blue', 'Select')

@@ -7,12 +7,40 @@
 
 namespace stageviz {
 
+struct HydraPluginRuntime {
+    QString renderManVersion;
+    QString renderManRoot;
+    QString renderManStartupPreference;
+    bool packagedRenderMan = false;
+};
+
 /**
- * @brief Prepares the runtime environment for packaged Hydra renderer plugins.
+ * @brief Selects and prepares the application-local Hydra renderer plugins.
  *
- * @param pluginDir Application-local USD plugin directory.
+ * @param pluginDir Application-local plugin directory.
+ * @return Additional USD plugin directory to register, if available.
  */
-void
+QString
 initHydraPlugins(const QString& pluginDir);
+
+/**
+ * @brief Returns the renderer runtime selected at startup.
+ */
+const HydraPluginRuntime&
+hydraPluginRuntime();
+
+/**
+ * @brief Returns the preferred RenderMan version for the next launch.
+ */
+QString
+preferredRenderManVersion();
+
+/**
+ * @brief Saves Auto, 28.0 or 27.3 as the preference for the next launch.
+ *
+ * @return True if the version was recognized.
+ */
+bool
+setPreferredRenderManVersion(const QString& version);
 
 }  // namespace stageviz

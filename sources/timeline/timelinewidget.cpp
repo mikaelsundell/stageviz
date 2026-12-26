@@ -4,6 +4,7 @@
 
 #include "timelinewidget.h"
 #include "application.h"
+#include "notice.h"
 #include "responsewidget.h"
 #include "session.h"
 #include "tracelocks.h"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/usd/attribute.h>
 #include <pxr/usd/usd/primRange.h>
 #include <vector>
@@ -31,7 +33,7 @@ class TimelineWidgetPrivate : public QObject {
 public:
     TimelineWidgetPrivate();
     void init();
-    void updateStage(UsdStageRefPtr stage, Session::StageStatus status);
+    void updateStage(UsdStageRefPtr stage, Session::StageStatus status, bool preserveFrame = false);
     void setFrame(int frame);
     void togglePlayback(bool playing);
 
@@ -62,6 +64,18 @@ TimelineWidgetPrivate::init()
             [this](UsdStageRefPtr stage, Session::LoadPolicy, Session::StageStatus status) {
                 updateStage(stage, status);
             });
+    connect(session(), &Session::primsChanged, this, [this](const NoticeBatch& batch) {
+        for (const auto& entry : batch.entries) {
+            if (!entry.path.IsAbsoluteRootPath())
+                continue;
+            if (std::any_of(entry.changedFields.begin(), entry.changedFields.end(), [](const TfToken& field) {
+                    return field == SdfFieldKeys->StartTimeCode || field == SdfFieldKeys->EndTimeCode
+                           || field == SdfFieldKeys->TimeCodesPerSecond || field == SdfFieldKeys->FramesPerSecond;
+                }))
+                updateStage(session()->stage(), Session::StageStatus::Loaded, true);
+            break;
+        }
+    });
     connect(d.ui->slider, &QSlider::valueChanged, this, &TimelineWidgetPrivate::setFrame);
     connect(d.ui->frame, &QSpinBox::valueChanged, this, &TimelineWidgetPrivate::setFrame);
     connect(d.ui->play, &QToolButton::toggled, this, &TimelineWidgetPrivate::togglePlayback);
@@ -77,8 +91,9 @@ TimelineWidgetPrivate::init()
 }
 
 void
-TimelineWidgetPrivate::updateStage(UsdStageRefPtr stage, Session::StageStatus status)
+TimelineWidgetPrivate::updateStage(UsdStageRefPtr stage, Session::StageStatus status, bool preserveFrame)
 {
+    const int previousFrame = d.ui->slider->value();
     d.timer.stop();
     {
         const QSignalBlocker blocker(d.ui->play);
@@ -157,7 +172,7 @@ TimelineWidgetPrivate::updateStage(UsdStageRefPtr stage, Session::StageStatus st
     d.ui->frame->setEnabled(hasTimeline);
     d.ui->slider->setEnabled(hasTimeline);
     d.view->setEnabled(true);
-    setFrame(d.minimum);
+    setFrame(preserveFrame ? previousFrame : d.minimum);
 }
 
 void

@@ -198,6 +198,11 @@ public:
     void setToolsVisible(bool visible);
 
     /**
+     * @brief Activates the viewport sampler and its tools panel readout.
+     */
+    void setSampleToolEnabled(bool enabled);
+
+    /**
      * @brief Sets the USD time code evaluated by the viewport.
      */
     void setTimeCode(double timeCode);
@@ -235,6 +240,16 @@ public:
      */
 
 Q_SIGNALS:
+    /**
+     * @brief Forwards the viewport background after the active display transform.
+     */
+    void displayBackgroundChanged(const QColor& color);
+
+    /**
+     * @brief Emitted when the viewport sampler is activated or dismissed.
+     */
+    void sampleToolEnabledChanged(bool enabled);
+
     /**
      * @brief Forwarded when a viewport frame has finished rendering.
      */
