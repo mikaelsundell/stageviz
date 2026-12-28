@@ -1283,7 +1283,7 @@ selected subsets and a stronger edit layer over an unchanged source mesh binding
 `material_follow_selection_api` checks the Material Editor's Follow button,
 default-off state, direct-material selection, scrolling in all three browser
 views and synchronization when reopening. The packaged live test drives Select
-on a subset's material binding in the Property Tree and verifies editor selection
+on a subset's material binding in the Property Editor and verifies editor selection
 and visible scrolling with Follow enabled.
 Follow responds only to explicitly selected material prims. Selecting geometry,
 groups or subsets preserves the editor selection and never adds their bound

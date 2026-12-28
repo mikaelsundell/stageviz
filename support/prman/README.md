@@ -10,6 +10,9 @@ and a licensed RenderMan Pro Server installation.
 | [prmanipr.py](prmanipr.py) | Open the dockable Prman IPR. Preview the active camera, choose RIS or XPU, inspect pixels, and save linear or display images. |
 | [prmanattribs.py](prmanattribs.py) | Inspect RenderMan schemas for selected USD prims and apply supported schemas and values. |
 
+The [rendering guide](../../docs/hydra-renderer.md) describes scene cameras,
+material purposes and the color pipeline shared by the viewport and IPR.
+
 ## Build the RenderMan Hydra delegate
 
 ### Normal Stageviz build
@@ -131,6 +134,8 @@ For a standalone build, set `RMANTREE` to the matching installation before
 launching Stageviz.
 For a custom launcher, see the [OpenUSD RenderMan runtime guide](https://openusd.org/25.11/plugins_renderman.html#running-hdprman).
 
+### Use Prman IPR
+
 Use the preview's **Resolution** fields to set the render size up to 8192
 pixels per axis. The preview fits the viewport camera's framing to that
 resolution without moving the camera.
@@ -161,12 +166,16 @@ shows the selected camera, light, mesh, render settings, product or variable
 with the relevant RenderMan schemas. **Clear value** removes a selected
 attribute's authored default from the active edit layer.
 
+### Denoising and renderers
+
 **Denoise Beauty** uses RenderMan's interactive denoiser when its display
 driver is installed. It supports a minimum sample count, interval and fast
 first pass. Float exports use the delegate's returned buffers. Turn denoising
 off for an unfiltered Beauty render.
 Choose **RIS** or **XPU** in **Settings → Renderer**. RIS is the default.
 XPU is available on Windows and Linux when the XPU delegate is registered.
+
+### Render output
 
 **View → Prman IPR → Render output** renders the selected USD settings and
 camera with `usdrecord` using a temporary stage snapshot. Use an authored EXR
@@ -177,6 +186,8 @@ variance frames. The output configuration stays in the render snapshot. Put
 `usdrecord` and its matching OpenUSD Python runtime on `PATH` when launching
 Stageviz. Render and denoise jobs run in separate processes with their own log
 and cancel controls.
+
+### Cameras and color
 
 Use **Look through** in the Outliner to switch both the viewport and IPR to a
 scene camera.

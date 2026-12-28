@@ -27,7 +27,7 @@ this walkthrough. New stages already use it. Stageviz saves the choice as
 stay as entered, so untagged colors can change appearance.
 Save the USD file to keep the working-space choice. When reopened, the patched
 Storm viewport and an IPR following the stage read it from the active
-RenderSettings prim. The companion **Save state** file records viewer state.
+RenderSettings prim. With **File → Remember state** on, the companion session file records viewer state.
 If the USD has no working-space opinion, Stageviz uses Linear Rec.709.
 Deleting the active RenderSettings prim returns the viewport and an IPR
 following the stage to Linear Rec.709. The viewport shows **Missing RenderSettings**
