@@ -279,7 +279,8 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
             }
         }
 
-        UsdShadeMaterialBindingAPI::BindingsCache materialBindings;
+        // OpenUSD caches bindings by prim path for a single material purpose.
+        std::array<UsdShadeMaterialBindingAPI::BindingsCache, 3> materialBindings;
         UsdShadeMaterialBindingAPI::CollectionQueryCache materialCollections;
         for (const SdfPath& path : paths) {
             if (stage::isPayload(usdStage, path))
@@ -289,7 +290,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
             if (prim) {
                 UsdRelationship binding;
                 const auto material
-                    = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(&materialBindings, &materialCollections,
+                    = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(&materialBindings[0], &materialCollections,
                                                                             UsdShadeTokens->allPurpose, &binding);
                 describeRelationship(materialInfo, binding, path, true);
                 if (material)
@@ -297,9 +298,8 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
                 for (size_t i = 0; i < materialPurposes.size(); ++i) {
                     auto& info = purposeMaterials[i];
                     UsdRelationship purposeBinding;
-                    const auto resolved
-                        = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(&materialBindings, &materialCollections,
-                                                                                materialPurposes[i], &purposeBinding);
+                    const auto resolved = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(
+                        &materialBindings[i + 1], &materialCollections, materialPurposes[i], &purposeBinding);
                     describeRelationship(info, purposeBinding, path, true);
                     if (resolved) {
                         appendPath(info.targets, resolved.GetPath());

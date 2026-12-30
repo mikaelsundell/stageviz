@@ -361,8 +361,10 @@ framing and resolution, multi-AOV and single-pass float EXR, display PNG
 export, typed delegate overrides, and undo for authored sample settings. It checks the startup
 checkerboard and verifies that the Render background changes display pixels
 while preserving the raw Beauty sample. The pixel picker is exercised while
-zoomed, with unclipped HDR and data samples and restoration of the current
-render status. Both dock actions, the close control, and the shared RenderMan
+zoomed, with unclipped HDR and data samples, narrow-panel wrapping and
+restoration of the current render status. The shelf check also corrects an
+unsupported rendering space and verifies that the open IPR recovers.
+Both dock actions, the close control, and the shared RenderMan
 pause state are also covered.
 `STAGEVIZ_TEST_PRMAN_XPU=1` checks a direct XPU start, the two working spaces,
 display matching and EXR chromaticities, followed by a RIS → XPU → RIS switch. Set
@@ -1037,7 +1039,8 @@ refresh.
 `testcontextmenu` checks the shared Outliner/viewport menu hierarchy, disabled
 Show/Hide and Clear headers, the divider before Other, native material provenance
 (inherited, stronger ancestor, instance owner and mixed owners), Source/Owner
-navigation, generic relationship targets, visibility commands and relationship
+navigation for distinct Default, Preview and Full bindings, generic relationship
+targets, visibility commands and relationship
 clearing with exact undo/redo. External MCP prim and selection queries bracket
 the phases. Generic relationship Clear removes current-target relationship specs;
 it does not promote proxy properties or traverse ancestors. Material clearing
@@ -1053,7 +1056,9 @@ covers Frame All with camera and light guides on guide-only and mixed stages,
 guide visibility beyond the authored clip range, and dolly speed with an
 empty geometry range and a distant lens focus. It also checks that navigation
 reuses the matrix on a simple camera, folds legacy offsets with undo and redo,
-and preserves authored transforms on animated and multi-op cameras. Portrait
+and preserves authored transforms on animated and multi-op cameras. Editing
+an animated offset keys the playhead and preserves surrounding samples,
+including keys inherited from a weaker layer. Portrait
 and scope framing preserve the free and scene camera projections, and a crop
 leaves an off-center light guide pickable at the same viewport coordinates.
 An off-axis scene camera orbits around the stage origin on entry even when

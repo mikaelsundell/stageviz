@@ -24,6 +24,7 @@ class ContextMenuTest(_base['ViewportTest']):
         base = Usd.Stage.CreateNew(str(self.directory / 'base.usda'))
         red = UsdShade.Material.Define(base, '/Looks/Red')
         blue = UsdShade.Material.Define(base, '/Looks/Blue')
+        UsdShade.Material.Define(base, '/Looks/Green')
         group = UsdGeom.Xform.Define(base, '/World/Group').GetPrim()
         cube = UsdGeom.Cube.Define(base, self.child).GetPrim()
         UsdGeom.Cube.Define(base, '/World/Group/Sibling')
@@ -102,7 +103,6 @@ class ContextMenuTest(_base['ViewportTest']):
                 captured.append(snapshot(root))
                 suffix = 'editable' if stageviz.session().stage().GetEditTarget().GetLayer().permissionToEdit else 'locked'
                 assert root.grab().save(str(self.directory / ('menu-main-' + suffix + '.png')))
-                self.snapshot('context_' + str(len(list(self.directory.glob('context_*.json')))))
                 if action_name is None:
                     close()
                     return
@@ -152,6 +152,7 @@ class ContextMenuTest(_base['ViewportTest']):
         assert captured and not errors, errors
         assert action_name is None or triggered == [action_name], ('context action was not triggered', action_name, triggered)
         assert tb.wait_for_commands()
+        self.snapshot('context_' + str(len(list(self.directory.glob('context_*.json')))))
         (self.directory / 'menu.json').write_text(json.dumps(captured[0], indent=2))
         return captured[0]
 
@@ -217,6 +218,20 @@ class ContextMenuTest(_base['ViewportTest']):
         assert stage.GetPrimAtPath(self.child).GetRelationship('link').GetTargets() == [Sdf.Path('/WeakTarget')]
         self.command(stageviz.command.undo)
         assert layer.ExportToString() == original
+        subject = '/World/Inherited/Cube'
+        self.command(stageviz.command.assign_material, [subject], '/Looks/Blue', 'preview')
+        self.command(stageviz.command.assign_material, [subject], '/Looks/Green', 'full')
+        rows = self.menu([subject])
+        bindings = UsdShade.MaterialBindingAPI(stage.GetPrimAtPath(subject))
+        for purpose, target in (('preview', '/Looks/Blue'), ('full', '/Looks/Green')):
+            assert str(bindings.ComputeBoundMaterial(purpose)[0].GetPath()) == target
+            purpose_menu = self.find(rows, 'materialBindingMenu_' + purpose)['children']
+            names = [entry['text'] for entry in purpose_menu]
+            assert target in names and '/Looks/Red' not in names and 'Includes all-purpose fallback' not in names
+        self.menu([subject], 'materialBindingSource_preview')
+        assert list(stageviz.session().paths()) == ['/Looks/Blue']
+        self.menu([subject], 'materialBindingSource_full')
+        assert list(stageviz.session().paths()) == ['/Looks/Green']
         layer.SetPermissionToEdit(False)
         try:
             rows = self.menu([self.child])
@@ -388,10 +403,43 @@ class ContextMenuTest(_base['ViewportTest']):
         assert (matrix.TransformDir(Gf.Vec3d(0, 1, 0)) - Gf.Vec3d(0, 0, 1)).GetLength() < 1e-8
         assert (matrix.TransformDir(Gf.Vec3d(0, 0, -1)) - Gf.Vec3d(0, 1, 0)).GetLength() < 1e-8
         try:
+            self.sampled_scene_camera()
             self.focus_scene_camera()
             self.orthographic_scene_camera()
         finally:
             assert session.load(str(self.fixture)) and tb.wait_for_commands()
+
+    def sampled_scene_camera(self):
+        session = stageviz.session()
+        assert session.newStage()
+        fixture = Usd.Stage.CreateInMemory()
+        path = '/SampledCamera'
+        camera = UsdGeom.Camera.Define(fixture, path)
+        offset = camera.AddTransformOp(opSuffix='stagevizCamera')
+        for time, distance in ((1, 4), (2, 6), (3, 8)):
+            assert offset.Set(Gf.Matrix4d(1).SetTranslate(Gf.Vec3d(0, 0, distance)), time)
+        self.command(stageviz.command.merge_stage, fixture)
+        self.command(stageviz.command.set_stage_time_code_range, 1, 3)
+        _, _, _, widgets = tb.qt()
+        timeline = tb.viewer().findChild(widgets.QWidget, 'timelineControls')
+        frame = timeline.findChild(widgets.QSpinBox, 'frame')
+        frame.setValue(2)
+        assert frame.value() == 2
+        self.menu([path], 'lookThroughCamera')
+        stage = session.stage()
+        camera = UsdGeom.Camera.Get(stage, path)
+        root = stage.GetRootLayer()
+        original = root.ExportToString()
+        poses = {time: camera.ComputeLocalToWorldTransform(time) for time in (1, 2, 3)}
+        assert tb.trigger_action('displayCameraFront') and tb.wait_for_commands()
+        edited = camera.ComputeLocalToWorldTransform(2)
+        assert edited != poses[2]
+        assert all(camera.ComputeLocalToWorldTransform(time) == poses[time] for time in (1, 3))
+        self.snapshot('scene_camera_animated_navigation')
+        self.command(stageviz.command.undo)
+        assert root.ExportToString() == original and camera.ComputeLocalToWorldTransform(2) == poses[2]
+        self.command(stageviz.command.redo)
+        assert camera.ComputeLocalToWorldTransform(2) == edited
 
     def orthographic_scene_camera(self):
         session = stageviz.session()

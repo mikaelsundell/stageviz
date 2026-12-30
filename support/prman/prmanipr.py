@@ -467,7 +467,7 @@ class RenderManPreview(QtWidgets.QDockWidget):
         self._status.setStyleSheet("QStatusBar#renderManPreviewStatus::item { border: none; }")
         self._pixel_readout = QtWidgets.QWidget()
         readout = QtWidgets.QHBoxLayout(self._pixel_readout)
-        readout.setContentsMargins(0, 0, 0, 0)
+        readout.setContentsMargins(controls.layout().contentsMargins().left(), 0, 0, 0)
         self._pixel_swatch = QtWidgets.QLabel()
         self._pixel_swatch.setObjectName("renderManPixelSwatch")
         self._pixel_swatch.setFixedSize(16, 16)
@@ -475,10 +475,11 @@ class RenderManPreview(QtWidgets.QDockWidget):
         self._pixel_swatch.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self._pixel_label = QtWidgets.QLabel()
         self._pixel_label.setObjectName("renderManPixelValues")
+        self._pixel_label.setTextFormat(QtCore.Qt.TextFormat.PlainText)
         self._pixel_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        self._pixel_label.setWordWrap(True)
         readout.addWidget(self._pixel_swatch)
         readout.addWidget(self._pixel_label, 1)
-        self._status.addWidget(self._pixel_readout, 1)
         self._pixel_readout.hide()
         tools = QtWidgets.QVBoxLayout()
         tools.setContentsMargins(0, 0, 6, 0)
@@ -542,6 +543,7 @@ class RenderManPreview(QtWidgets.QDockWidget):
         content.addWidget(controls)
         content.addWidget(self._settings_warning)
         content.addWidget(self._surface, 1)
+        content.addWidget(self._pixel_readout)
         content.addWidget(self._status)
         layout.addLayout(tools)
         layout.addLayout(content, 1)
@@ -981,9 +983,21 @@ class RenderManPreview(QtWidgets.QDockWidget):
             quality = {} if render_settings_path else self._quality
             self._renderer.set_renderer_settings({**quality, **self._denoise})
             self._renderer.set_purposes(self._update_purpose_button(), *self._geometry_purposes)
-            frame = self._renderer.render_frame(self._width.value(), self._height.value(), True, self._aov.currentData(),
-                                                self._channel.currentData(), "", render_settings_path, *self._samples,
-                                                True, self._render_background.getRgb()[:3])
+            try:
+                frame = self._renderer.render_frame(self._width.value(), self._height.value(), True,
+                                                    self._aov.currentData(), self._channel.currentData(), "",
+                                                    render_settings_path, *self._samples, True,
+                                                    self._render_background.getRgb()[:3])
+            except ValueError as error:
+                # Stage and preview settings can change while this request is invalid.
+                self._save.setEnabled(False)
+                self._render_started = None
+                self._ready_pixels = None
+                self._image.clear()
+                if self._pick.isChecked():
+                    self._clear_pixel()
+                self._set_render_status(f" Error ({self._backend}): {error}")
+                return
             self._save.setEnabled(frame is not None)
             self._set_choices(self._aov, self._renderer.available_aovs())
             if frame is None:

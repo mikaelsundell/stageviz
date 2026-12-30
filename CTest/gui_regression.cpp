@@ -5655,6 +5655,49 @@ viewportSceneCameraApi()
         require(stage->RemovePrim(layeredCamera.GetPath()), "remove the temporary camera fixture");
     }
 
+    const auto animationLayer = SdfLayer::CreateAnonymous();
+    const auto animationStage = UsdStage::Open(animationLayer);
+    const SdfPath sampledPath("/SampledCamera");
+    const auto sourceCamera = UsdGeomCamera::Define(animationStage, sampledPath);
+    const auto sourceOffset = sourceCamera.AddTransformOp(UsdGeomXformOp::PrecisionDouble, offsetSuffix);
+    const UsdTimeCode firstKey(1), playhead(2), lastKey(3);
+    const auto firstMatrix = GfMatrix4d().SetTranslate(GfVec3d(0, 0, 4));
+    const auto lastMatrix = GfMatrix4d().SetTranslate(GfVec3d(0, 0, 8));
+    require(sourceOffset.Set(firstMatrix, firstKey) && sourceOffset.Set(lastMatrix, lastKey),
+            "author animated offset in a weaker layer");
+    const auto rootLayer = stage->GetRootLayer();
+    rootLayer->InsertSubLayerPath(animationLayer->GetIdentifier());
+    const auto sampledCamera = UsdGeomCamera::Get(stage, sampledPath);
+    const auto sampledOffset = sampledCamera.GetTransformOp(offsetSuffix);
+    const auto uneditedPose = sampledCamera.GetCamera(playhead);
+    const auto verifyKeyedPose = [&](const GfCamera& targetPose) {
+        GfMatrix4d first, last;
+        std::vector<double> samples;
+        require(sampledOffset.GetAttr().GetTimeSamples(&samples) && samples == std::vector<double> { 1, 2, 3 }
+                    && sampledOffset.Get(&first, firstKey) && first == firstMatrix && sampledOffset.Get(&last, lastKey)
+                    && last == lastMatrix
+                    && GfIsClose(sampledCamera.GetCamera(playhead).GetTransform(), targetPose.GetTransform(), 1e-8),
+                "camera navigation keys the playhead and preserves the surrounding samples");
+    };
+    editPose(sampledCamera, uneditedPose, initial);
+    verifyKeyedPose(initial);
+    current->commandStack()->undo();
+    drain();
+    require(!rootLayer->GetPropertyAtPath(sampledPath.AppendProperty(offsetName))
+                && sampledCamera.GetCamera(playhead) == uneditedPose,
+            "undo removes the local time samples and reveals the weaker animation");
+    current->commandStack()->redo();
+    drain();
+    verifyKeyedPose(initial);
+    editPose(sampledCamera, sampledCamera.GetCamera(playhead), uneditedPose);
+    verifyKeyedPose(uneditedPose);
+    current->commandStack()->undo();
+    drain();
+    verifyKeyedPose(initial);
+    current->commandStack()->undo();
+    drain();
+    rootLayer->RemoveSubLayerPath(0);
+
     const auto view = host.viewport.viewportCamera();
     const SdfPath eyePath("/CameraFromView");
     auto createAtEye = stageviz::newCameraPath(SdfPath::AbsoluteRootPath(), "CameraFromView", view, UsdTimeCode(2));

@@ -603,7 +603,6 @@ def test_renderman_shelf(renderman_root):
             swatch = preview.findChild(widgets.QLabel, "renderManPixelSwatch")
             assert pick.isCheckable() and not pick.icon().isNull()
             zoom.setCurrentText("50%")
-            finished_message = status.currentMessage()
             pick.click()
             assert pick.isChecked() and label.isVisible() and not status.currentMessage()
             send_mouse(types.MouseButtonPress, qt_core.QPoint(30, 32), left, left)
@@ -621,10 +620,21 @@ def test_renderman_shelf(renderman_root):
             assert abs(swatch.mapTo(preview, qt_core.QPoint()).x()
                        - controls.mapTo(preview, qt_core.QPoint()).x() - controls.layout().contentsMargins().left()) <= 1
             assert zoom.currentText() == "50%" and not selection.isVisible()
-            assert tb.wait_until(lambda: label.width() >= label.sizeHint().width())
+            text_width = label.fontMetrics().horizontalAdvance(label.text())
+            assert tb.wait_until(lambda: label.width() >= text_width)
             artifact_dir = os.environ.get("STAGEVIZ_TEST_SETTINGS_DIR")
             if artifact_dir:
                 assert preview.grab().save(str(Path(artifact_dir) / "renderman-pixel-picker.png"))
+            preview.resize(400, 290)
+            assert tb.wait_until(lambda: label.width() < text_width
+                                 and label.heightForWidth(label.width()) > label.fontMetrics().height()
+                                 and label.height() >= label.heightForWidth(label.width()))
+            if artifact_dir:
+                assert preview.grab().save(str(Path(artifact_dir) / "renderman-compact-pixel-picker.png"))
+            preview.resize(650, 400)
+            assert tb.wait_until(lambda: label.width() >= text_width
+                                 and preview._render_message.strip().startswith("Render finished in "), timeout=60)
+            finished_message = preview._render_message
             right = qt_core.Qt.MouseButton.RightButton
             send_mouse(types.MouseButtonPress, center, right, right)
             send_mouse(types.MouseButtonRelease, center, right, no_button)
@@ -793,6 +803,15 @@ def test_renderman_shelf(renderman_root):
             assert tb.wait_until(lambda: status.currentMessage().strip().startswith("Render finished in "), timeout=60)
             frame = image.pixmap().toImage()
             assert (frame.width(), frame.height()) == (128, 72)
+            # The UI only offers supported values. Author an external token to exercise live recovery.
+            working_space = session.stage().GetAttributeAtPath("/IprSettings.renderingColorSpace")
+            assert working_space.Set("stageviz_test_unsupported")
+            assert tb.wait_until(lambda: "stageviz_test_unsupported" in status.currentMessage(), timeout=10)
+            assert preview._timer.isActive() and not save.isEnabled()
+            assert not image.pixmap() or image.pixmap().isNull()
+            assert working_space.Clear()
+            assert tb.wait_until(lambda: save.isEnabled()
+                                 and status.currentMessage().strip().startswith("Render finished in "), timeout=60)
             horizontal = sum(frame.pixelColor(x, 36).red() > 50 for x in range(128))
             vertical = sum(frame.pixelColor(64, y).red() > 50 for y in range(72))
             assert vertical > 10 and abs(horizontal - vertical) < vertical * .15, (horizontal, vertical)

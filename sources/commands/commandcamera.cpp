@@ -14,6 +14,8 @@
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/usd/editContext.h>
 #include <pxr/usd/usdGeom/camera.h>
+#include <utility>
+#include <vector>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -208,7 +210,30 @@ editCamera(const SdfPath& path, const GfCamera& before, const GfCamera& after, U
                                     op.Get(&previous, time);
                                 else
                                     op = camera.AddTransformOp(UsdGeomXformOp::PrecisionDouble, suffix);
-                                ok = op && op.Set(after.GetTransform() * inverse * previous);
+                                const auto attribute = op.GetAttr();
+                                const bool animated = op && time.IsNumeric() && attribute.GetNumTimeSamples();
+                                if (animated && !layer->GetNumTimeSamplesForPath(specPath.AppendProperty(matrixName))) {
+                                    // A stronger layer's first time sample hides the weaker animation.
+                                    // Copy the composed keys before writing anything to the edit target.
+                                    std::vector<double> times;
+                                    ok = attribute.GetTimeSamples(&times);
+                                    std::vector<std::pair<double, GfMatrix4d>> samples;
+                                    samples.reserve(times.size());
+                                    for (const double sampleTime : times) {
+                                        GfMatrix4d sample;
+                                        if (!ok || !op.Get(&sample, UsdTimeCode(sampleTime))) {
+                                            ok = false;
+                                            break;
+                                        }
+                                        samples.emplace_back(sampleTime, sample);
+                                    }
+                                    for (const auto& [sampleTime, sample] : samples) {
+                                        if (ok && sampleTime != time.GetValue())
+                                            ok = op.Set(sample, UsdTimeCode(sampleTime));
+                                    }
+                                }
+                                const auto editTime = animated ? time : UsdTimeCode::Default();
+                                ok = ok && op && op.Set(after.GetTransform() * inverse * previous, editTime);
                             }
                         }
                         for (const auto& [attribute, value] : edits) {

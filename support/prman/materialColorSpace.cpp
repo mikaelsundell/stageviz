@@ -26,7 +26,7 @@ ActiveColorSpace(const HdSceneIndexBaseRefPtr& scene)
         if (const auto space = settings.GetRenderingColorSpace())
             return space->GetTypedValue(0);
     }
-    return { };
+    return {};
 }
 
 const char*
@@ -41,7 +41,9 @@ NativeColorSpace(const TfToken& colorSpace)
 
 const char*
 MaterialXTarget(const TfToken& colorSpace)
-{ return colorSpace == GfColorSpaceNames->LinearAP1 || colorSpace == TfToken("acescg") ? "acescg" : "lin_rec709"; }
+{
+    return colorSpace == GfColorSpaceNames->LinearAP1 || colorSpace == TfToken("acescg") ? "acescg" : "lin_rec709";
+}
 
 static mx::DocumentPtr
 CreateAcesLibrary()
