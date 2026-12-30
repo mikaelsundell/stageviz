@@ -14,6 +14,7 @@ passes interchangeable with arbitrary render delegates.
 - [Widgets and application state](#widgets-and-application-state)
 - [How an edit reaches the screen](#how-an-edit-reaches-the-screen)
 - [The viewport and renderer](#the-viewport-and-renderer)
+  - [A second renderer for Prman IPR](#a-second-renderer-for-prman-ipr)
   - [Warming without changing the picture](#warming-without-changing-the-picture)
   - [Time and caches](#time-and-caches)
 - [Selection from UI to pixels](#selection-from-ui-to-pixels)
@@ -38,6 +39,7 @@ passes interchangeable with arbitrary render delegates.
 | USD helpers | Shared path, bounds, payload and authoring operations | `sources/usd/` |
 | Viewport | Qt interaction, camera, selection, lights and transform tools | `sources/rendering/viewportwidget.cpp`, `viewporthost.h` |
 | Rendering | Hydra engines, scene indices, selection mapping and effects | `renderengine.cpp`, `renderselection.cpp`, `rendertask.cpp` |
+| Independent rendering | A second Hydra renderer that follows the viewport, used by Prman IPR | `hydrarenderer.cpp`, `colormanagement.cpp` |
 | Inspectors | Outliner, properties, layers and material tools | `sources/outliner/`, `properties/`, `layers/`, `materials/` |
 | Automation | Embedded Python bindings and external MCP access | `sources/python/`, `sources/mcp/` |
 
@@ -133,6 +135,22 @@ The custom render task runs after scene rendering and before presentation. It
 owns the shared object-ID pass, selection outlines, ambient occlusion and display
 color transform. The grid and gizmo are separate passes so they do not contribute
 to document AO. The gizmo clears depth while retaining the rendered color.
+
+### A second renderer for Prman IPR
+
+`HydraRenderer` owns its own `UsdImagingGLEngine` with a chosen render delegate,
+separate from the viewport's `RenderEngine`. Each frame it reads the active
+viewport camera, purposes and lighting from `ViewState`, synchronizes the live
+document stage on the application thread and reads the requested AOVs back.
+The Python binding `stageviz.HydraRenderer` exposes it, and the Prman IPR shelf
+script in `support/prman/` builds its interface on top.
+
+The stage's working space is authored by the undoable rendering-space command
+in `sources/commands/commandstage.cpp` on the active USD RenderSettings.
+`colormanagement.cpp` parses it and applies the shared display settings:
+`ColorTransform` on the GPU for the viewport and `colorManagementImage` on the
+CPU for IPR frames, so both present the same pipeline. The
+[rendering guide](hydra-renderer.md#color-management) describes the behavior.
 
 ### Warming without changing the picture
 
@@ -273,8 +291,7 @@ The custom viewport shaders have a different responsibility:
 
 | Resource | Purpose |
 | --- | --- |
-| [SceneId.glslfx](../resources/SceneId.glslfx) | Emit primitive, instance and element IDs using USD's drawing coordinates for picking/capture and selection support |
-| [SelectionId.glslfx](../resources/SelectionId.glslfx) | Filter selected primitive/instance membership while reusing scene depth |
+| [SceneId.glslfx](../resources/SceneId.glslfx) | Emit primitive, instance and element IDs using USD's drawing coordinates for picking/capture and selection support. The selection-only ID pass reuses the same shader. |
 | [Render.glslfx](../resources/Render.glslfx) | Screen-space AO evaluation/blur/composite and selection-outline composition |
 | [ColorTransform](../sources/rendering/colormanagement.cpp) | Use OCIO's generated GPU processor with cached Hgi shaders and LUT resources |
 

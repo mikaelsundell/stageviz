@@ -40,6 +40,22 @@ def phases(root, name, performance=False, performance_baseline=None):
         return [('suite', load + extra + "; assert ns['run']() is True")]
     if name == 'testlayers':
         return [('suite', load + "; assert ns['_TEST_RESULT'] is True")]
+    if name == 'testhydrarenderer':
+        load_without_running = "import runpy; ns=runpy.run_path(%r, init_globals={'_HYDRA_AUTORUN':False})" % str(path)
+        preview = [('discovery', load_without_running + "; ns['test_discovery']()")]
+        renderer = os.environ.get('STAGEVIZ_TEST_HYDRA_RENDERER')
+        renderman_root = os.environ.get('RMANTREE')
+        if os.environ.get('STAGEVIZ_TEST_PRMAN_XPU'):
+            preview.append(('renderman-xpu-rendering-space',
+                            "ns['test_renderman_rendering_space']('HdPrmanXpuLoaderRendererPlugin', native_option_probe=False)"))
+            preview.append(('renderman-xpu', "ns['test_renderman_xpu']()"))
+        if renderer in ('HdPrmanLoaderRendererPlugin', 'HdPrmanRendererPlugin') and renderman_root:
+            preview.append(('renderman-shelf', "ns['test_renderman_shelf'](%r)" % renderman_root))
+            preview.append(('renderman-materialx', "ns['test_renderman_materialx'](%r)" % renderer))
+            preview.append(('renderman-rendering-space', "ns['test_renderman_rendering_space'](%r)" % renderer))
+        if renderer:
+            preview.append(('hydra-preview', "ns['test_preview'](%r)" % renderer))
+        return preview
     if name == 'testpayloadindicator':
         return [('setup', load + "; test=ns['PayloadIndicatorTest'](disposable=True); test.setup()"),
                 ('mute', 'test.mute()'), ('structure', 'test.structure()'), ('cleanup', 'test.cleanup()')]
@@ -63,11 +79,13 @@ def phases(root, name, performance=False, performance_baseline=None):
                 ('merge', 'test.merge()'), ('exports', 'test.exports()'), ('ui', 'test.ui()'), ('cleanup', 'test.cleanup()')]
     if name == 'testcommandgil':
         return [('setup', load + "; test=ns['CommandGilTest'](disposable=True); test.setup()"),
-                ('roundtrip', 'test.roundtrip()'), ('menu-roundtrip', 'test.menu_roundtrip()'),
+                ('session-readers', 'test.session_readers()'), ('roundtrip', 'test.roundtrip()'),
+                ('menu-roundtrip', 'test.menu_roundtrip()'),
                 ('cleanup', 'test.cleanup()')]
     if name == 'testtoolspanel':
         return [('setup', load + "; test=ns['ToolsPanelTest'](disposable=True); test.setup()"),
-                ('visibility', 'test.exercise()'), ('cleanup', 'test.cleanup()')]
+                ('visibility', 'test.exercise()'), ('color-sampler', 'test.color_sampler()'),
+                ('cleanup', 'test.cleanup()')]
     if name == 'testmatrixscrub':
         return [('setup', load + "; test=ns['MatrixScrubTest'](disposable=True); test.setup()"),
                 ('scrub', 'test.exercise()'), ('cleanup', 'test.cleanup()')]
@@ -100,7 +118,7 @@ def phases(root, name, performance=False, performance_baseline=None):
     if name == 'testmaterialassignment':
         return [('setup', load + "; test=ns['MaterialAssignmentTest'](disposable=True); test.setup()"),
                 ('api', 'test.api()'), ('editor-material-menu', 'test.ui()'),
-                ('viewport-drop', 'test.drop()'), ('cleanup', 'test.cleanup()')]
+                ('viewport-drop', 'test.drop()'), ('material-layer', 'test.layer_refresh()'), ('cleanup', 'test.cleanup()')]
     if name == 'testexportinstances':
         return [('setup', load + "; test=ns['ExportInstancesTest'](disposable=True); test.setup()"),
                 ('selected', 'test.selected()'), ('cleanup', 'test.cleanup()')]
@@ -170,7 +188,9 @@ def phases(root, name, performance=False, performance_baseline=None):
                 ('cleanup', 'test.cleanup()')]
     if name == 'testmaterialcomposition':
         return [('setup', load + "; test=ns['MaterialCompositionTest'](disposable=True); test.setup()"),
-                ('references', 'test.references_phase()'), ('switching', 'test.switching()'),
+                ('open-editor', 'test.open_editor()'),
+                *[(f'reference-{index}', f'test.capture_reference({index})') for index in range(4)],
+                ('switching', 'test.switching()'),
                 ('reload', 'test.reload_composition()'), ('opinions', 'test.opinions()'), ('cleanup', 'test.cleanup()')]
     if name == 'testmaterialcontainer':
         return [('setup', load + "; test=ns['MaterialContainerTest'](disposable=True); test.setup()"),
@@ -186,7 +206,8 @@ def phases(root, name, performance=False, performance_baseline=None):
                 ('filters', 'test.exercise()'), ('cleanup', 'test.cleanup()')]
     if name == 'testcontextmenu':
         return [('setup', load + "; test=ns['ContextMenuTest'](disposable=True); test.setup()"),
-                ('structure', 'test.structure()'), ('actions', 'test.actions()'), ('cleanup', 'test.cleanup()')]
+                ('structure', 'test.structure()'), ('actions', 'test.actions()'),
+                ('cameras', 'test.cameras()'), ('cleanup', 'test.cleanup()')]
     if name == 'testattributetarget':
         return [('setup', load + "; test=ns['AttributeTargetTest'](disposable=True); test.setup()"),
                 ('target-history', 'test.exercise()'), ('pivot-history', 'test.pivot_history()'),
@@ -332,6 +353,15 @@ def run(args):
                         timeout = 120
                     result=app.python(code, timeout=timeout)
                     after=app.oracle()
+                    preview_renderer = os.environ.get('STAGEVIZ_TEST_HYDRA_RENDERER')
+                    if name == 'testhydrarenderer' and label == 'hydra-preview' and preview_renderer:
+                        after['prims'] = app.tool('stageviz_list_prims', {'path': '/', 'maxDepth': 2, 'limit': 30})
+                        paths = {p['path'] for p in json.loads(after['prims']['result']['content'][0]['text'])['prims']}
+                        if preview_renderer == 'HdPrmanLoaderRendererPlugin':
+                            assert '/IprReplacement' in paths, paths
+                            assert not paths.intersection({'/IprCube', '/IprLight', '/IprHighlightMaterial'}), paths
+                        else:
+                            assert {'/IprCube', '/IprLight'}.issubset(paths), paths
                     if name == 'testmultifileimports' and label != 'cleanup':
                         after['prims'] = app.tool('stageviz_list_prims', {'path': '/', 'maxDepth': 3, 'limit': 100})
                         paths = {p['path'] for p in json.loads(after['prims']['result']['content'][0]['text'])['prims']}
@@ -507,7 +537,7 @@ def run(args):
                         assert material['defined'] and not expected['muted']
                         selection = json.loads(after['stageviz_get_selection']['result']['content'][0]['text'])
                         assert selection == expected['selection']
-                    if name == 'testmaterialcomposition' and label in ('references', 'switching'):
+                    if name == 'testmaterialcomposition' and (label.startswith('reference-') or label == 'switching'):
                         lines = [line for block in result['result']['content']
                                  for line in block.get('text','').splitlines() if line.startswith('COMPOSITION_CHECKPOINT ')]
                         expected = json.loads(lines[-1].split(' ',1)[1])

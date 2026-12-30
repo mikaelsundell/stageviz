@@ -18,6 +18,23 @@ endif()
 # DEPLOY_BUILD must be set explicitly by the build script for packaged builds.
 # Local development builds should keep this OFF and reuse the discovered runtime paths.
 option(DEPLOY_BUILD "Use deployed app bundle runtime paths" OFF)
+option(STAGEVIZ_RELEASE_DEBUG "Build debuggable Windows binaries against Release dependencies" OFF)
+if(STAGEVIZ_RELEASE_DEBUG)
+    if(NOT WIN32 OR NOT MSVC)
+        message(FATAL_ERROR "STAGEVIZ_RELEASE_DEBUG requires Windows and MSVC.")
+    endif()
+    get_property(stageviz_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(stageviz_multi_config)
+        set(CMAKE_CONFIGURATION_TYPES RelWithDebInfo)
+    elseif(NOT CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+        message(FATAL_ERROR "STAGEVIZ_RELEASE_DEBUG requires CMAKE_BUILD_TYPE=RelWithDebInfo.")
+    endif()
+    set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+    # Keep configuration-independent imports such as the Windows OpenGL library available.
+    set(CMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO "Release;")
+    add_compile_options($<$<CONFIG:RelWithDebInfo>:/Od> $<$<CONFIG:RelWithDebInfo>:/Ob0>)
+    add_link_options($<$<CONFIG:RelWithDebInfo>:/DEBUG:FULL>)
+endif()
 
 # packages
 set(qt6_modules Core Concurrent Gui Network OpenGLWidgets Widgets)
@@ -28,6 +45,12 @@ set(CMAKE_AUTOUIC ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 find_package(OpenUSD REQUIRED)
+if(STAGEVIZ_RELEASE_DEBUG)
+    get_filename_component(stageviz_usd_prefix "${OpenUSD_INCLUDE_DIR}" DIRECTORY)
+    if(NOT EXISTS "${stageviz_usd_prefix}/cmake/pxrTargets-release.cmake")
+        message(FATAL_ERROR "release-debug requires the Release OpenUSD install.")
+    endif()
+endif()
 find_package(MaterialX CONFIG REQUIRED)
 find_package(OpenImageIO CONFIG REQUIRED)
 find_package(OpenColorIO 2.4 CONFIG REQUIRED)
@@ -415,6 +438,8 @@ else()
     message(WARNING "Unknown platform. ${project_name} may not be built correctly.")
 endif()
 
+add_subdirectory(support/prman)
+
 # Mirror the on-disk source layout in IDE project views (Visual Studio/Xcode).
 source_group(
     TREE "${CMAKE_SOURCE_DIR}/sources"
@@ -440,7 +465,7 @@ target_include_directories(${project_name} PRIVATE
     ${CMAKE_BINARY_DIR}
 )
 
-# Native regression tests only; the Python editor suites are not registered.
+# Native regressions and standalone preflight; Python editor suites are not registered.
 option(BUILD_TESTING "Build native Stageviz regression tests" OFF)
 include(CTest)
 if(BUILD_TESTING)

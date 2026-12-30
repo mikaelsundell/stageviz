@@ -16,6 +16,7 @@ set(OpenUSD_COMPONENTS
   HD
   HDST
   HDX
+  HF
   HGI
   HGIGL
   HIO
@@ -30,6 +31,7 @@ set(OpenUSD_COMPONENTS
   USDGEOM
   USDLUX
   USDMTLX
+  USDRENDER
   USDSHADE
   USDIMAGING
   USDIMAGINGGL
@@ -55,6 +57,8 @@ foreach(component ${OpenUSD_COMPONENTS})
     list(APPEND component_library_names usd_geomUtil)
   elseif(component STREQUAL "PXOSD")
     list(APPEND component_library_names usd_pxOsd)
+  elseif(component STREQUAL "USDRENDER")
+    list(APPEND component_library_names usd_usdRender)
   endif()
 
   find_library(OpenUSD_${component}_LIBRARY

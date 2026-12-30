@@ -114,12 +114,12 @@ class StyleSheetDialog(QtWidgets.QDialog):
 
     def reload(self):
         try:
-            stylesheet = self._style.styleSheet()
-            self._loaded_stylesheet = stylesheet
+            stylesheet = self._ui.styleSheet()
 
             self.editor.blockSignals(True)
             self.editor.setPlainText(stylesheet)
             self.editor.blockSignals(False)
+            self._loaded_stylesheet = self.editor.toPlainText()
 
             self.update_modified_state()
             self.set_status("Stylesheet loaded from application.")
@@ -133,7 +133,6 @@ class StyleSheetDialog(QtWidgets.QDialog):
             stylesheet = self.editor.toPlainText()
 
             self._ui.setStyleSheet(stylesheet)
-            self._style.refresh()
 
             self._loaded_stylesheet = stylesheet
             self.update_modified_state()
@@ -145,7 +144,7 @@ class StyleSheetDialog(QtWidgets.QDialog):
 
     def refresh_style(self):
         try:
-            self._style.refresh()
+            self._ui.refresh()
             self.set_status("Stylesheet refreshed.")
 
         except Exception as e:

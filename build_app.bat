@@ -33,7 +33,7 @@ goto parse_args
 :done_parse_args
 
 if "%build_type%"=="" (
-    echo Invalid build type: Please specify 'Debug', 'Release', or 'All'
+    echo Invalid build type: Please specify 'Debug', 'Release', 'release-debug', or 'All'
     cd /d "%original_dir%"
     exit /b 1
 )
@@ -42,13 +42,9 @@ setlocal enabledelayedexpansion
 cls
 
 REM validate build type
-if /I not "%build_type%"=="Debug" (
-    if /I not "%build_type%"=="Release" (
-        if /I not "%build_type%"=="All" (
-            echo Invalid build type: %build_type% ^(use 'Debug', 'Release', or 'All'^)
-            goto :error
-        )
-    )
+if /I not "%build_type%"=="Debug" if /I not "%build_type%"=="Release" if /I not "%build_type%"=="release-debug" if /I not "%build_type%"=="All" (
+    echo Invalid build type: %build_type% ^(use 'Debug', 'Release', 'release-debug', or 'All'^)
+    goto :error
 )
 
 if "%skip_build%"=="1" if "%deploy%"=="0" (
@@ -147,24 +143,35 @@ exit /b 1
 :build_stageviz
 set "current_build_type=%~1"
 set "build_dir=%app_dir%build.%current_build_type%"
+if not defined THIRDPARTY_DIR (
+    echo Could not find 3rdparty project environment variable THIRDPARTY_DIR 1>&2
+    exit /b 1
+)
+if /I "%current_build_type%"=="Debug" if exist "%THIRDPARTY_DIR%\cmake\pxrTargets-release.cmake" if not exist "%THIRDPARTY_DIR%\cmake\pxrTargets-debug.cmake" (
+    echo Debug requires the x64 Debug dependency prefix. THIRDPARTY_DIR points to a Release-only prefix: "%THIRDPARTY_DIR%" 1>&2
+    echo Set THIRDPARTY_DIR to the Debug prefix ^(typically 3rdparty\build\win\x64.debug^) and retry. 1>&2
+    exit /b 1
+)
+set "release_debug=OFF"
+if /I "%current_build_type%"=="release-debug" (
+    set "current_build_type=RelWithDebInfo"
+    set "release_debug=ON"
+    if not exist "%THIRDPARTY_DIR%\cmake\pxrTargets-release.cmake" (
+        echo release-debug requires THIRDPARTY_DIR set to the x64 Release dependency prefix. 1>&2
+        exit /b 1
+    )
+)
 if "%skip_build%"=="1" goto :deploy_existing_stageviz
 
 echo Building stageviz for %current_build_type% using %cmake_generator%
 echo -------------------------------------------------------
 
-if exist "%build_dir%" rmdir /s /q "%build_dir%"
-mkdir "%build_dir%"
+if "%release_debug%"=="OFF" if exist "%build_dir%" rmdir /s /q "%build_dir%"
+if not exist "%build_dir%" mkdir "%build_dir%"
 
 pushd "%build_dir%"
 if errorlevel 1 (
     echo Failed to enter build directory: %build_dir%
-    goto :error
-)
-
-REM prefix directory
-if not defined THIRDPARTY_DIR (
-    echo Could not find 3rdparty project environment variable THIRDPARTY_DIR
-    popd
     goto :error
 )
 
@@ -179,7 +186,7 @@ if "%deploy%"=="1" (
     echo Deployment enabled
 )
 
-"%cmake_exe%" .. -G "%cmake_generator%" %cmake_instance% -DCMAKE_MODULE_PATH="%cmake_dir%modules" -DCMAKE_PREFIX_PATH="%cmake_thirdparty_dir%" -DDEPLOY_BUILD=%deploy_build%
+"%cmake_exe%" .. -G "%cmake_generator%" %cmake_instance% -DCMAKE_MODULE_PATH="%cmake_dir%modules" -DCMAKE_PREFIX_PATH="%cmake_thirdparty_dir%" -DDEPLOY_BUILD=%deploy_build% -DSTAGEVIZ_RELEASE_DEBUG=%release_debug%
 if errorlevel 1 (
     popd
     goto :error
@@ -204,11 +211,6 @@ popd
 exit /b 0
 
 :deploy_existing_stageviz
-if not defined THIRDPARTY_DIR (
-    echo Could not find 3rdparty project environment variable THIRDPARTY_DIR 1>&2
-    exit /b 1
-)
-
 findstr /L /X /C:"DEPLOY_BUILD:BOOL=ON" "%build_dir%\CMakeCache.txt" >nul 2>&1
 if errorlevel 1 (
     echo No deployment build is configured in "%build_dir%". Build %current_build_type% with --deploy first. 1>&2
@@ -242,7 +244,15 @@ REM search paths for deploywin.py
 set "deploy_search_paths=%prefix%;%prefix_bin%;%prefix_lib%;%prefix%\python;%prefix_lib%\python;%prefix_plugin_root%;%prefix_plugin_usd%;%prefix_usd_root%;%python_runtime_dir%;%python_runtime_dir%\DLLs"
 
 REM directories that deploywin.py should copy as-is
-set "copy_dirs=%prefix_plugin_usd%|plugin\usd|plugins;%prefix_usd_root%|usd;%python_runtime_dir%\DLLs|DLLs;%python_runtime_dir%\Lib|Lib"
+set "copy_dirs=%prefix_plugin_usd%|plugin\usd|plugins;%prefix_usd_root%|usd|plugins;%python_runtime_dir%\DLLs|DLLs;%python_runtime_dir%\Lib|Lib"
+set "copy_dirs=%copy_dirs%;%app_dir%support\fileformats|support\fileformats;%app_dir%support\python|support\python"
+set "external_dlls="
+set "hdprman_dir=%build_dir%\%current_build_type%\plugin\hdprman"
+if /I not "%current_build_type%"=="Debug" for %%V in (28.0 27.3) do if exist "%hdprman_dir%\%%V\hdPrmanLoader.dll" (
+    echo Including the RenderMan %%V Hydra delegate
+    set "copy_dirs=!copy_dirs!;%hdprman_dir%\%%V|plugin\hdprman\%%V|bundled-plugins"
+    set "external_dlls=libprman.dll;libpxrcore.dll;libstats.dll"
+)
 
 REM python package discovery roots
 set "python_roots=%prefix%\site-packages;%prefix_lib%\site-packages;%prefix%\Lib\site-packages;%prefix%\python;%prefix_lib%\python;%prefix%\python\Lib\site-packages;%prefix%\python\lib\site-packages;%prefix_lib%\python3.9\site-packages;%prefix%\python\lib\python3.9\site-packages"
@@ -288,6 +298,13 @@ if exist "%resources_path%" (
     echo Resources not found at %resources_path%, skipping
 )
 
+mkdir "%deploy_dir%\support\prman"
+if errorlevel 1 goto :error
+for %%F in (README.md prmanipr.py prmanattribs.py) do (
+    copy /Y "%app_dir%support\prman\%%F" "%deploy_dir%\support\prman\%%F" >nul
+    if errorlevel 1 goto :error
+)
+
 REM run windeployqt first so Qt runtime/plugins are in place
 echo Running windeployqt...
 "%windeployqt%" "%exe_path%" --dir "%deploy_dir%"
@@ -301,7 +318,8 @@ echo Running deploywin.py...
     "%deploy_search_paths%" ^
     "%copy_dirs%" ^
     "%python_roots%" ^
-    "%python_packages%"
+    "%python_packages%" ^
+    "%external_dlls%"
 if errorlevel 1 goto :error
 
 REM extract version from CMakeLists.txt

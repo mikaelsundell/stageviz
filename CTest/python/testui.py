@@ -327,7 +327,6 @@ from PySide6.QtGui import QAction
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
     QLineEdit,
     QListView,
     QMenu,
@@ -1353,9 +1352,9 @@ def find_material_dialog():
     app = QApplication.instance()
     if app is None:
         return None
-    for widget in QApplication.topLevelWidgets():
+    for widget in QApplication.allWidgets():
         try:
-            if isinstance(widget, QDialog) and widget.windowTitle().strip() == "Material Editor":
+            if widget.objectName() == "materialDialog":
                 return widget
         except RuntimeError:
             continue
@@ -1568,7 +1567,7 @@ def test_material_editor_ui(main):
     print("Coverage:")
     print("  - native Material Editor opens")
     print("  - MaterialBrowser discovers authored Preview Surface materials")
-    print("  - browser / graph initial splitter is approximately 60 / 40")
+    print("  - the network pane starts collapsed and opens on activation")
     print("  - material filter narrows and clears correctly")
     print("  - double-clicking a swatch opens a graph tab")
     print()
@@ -1605,10 +1604,8 @@ def test_material_editor_ui(main):
         dialog.close(); process_events(); return
 
     sizes = browser_splitter.sizes()
-    total = sum(sizes)
-    ratio = (float(sizes[0]) / float(total)) if total > 0 and len(sizes) >= 2 else 0.0
-    print(f"Material browser/graph splitter sizes: {sizes} ratio={ratio:.3f}")
-    require(0.52 <= ratio <= 0.68, "Material Editor starts near 60% browser / 40% graph")
+    require(len(sizes) == 2 and sizes[0] > 0 and sizes[1] == 0,
+            f"Material Editor starts with the network pane collapsed ({sizes})")
 
     filter_edit = _find_material_filter(browser_widget)
     require(filter_edit is not None, "MaterialBrowser exposes Filter materials field")
@@ -1715,6 +1712,9 @@ def test_material_editor_ui(main):
                 wait_until(graph_opened, timeout=5.0),
                 "double-clicking UiMaterialAlpha swatch opens its MaterialGraph tab",
             )
+            sizes = browser_splitter.sizes()
+            require(0.52 <= sizes[0] / sum(sizes) <= 0.68,
+                    f"Material Editor reveals the network pane near 60 / 40 ({sizes})")
 
     dialog.close()
     process_events()

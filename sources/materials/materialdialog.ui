@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ui version="4.0">
  <class>MaterialDialog</class>
- <widget class="QDialog" name="MaterialDialog">
+ <widget class="QWidget" name="MaterialDialog">
   <property name="geometry">
    <rect>
     <x>0</x>
@@ -12,7 +12,7 @@
   </property>
   <property name="minimumSize">
    <size>
-    <width>600</width>
+    <width>480</width>
     <height>400</height>
    </size>
   </property>

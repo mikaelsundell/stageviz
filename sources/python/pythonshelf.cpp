@@ -132,7 +132,7 @@ PythonShelfPrivate::createShelfTab(const QString& name, const QVariantList& scri
                              removeAction = menu.addAction(tr("Remove"));
                          }
                          else {
-                             QAction* clearAction = menu.addAction(tr("Clear Shelf"));
+                             QAction* clearAction = menu.addAction(tr("Clear shelf"));
                              clearAction->setEnabled(shelf->count() > 0);
                              QObject::connect(clearAction, &QAction::triggered, this, [this, shelf]() {
                                  if (!MessageDialog::question(d.shelf.data(), tr("Clear Shelf"),
@@ -340,7 +340,7 @@ PythonShelfPrivate::showTabContextMenu(const QPoint& pos)
     const int index = tabBar->tabAt(pos);
 
     QMenu menu(tabBar);
-    QAction* newAction = menu.addAction(tr("New Shelf"));
+    QAction* newAction = menu.addAction(tr("New shelf"));
     QAction* renameAction = menu.addAction(tr("Rename"));
     QAction* exportAction = menu.addAction(tr("Export"));
     QAction* removeAction = menu.addAction(tr("Remove"));

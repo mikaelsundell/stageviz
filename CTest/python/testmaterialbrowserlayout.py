@@ -32,7 +32,8 @@ def run(disposable=False):
     assert session.saveToFile(str(directory / 'first.usda'))
     assert tb.trigger_action('materialEditor')
     qt_roots = list(QtWidgets.QApplication.allWidgets())
-    editor = next(w for w in QtWidgets.QApplication.topLevelWidgets() if w.objectName() == 'materialDialog')
+    editor = tb.find_widget('materialDialog')
+    assert editor is not None
     assert tb.wait_until(editor.isVisible)
     editor.findChild(QtWidgets.QToolButton, 'follow').setChecked(True)
     stageviz.command.select_paths(['/Materials/Paint00'])
@@ -40,8 +41,33 @@ def run(disposable=False):
     tb.process_events(200)
     outer = editor.findChild(QtWidgets.QSplitter, 'splitter')
     browser = editor.findChild(QtWidgets.QSplitter, 'browserSplitter')
+    content = editor.widget()
+    assert content.minimumWidth() == 480
+    initial_size = editor.size()
+    editor.resize(600, editor.height())
+    tb.process_events(40)
+    swatches_width, properties_width = outer.sizes()
+    editor.resize(content.minimumWidth(), editor.height())
+    tb.process_events(40)
+    assert content.width() == 480, content.width()
+    narrow_swatches, narrow_properties = outer.sizes()
+    assert swatches_width - narrow_swatches > abs(properties_width - narrow_properties), (
+        (swatches_width, properties_width), (narrow_swatches, narrow_properties))
+    assert editor.grab().save(str(directory / 'compact.png'))
+    editor.resize(initial_size)
+    tb.process_events(40)
+    sizes = browser.sizes()
+    assert sizes[0] > 0 and sizes[1] == 0, sizes
     icons = editor.findChild(QtWidgets.QListWidget, 'icons')
     assert icons is not None and icons.isVisible()
+    selected = [item.text() for item in icons.selectedItems()]
+    # Exercise the signal emitted before the OS starts its native drag loop.
+    material_browser = editor.findChild(QtWidgets.QWidget, 'browserWidget')
+    assert QtCore.QMetaObject.invokeMethod(material_browser, 'materialDragStarted')
+    assert browser.sizes()[1] > 0, 'starting the drag reveals the network without a drop'
+    assert [item.text() for item in icons.selectedItems()] == selected
+    assert editor.grab().save(str(directory / 'network-revealed.png'))
+    tb.snapshot_qt_state('network-revealed-by-drag')
     outer.setSizes([outer.width(), 0])
     browser.setSizes([browser.height(), 0])
     tb.process_events(150)

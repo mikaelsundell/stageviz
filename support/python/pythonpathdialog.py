@@ -133,20 +133,20 @@ class PythonPathDialog(QtWidgets.QDialog):
 
         menu = QtWidgets.QMenu(self)
 
-        copy_value_action = menu.addAction("Copy Value")
-        copy_text_action = menu.addAction("Copy Row")
+        copy_value_action = menu.addAction("Copy value")
+        copy_text_action = menu.addAction("Copy row")
 
         if self.list_widget.selectedItems():
             menu.addSeparator()
-            copy_selected_values_action = menu.addAction("Copy Selected Values")
-            copy_selected_rows_action = menu.addAction("Copy Selected Rows")
+            copy_selected_values_action = menu.addAction("Copy selected values")
+            copy_selected_rows_action = menu.addAction("Copy selected rows")
         else:
             copy_selected_values_action = None
             copy_selected_rows_action = None
 
         menu.addSeparator()
-        copy_all_values_action = menu.addAction("Copy All Values")
-        copy_all_rows_action = menu.addAction("Copy All Rows")
+        copy_all_values_action = menu.addAction("Copy all values")
+        copy_all_rows_action = menu.addAction("Copy all rows")
 
         if item is None:
             copy_value_action.setEnabled(False)

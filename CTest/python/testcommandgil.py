@@ -23,6 +23,7 @@ class CommandGilTest(_base['ViewportTest']):
         self.stage = stageviz.session().stage()
         assert self.stage.GetPrimAtPath('/World')
         self.notice_threads = []
+        self.reader_sync = None
         self.main_thread = threading.get_ident()
         self.notice_key = Tf.Notice.Register(Usd.Notice.ObjectsChanged, self.changed, self.stage)
         self.snapshot('command_gil_setup')
@@ -30,10 +31,48 @@ class CommandGilTest(_base['ViewportTest']):
     def changed(self, notice, sender):
         self.notice_threads.append(threading.get_ident())
         if threading.get_ident() != self.main_thread:
+            if self.reader_sync is not None:
+                notice_entered, reader_entering = self.reader_sync
+                notice_entered.set()
+                if reader_entering.wait(5):
+                    time.sleep(0.1)
+                return
             # USD holds the stage write lock while delivering notices. Sleeping
             # here releases/reacquires the GIL, widening the previous inversion
             # with native command-stack signals refreshing the Layer Tree.
             time.sleep(0.005)
+
+    def session_readers(self):
+        session = stageviz.session()
+        for name, getter in (('Stage', session.stage), ('Policy', session.primsUpdate)):
+            notice_entered = threading.Event()
+            reader_entering = threading.Event()
+            results = []
+
+            def read():
+                if notice_entered.wait(5):
+                    reader_entering.set()
+                    results.append(getter())
+
+            self.reader_sync = (notice_entered, reader_entering)
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            path = '/World/NoticeReader' + name
+            try:
+                stageviz.command.new_prim('/World', 'NoticeReader' + name, 'Xform')
+                reader.join(10)
+                assert len(results) == 1, (name, reader.is_alive(), notice_entered.is_set())
+                assert tb.wait_for_commands()
+                if name == 'Stage':
+                    assert results[0] == self.stage
+                else:
+                    assert results[0] in (stageviz.PrimsImmediate, stageviz.PrimsDeferred)
+                assert self.stage.GetPrimAtPath(path)
+            finally:
+                self.reader_sync = None
+            stageviz.command.undo()
+            assert tb.wait_for_commands()
+            assert not self.stage.GetPrimAtPath(path)
 
     def roundtrip(self):
         for index in range(8):
@@ -92,6 +131,7 @@ def run(disposable=False):
     test = CommandGilTest(disposable=disposable)
     test.setup()
     try:
+        test.session_readers()
         test.roundtrip()
         test.menu_roundtrip()
     finally:

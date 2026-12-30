@@ -5,6 +5,8 @@
 #include "viewer.h"
 #include "application.h"
 #include "changesdialog.h"
+#include "colormanagement.h"
+#include "commandcamera.h"
 #include "commandcomposition.h"
 #include "commandlight.h"
 #include "commandpayload.h"
@@ -46,6 +48,7 @@
 #include <QClipboard>
 #include <QColorDialog>
 #include <QDesktopServices>
+#include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QEasingCurve>
 #include <QElapsedTimer>
@@ -58,6 +61,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QObject>
 #include <QParallelAnimationGroup>
 #include <QPointer>
@@ -66,15 +70,22 @@
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QSettings>
+#include <QShortcut>
+#include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStatusBar>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <algorithm>
 #include <functional>
+#include <pxr/base/gf/rotation.h>
+#include <pxr/base/tf/pyLock.h>
+#include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdGeom/modelAPI.h>
 #include <pxr/usd/usdGeom/scope.h>
 #include <pxr/usd/usdGeom/xform.h>
+#include <pxr/usd/usdRender/settings.h>
 #include <utility>
 
 // generated files
@@ -112,19 +123,19 @@ public:
     SdfPath compositionTarget() const;
     OutlinerView* outlinerView();
     PropertyView* propertyView();
-    ProgressDialog* progressDialog();
-    PythonDialog* pythonDialog();
     ConsoleDialog* consoleDialog();
-    MaterialDialog* materialDialog();
     RenderView* renderView();
     void showDialog(QDialog* window);
     bool eventFilter(QObject* object, QEvent* event);
     void enable(bool enable);
     void newPrim(const TfToken& typeName);
     void newLight(LightType type, const QString& name);
+    void newCamera();
+    SdfPath schemaPrimParent();
 
 public Q_SLOTS:
     void newFile();
+    TfToken stageRenderingColorSpace() const;
     void open();
     void openLocation();
     void openLayers();
@@ -203,8 +214,6 @@ public Q_SLOTS:
     void complexityMedium();
     void complexityHigh();
     void complexityVeryHigh();
-    void toggleProgress(bool checked);
-    void togglePython(bool checked);
     void toggleConsole(bool checked);
     void openAbout();
     void checkUpdates();
@@ -229,7 +238,7 @@ public Q_SLOTS:
     void updatePreserveState(bool enabled);
     void updateMaterialMode(ViewState::MaterialMode mode);
     void captureReady(qint64 elapsed);
-    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed);
+    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed, bool showImmediately);
     void showRenderStatus(const QString& message, int timeout = 0);
     void updateRenderStatus();
     void resetRenderStatus();
@@ -275,6 +284,7 @@ public:
         qulonglong pendingMaterials = 0;
         qulonglong totalMaterials = 0;
         bool renderCompiling = false;
+        bool showMaterialAssignmentStatus = false;
         bool statusPriority = false;
         QStringList arguments;
         QStringList recentFiles;
@@ -289,10 +299,10 @@ public:
         QPointer<OutlinerView> outlinerView;
         QPointer<PropertyView> propertyView;
         QPointer<PythonShelf> pythonShelf;
-        QPointer<ProgressDialog> progressDialog;
-        QPointer<PythonDialog> pythonDialog;
+        QPointer<QDockWidget> progressDialog;
+        QPointer<QDockWidget> pythonDialog;
         QPointer<ConsoleDialog> consoleDialog;
-        QPointer<MaterialDialog> materialDialog;
+        QPointer<QDockWidget> materialDialog;
         QPointer<LayerDialog> layerDialog;
         bool importing = false;
     };
@@ -320,7 +330,7 @@ ViewerPrivate::init()
 #elif defined(Q_OS_WIN)
     d.ui->fileRevealInFolder->setText("Reveal in Explorer");
 #else
-    d.ui->fileRevealInFolder->setText("Reveal in Folder");
+    d.ui->fileRevealInFolder->setText("Reveal in folder");
 #endif
     d.ui->fileRevealInFolder->setEnabled(false);
     attach(d.ui->displayIsolate);
@@ -329,7 +339,9 @@ ViewerPrivate::init()
     const QColor backgroundColor(settings()->value("backgroundColor", ui()->color(UI::ColorRole::Render)).toString());
     viewState->setBackgroundColor(backgroundColor);
     viewState->setGridColor(ui()->color(UI::ColorRole::Grid));
-    d.ui->backgroundColor->setStyleSheet("background-color: " + backgroundColor.name() + ";");
+    const auto displayBackground = displayColorFromSrgb(backgroundColor, viewState->colorManagementSettings());
+    d.ui->backgroundColor->setStyleSheet(
+        "background-color: " + (displayBackground.isValid() ? displayBackground : backgroundColor).name() + ";");
     d.backgroundColorFilter.reset(new MouseEvent);
     d.ui->backgroundColor->installEventFilter(d.backgroundColorFilter.data());
     d.viewer->installEventFilter(this);
@@ -471,6 +483,7 @@ ViewerPrivate::init()
             [this]() { newLight(LightType::Cylinder, QStringLiteral("CylinderLight")); });
     connect(d.ui->createDomeLight, &QAction::triggered, this,
             [this]() { newLight(LightType::Dome, QStringLiteral("DomeLight")); });
+    connect(d.ui->createCamera, &QAction::triggered, this, &ViewerPrivate::newCamera);
     connect(d.ui->editCopySelected, &QAction::triggered, this, &ViewerPrivate::copySelected);
     connect(d.ui->editInstanceSelected, &QAction::triggered, this, &ViewerPrivate::instanceSelected);
     connect(d.ui->editDeleteSelected, &QAction::triggered, this, &ViewerPrivate::deleteSelected);
@@ -484,15 +497,6 @@ ViewerPrivate::init()
     connect(d.ui->lightUseDefaultDomeTexture, &QAction::triggered, this, &ViewerPrivate::useDefaultDomeTexture);
     connect(d.ui->displaySceneLights, &QAction::toggled, this, &ViewerPrivate::sceneLights);
     connect(d.ui->useSceneShaders, &QAction::toggled, this, &ViewerPrivate::useSceneShaders);
-    connect(d.ui->materialEditor, &QAction::triggered, this, [this]() {
-        if (!d.materialDialog)
-            return;
-
-        if (!d.materialDialog->isVisible() || d.materialDialog->isMinimized() || !d.materialDialog->isActiveWindow())
-            showDialog(d.materialDialog);
-        else
-            d.materialDialog->hide();
-    });
     connect(d.ui->materialScene, &QAction::triggered, this, &ViewerPrivate::materialScene);
     connect(d.ui->materialChrome, &QAction::triggered, this, &ViewerPrivate::materialChrome);
     connect(d.ui->materialGlossy, &QAction::triggered, this, &ViewerPrivate::materialGlossy);
@@ -501,7 +505,13 @@ ViewerPrivate::init()
     connect(d.ui->displayGrid, &QAction::toggled, this, &ViewerPrivate::grid);
     {
         ViewState* state = session()->viewState();
-        auto adjustment = [this, state](bool exposure, const QList<QAction*>& actions, const QList<float>& values) {
+        auto* cameraExposure = d.ui->displayUseCameraExposure;
+        cameraExposure->setChecked(state->cameraSettingsEnabled());
+        connect(cameraExposure, &QAction::triggered, state, &ViewState::setCameraSettingsEnabled);
+        connect(state, &ViewState::colorManagementChanged, cameraExposure,
+                [state, cameraExposure] { cameraExposure->setChecked(state->cameraSettingsEnabled()); });
+        auto adjustment = [this, state](bool exposure, const QList<QAction*>& actions, const QList<float>& values,
+                                        QAction* increase, QAction* decrease) {
             auto* presets = new QActionGroup(this);
             presets->setExclusive(true);
             for (int i = 0; i < actions.size(); ++i) {
@@ -520,16 +530,42 @@ ViewerPrivate::init()
                     action->setChecked((exposure ? state->exposure() : state->gamma()) == value);
                 });
             }
+            const auto step = [state, exposure, values](bool increasing) {
+                const float current = exposure ? state->exposure() : state->gamma();
+                float next = current;
+                // Presets are ordered from highest to lowest, like their menus.
+                for (float value : values) {
+                    if (increasing && value > current)
+                        next = value;
+                    else if (!increasing && value < current) {
+                        next = value;
+                        break;
+                    }
+                }
+                if (exposure)
+                    state->setExposure(next);
+                else
+                    state->setGamma(next);
+            };
+            connect(increase, &QAction::triggered, this, [step]() { step(true); });
+            connect(decrease, &QAction::triggered, this, [step]() { step(false); });
         };
+        // On layouts where + requires Shift, the unshifted = key increases exposure.
+        d.ui->colorExposureIncrease->setShortcuts({ QKeySequence(Qt::Key_Plus), QKeySequence(Qt::Key_Equal) });
+        d.ui->colorExposureDecrease->setShortcut(QKeySequence(Qt::Key_Minus));
+        d.ui->colorGammaIncrease->setShortcuts(
+            { QKeySequence(Qt::SHIFT | Qt::Key_Plus), QKeySequence(Qt::SHIFT | Qt::Key_Equal) });
+        d.ui->colorGammaDecrease->setShortcuts(
+            { QKeySequence(Qt::SHIFT | Qt::Key_Minus), QKeySequence(Qt::SHIFT | Qt::Key_Underscore) });
         adjustment(true,
                    { d.ui->colorExposurePlus3, d.ui->colorExposurePlus2, d.ui->colorExposurePlus1,
                      d.ui->colorExposureZero, d.ui->colorExposureMinus1, d.ui->colorExposureMinus2,
                      d.ui->colorExposureMinus3 },
-                   { 3, 2, 1, 0, -1, -2, -3 });
+                   { 3, 2, 1, 0, -1, -2, -3 }, d.ui->colorExposureIncrease, d.ui->colorExposureDecrease);
         adjustment(false,
                    { d.ui->colorGamma20, d.ui->colorGamma15, d.ui->colorGamma12, d.ui->colorGamma10, d.ui->colorGamma08,
                      d.ui->colorGamma06, d.ui->colorGamma05 },
-                   { 2.0f, 1.5f, 1.2f, 1.0f, 0.8f, 0.6f, 0.5f });
+                   { 2.0f, 1.5f, 1.2f, 1.0f, 0.8f, 0.6f, 0.5f }, d.ui->colorGammaIncrease, d.ui->colorGammaDecrease);
         auto* group = new QActionGroup(this);
         group->setExclusive(true);
         for (const QString& view : state->colorViews()) {
@@ -581,10 +617,7 @@ ViewerPrivate::init()
         actions->addAction(d.ui->displayCameraFront);
         actions->addAction(d.ui->displayCameraSide);
         d.ui->displayCameraPerspective->setChecked(true);
-        auto cameraView = [this](ViewCamera::CameraView preset) {
-            if (session() && session()->viewState() && session()->viewState()->camera())
-                session()->viewState()->camera()->setCameraView(preset);
-        };
+        auto cameraView = [](ViewCamera::CameraView preset) { session()->viewState()->setCameraView(preset); };
         connect(d.ui->displayCameraPerspective, &QAction::triggered, this,
                 [cameraView]() { cameraView(ViewCamera::PerspectiveView); });
         connect(d.ui->displayCameraTop, &QAction::triggered, this, [cameraView]() { cameraView(ViewCamera::TopView); });
@@ -593,6 +626,51 @@ ViewerPrivate::init()
         connect(d.ui->displayCameraSide, &QAction::triggered, this,
                 [cameraView]() { cameraView(ViewCamera::SideView); });
     }
+    connect(d.ui->displayReturnToViewCamera, &QAction::triggered, this,
+            [] { session()->viewState()->setCameraPath({}); });
+    auto* aspectActions = new QActionGroup(this);
+    auto* camera = session()->viewState()->viewCamera();
+    const QList<std::pair<QAction*, double>> aspects {
+        { d.ui->displayCameraAspectAutomatic, 0.0 },       { d.ui->displayCameraAspectSquare, 1.0 },
+        { d.ui->displayCameraAspectClassic, 4.0 / 3.0 },   { d.ui->displayCameraAspectWide, 16.0 / 9.0 },
+        { d.ui->displayCameraAspectVertical, 9.0 / 16.0 }, { d.ui->displayCameraAspectScope, 2.39 }
+    };
+    for (const auto& [action, aspect] : aspects) {
+        aspectActions->addAction(action);
+        connect(action, &QAction::triggered, camera, [camera, aspect] {
+            if (aspect > 0.0)
+                camera->setAspectRatio(aspect);
+            camera->setAspectRatioLocked(aspect > 0.0);
+        });
+    }
+    connect(d.ui->displayCameraLetterbox, &QAction::toggled, camera, &ViewCamera::setLetterboxEnabled);
+    const auto syncFramingActions = [this, camera, aspectActions, aspects] {
+        const auto ratio = camera->aspectRatioLocked() ? camera->aspectRatio() : 0.0;
+        const auto entry = std::find_if(aspects.cbegin(), aspects.cend(), [ratio](const auto& preset) {
+            return qFuzzyCompare(1.0 + ratio, 1.0 + preset.second);
+        });
+        if (entry != aspects.cend())
+            entry->first->setChecked(true);
+        else if (auto* checked = aspectActions->checkedAction())
+            checked->setChecked(false);
+        const QSignalBlocker block(d.ui->displayCameraLetterbox);
+        d.ui->displayCameraLetterbox->setChecked(camera->letterboxEnabled());
+    };
+    connect(camera, &ViewCamera::cameraChanged, this, syncFramingActions);
+    syncFramingActions();
+    connect(session()->viewState(), &ViewState::cameraPathChanged, this, [this] {
+        const auto* view = session()->viewState();
+        const bool free = view->cameraPath().IsEmpty();
+        d.ui->displayUseCameraExposure->setEnabled(!free);
+        d.ui->displayReturnToViewCamera->setEnabled(!free);
+        d.ui->hudCameraInfo->setEnabled(!free);
+        const QList<QAction*> actions { d.ui->displayCameraPerspective, d.ui->displayCameraTop,
+                                        d.ui->displayCameraFront, d.ui->displayCameraSide };
+        for (auto* action : actions)
+            action->setCheckable(free);
+        if (free)
+            actions.at(static_cast<int>(view->viewCamera()->cameraView()))->setChecked(true);
+    });
     connect(d.ui->displayFrameAll, &QAction::triggered, this, &ViewerPrivate::frameAll);
     connect(d.ui->displayFrameSelected, &QAction::triggered, this, &ViewerPrivate::frameSelected);
     connect(d.ui->displayResetView, &QAction::triggered, this, &ViewerPrivate::resetView);
@@ -616,7 +694,29 @@ ViewerPrivate::init()
     {
         d.ui->newStage->setDefaultAction(d.ui->fileNew);
         d.ui->open->setDefaultAction(d.ui->fileOpen);
-        d.ui->exportImage->setDefaultAction(d.ui->fileExportImage);
+        d.ui->viewportSampleTool->setIcon(ui()->icon(UI::IconRole::Pick));
+        connect(d.ui->viewportSampleTool, &QToolButton::toggled, renderView(), &RenderView::setSampleToolEnabled);
+        connect(renderView(), &RenderView::sampleToolEnabledChanged, d.ui->viewportSampleTool,
+                &QToolButton::setChecked);
+        auto* sampleShortcut = new QShortcut(QKeySequence(Qt::Key_S), d.ui->renderWidget);
+        sampleShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        sampleShortcut->setAutoRepeat(false);
+        connect(sampleShortcut, &QShortcut::activated, d.ui->viewportSampleTool, &QToolButton::click);
+        auto* selectShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), d.ui->renderWidget);
+        selectShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        selectShortcut->setAutoRepeat(false);
+        connect(selectShortcut, &QShortcut::activated, this, [this]() {
+            if (!d.ui->displaySelect->isEnabled())
+                return;
+            d.ui->viewportSampleTool->setChecked(false);
+            d.ui->displayPivot->setChecked(false);
+            d.ui->displaySelect->setChecked(true);
+        });
+        for (auto* action :
+             { d.ui->displaySelect, d.ui->displayMove, d.ui->displayRotate, d.ui->displayScale, d.ui->displayPivot }) {
+            connect(action, &QAction::triggered, d.ui->viewportSampleTool,
+                    [button = d.ui->viewportSampleTool]() { button->setChecked(false); });
+        }
         d.ui->exportAll->setDefaultAction(d.ui->fileExportAll);
         d.ui->frameAll->setDefaultAction(d.ui->displayFrameAll);
         d.ui->redo->setDefaultAction(d.ui->editRedo);
@@ -656,6 +756,25 @@ ViewerPrivate::init()
     connect(session(), &Session::notifyStatusChanged, this, &ViewerPrivate::notifyStatusChanged);
     connect(renderView(), &RenderView::captureReady, this, &ViewerPrivate::captureReady);
     connect(renderView(), &RenderView::renderProgress, this, &ViewerPrivate::renderProgress);
+    const auto refreshRenderingSpace = [this](const TfToken& space) {
+        d.ui->renderingSpaceRec709->setChecked(space == renderingSpaceToken(RenderingSpace::LinearRec709));
+        d.ui->renderingSpaceAcescg->setChecked(space == renderingSpaceToken(RenderingSpace::ACEScg));
+    };
+    connect(d.ui->displayRenderingSpace, &QMenu::aboutToShow, this,
+            [this, refreshRenderingSpace]() { refreshRenderingSpace(stageRenderingColorSpace()); });
+    const auto selectRenderingSpace = [this, refreshRenderingSpace](RenderingSpace space) {
+        const auto current = stageRenderingColorSpace();
+        refreshRenderingSpace(current);
+        if (session()->primsUpdate() != Session::PrimsUpdate::Immediate)
+            return;
+        const auto token = renderingSpaceToken(space);
+        if (!current.IsEmpty() && current != token)
+            session()->commandStack()->execute(new Command(setStageRenderingColorSpace(token)));
+    };
+    connect(d.ui->renderingSpaceRec709, &QAction::triggered, this,
+            [selectRenderingSpace]() { selectRenderingSpace(RenderingSpace::LinearRec709); });
+    connect(d.ui->renderingSpaceAcescg, &QAction::triggered, this,
+            [selectRenderingSpace]() { selectRenderingSpace(RenderingSpace::ACEScg); });
     connect(renderView(), &RenderView::statusMessage, this, &ViewerPrivate::statusMessage);
     connect(renderView(), &RenderView::statusReady, this, &ViewerPrivate::statusReady);
     connect(session()->selectionList(), &SelectionList::selectionChanged, this, &ViewerPrivate::updateSelection);
@@ -666,30 +785,15 @@ ViewerPrivate::init()
     connect(d.ui->hudSceneStats, &QAction::toggled, viewState, &ViewState::setSceneStatsEnabled);
     connect(d.ui->hudPerformanceStats, &QAction::toggled, viewState, &ViewState::setPerformanceStatsEnabled);
     connect(d.ui->hudCameraAxis, &QAction::toggled, viewState, &ViewState::setCameraAxisEnabled);
+    connect(d.ui->hudRenderingSpace, &QAction::toggled, viewState, &ViewState::setRenderingSpaceVisible);
+    connect(d.ui->hudViewTransform, &QAction::toggled, viewState, &ViewState::setViewTransformVisible);
+    connect(d.ui->hudCameraName, &QAction::toggled, viewState, &ViewState::setCameraNameEnabled);
+    connect(d.ui->hudCameraInfo, &QAction::toggled, viewState, [viewState](bool enabled) {
+        viewState->setCameraFilmbackLensEnabled(enabled);
+        viewState->setCameraExposureEnabled(enabled);
+    });
     connect(d.ui->viewShelves, &QAction::toggled, d.ui->pythonShelfWidget, &QWidget::setVisible);
     connect(d.ui->viewTools, &QAction::toggled, renderView(), &RenderView::setToolsVisible);
-    connect(d.ui->viewProgress, &QAction::triggered, this, [this]() {
-        if (!d.progressDialog)
-            return;
-
-        if (!d.progressDialog->isVisible() || d.progressDialog->isMinimized() || !d.progressDialog->isActiveWindow()) {
-            showDialog(d.progressDialog);
-        }
-        else {
-            d.progressDialog->hide();
-        }
-    });
-    connect(d.ui->viewPython, &QAction::triggered, this, [this]() {
-        if (!d.pythonDialog)
-            return;
-
-        if (!d.pythonDialog->isVisible() || d.pythonDialog->isMinimized() || !d.pythonDialog->isActiveWindow()) {
-            showDialog(d.pythonDialog);
-        }
-        else {
-            d.pythonDialog->hide();
-        }
-    });
     connect(d.ui->viewConsole, &QAction::triggered, this, [this]() {
         if (!d.consoleDialog)
             return;
@@ -701,8 +805,11 @@ ViewerPrivate::init()
             d.consoleDialog->hide();
         }
     });
-    connect(viewState->camera(), &ViewCamera::cameraChanged, this, [this](const GfCamera&) {
-        const auto view = session()->viewState()->camera()->cameraView();
+    connect(viewState->viewCamera(), &ViewCamera::cameraChanged, this, [this](const GfCamera&) {
+        const auto* state = session()->viewState();
+        if (!state->cameraPath().IsEmpty())
+            return;
+        const auto view = state->viewCamera()->cameraView();
         d.ui->displayCameraPerspective->setChecked(view == ViewCamera::PerspectiveView);
         d.ui->displayCameraTop->setChecked(view == ViewCamera::TopView);
         d.ui->displayCameraFront->setChecked(view == ViewCamera::FrontView);
@@ -711,7 +818,7 @@ ViewerPrivate::init()
     connect(viewState, &ViewState::materialModeChanged, this, &ViewerPrivate::updateMaterialMode);
     connect(viewState, &ViewState::overrideMaterialChanged, this,
             [this](const SdfPath&) { updateMaterialMode(session()->viewState()->materialMode()); });
-    connect(viewState, &ViewState::backgroundColorChanged, this, [this](const QColor& color) {
+    connect(renderView(), &RenderView::displayBackgroundChanged, this, [this](const QColor& color) {
         d.ui->backgroundColor->setStyleSheet("background-color: " + color.name() + ";");
     });
     connect(viewState, &ViewState::defaultCameraLightEnabledChanged, this,
@@ -753,6 +860,19 @@ ViewerPrivate::init()
             [this](bool enabled) { updateDockAction(d.ui->hudPerformanceStats, enabled); });
     connect(viewState, &ViewState::cameraAxisEnabledChanged, this,
             [this](bool enabled) { updateDockAction(d.ui->hudCameraAxis, enabled); });
+    connect(viewState, &ViewState::renderingSpaceVisibleChanged, this,
+            [this](bool visible) { updateDockAction(d.ui->hudRenderingSpace, visible); });
+    connect(viewState, &ViewState::viewTransformVisibleChanged, this,
+            [this](bool visible) { updateDockAction(d.ui->hudViewTransform, visible); });
+    connect(viewState, &ViewState::cameraNameEnabledChanged, this,
+            [this](bool enabled) { updateDockAction(d.ui->hudCameraName, enabled); });
+    const auto updateCameraInfo = [this, viewState]() {
+        updateDockAction(d.ui->hudCameraInfo,
+                         viewState->cameraFilmbackLensEnabled() || viewState->cameraExposureEnabled());
+    };
+    connect(viewState, &ViewState::cameraFilmbackLensEnabledChanged, this, updateCameraInfo);
+    connect(viewState, &ViewState::cameraExposureEnabledChanged, this, updateCameraInfo);
+    updateCameraInfo();
 
     updateMaterialMode(viewState->materialMode());
     updateDockAction(d.ui->displayRenderShaded, viewState->renderMode() == ViewState::Shaded);
@@ -821,38 +941,37 @@ ViewerPrivate::initDocks()
     d.panelSplitterSizes = { left, center, right };
     d.panelsHidden = false;
 
-    d.progressDialog = new ProgressDialog(d.viewer.data());
-    d.progressDialog->setObjectName("progressDialog");
-    d.progressDialog->setAttribute(Qt::WA_DeleteOnClose, false);
-    d.progressDialog->setWindowFlags(Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
-#ifdef Q_OS_MAC
-    d.progressDialog->setAttribute(Qt::WA_MacAlwaysShowToolWindow, true);
-#endif
-    d.progressDialog->setWindowTitle("Progress");
-    d.progressDialog->installEventFilter(this);
-    d.progressDialog->hide();
+    auto addTool = [this](QWidget* content, const char* name, const QString& title, QAction* action) {
+        auto* dock = new QDockWidget(title, d.viewer.data());
+        dock->setObjectName(QString::fromLatin1(name));
+        dock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+        dock->installEventFilter(this);
+        const QSize initialSize = content->size();
+        dock->setWidget(content);
+        d.viewer->addDockWidget(Qt::RightDockWidgetArea, dock);
+        dock->setFloating(true);
+        dock->resize(initialSize);
+        dock->hide();
+        connect(action, &QAction::triggered, dock, [dock](bool visible) {
+            if (visible && dock->isFloating() && dock->isMinimized())
+                dock->showNormal();
+            else
+                dock->setVisible(visible);
+            if (visible) {
+                dock->raise();
+                if (dock->isFloating())
+                    dock->activateWindow();
+            }
+        });
+        connect(dock, &QDockWidget::visibilityChanged, this,
+                [this, action](bool visible) { updateDockAction(action, visible); });
+        return dock;
+    };
 
-    d.pythonDialog = new PythonDialog(d.viewer.data());
-    d.pythonDialog->setObjectName("pythonDialog");
-    d.pythonDialog->setAttribute(Qt::WA_DeleteOnClose, false);
-    d.pythonDialog->setWindowFlags(Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
-#ifdef Q_OS_MAC
-    d.pythonDialog->setAttribute(Qt::WA_MacAlwaysShowToolWindow, true);
-#endif
-    d.pythonDialog->setWindowTitle("Python");
-    d.pythonDialog->installEventFilter(this);
-    d.pythonDialog->hide();
-
-    d.materialDialog = new MaterialDialog(d.viewer.data());
-    d.materialDialog->setObjectName("materialDialog");
-    d.materialDialog->setAttribute(Qt::WA_DeleteOnClose, false);
-    d.materialDialog->setWindowFlags(Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
-#ifdef Q_OS_MAC
-    d.materialDialog->setAttribute(Qt::WA_MacAlwaysShowToolWindow, true);
-#endif
-    d.materialDialog->setWindowTitle("Material Editor");
-    d.materialDialog->installEventFilter(this);
-    d.materialDialog->hide();
+    d.progressDialog = addTool(new ProgressDialog(d.viewer.data()), "progressDialog", "Progress", d.ui->viewProgress);
+    d.pythonDialog = addTool(new PythonDialog(d.viewer.data()), "pythonDialog", "Python", d.ui->viewPython);
+    d.materialDialog = addTool(new MaterialDialog(d.viewer.data()), "materialDialog", "Material Editor",
+                               d.ui->materialEditor);
 
     d.layerDialog = new LayerDialog(d.viewer.data());
     d.layerDialog->setObjectName("layerDialog");
@@ -866,7 +985,8 @@ ViewerPrivate::initDocks()
     connect(d.layerDialog, &LayerDialog::layerSaved, this, &ViewerPrivate::refreshModifiedFromLayers);
 
     d.consoleDialog = new ConsoleDialog(d.viewer.data());
-    d.consoleDialog->setWindowFlags(Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
+    d.consoleDialog->setWindowFlags(Qt::Tool | Qt::WindowTitleHint | Qt::WindowCloseButtonHint
+                                    | Qt::WindowMinMaxButtonsHint);
 #ifdef Q_OS_MAC
     d.consoleDialog->setAttribute(Qt::WA_MacAlwaysShowToolWindow, true);
 #endif
@@ -963,9 +1083,18 @@ ViewerPrivate::initSettings()
     d.ui->hudPerformanceStats->setChecked(performanceStats);
     session()->viewState()->setPerformanceStatsEnabled(performanceStats);
 
+    session()->viewState()->setRenderingSpaceVisible(settings()->value("renderingSpaceVisible", false).toBool());
+    session()->viewState()->setViewTransformVisible(settings()->value("viewTransformVisible", false).toBool());
+
     bool cameraAxis = settings()->value("cameraAxis", true).toBool();
     d.ui->hudCameraAxis->setChecked(cameraAxis);
     session()->viewState()->setCameraAxisEnabled(cameraAxis);
+    const bool cameraName = settings()->value("cameraName", true).toBool();
+    d.ui->hudCameraName->setChecked(cameraName);
+    session()->viewState()->setCameraNameEnabled(cameraName);
+    const bool cameraDetails = settings()->value("cameraDetails", cameraName).toBool();
+    session()->viewState()->setCameraFilmbackLensEnabled(cameraDetails);
+    session()->viewState()->setCameraExposureEnabled(settings()->value("cameraExposureHud", cameraDetails).toBool());
 
     const bool shelvesVisible = settings()->value("viewer/shelvesVisible", true).toBool();
     d.ui->viewShelves->setChecked(shelvesVisible);
@@ -995,6 +1124,10 @@ ViewerPrivate::initSettings()
         if (!splitterState.isEmpty())
             d.ui->splitter->restoreState(splitterState);
     }
+
+    const QByteArray dockState = settings()->value("viewer/dockState").toByteArray();
+    if (!dockState.isEmpty())
+        d.viewer->restoreState(dockState);
 
     const Qt::WindowStates windowState = Qt::WindowStates(
                                              settings()->value("viewer/windowState", int(Qt::WindowNoState)).toInt())
@@ -1192,28 +1325,10 @@ ViewerPrivate::propertyView()
     return d.propertyView.data();
 }
 
-ProgressDialog*
-ViewerPrivate::progressDialog()
-{
-    return d.progressDialog.data();
-}
-
-PythonDialog*
-ViewerPrivate::pythonDialog()
-{
-    return d.pythonDialog.data();
-}
-
 ConsoleDialog*
 ViewerPrivate::consoleDialog()
 {
     return d.consoleDialog.data();
-}
-
-MaterialDialog*
-ViewerPrivate::materialDialog()
-{
-    return d.materialDialog.data();
 }
 
 RenderView*
@@ -1240,6 +1355,46 @@ ViewerPrivate::showDialog(QDialog* dialog)
 bool
 ViewerPrivate::eventFilter(QObject* object, QEvent* event)
 {
+    if (auto* dock = qobject_cast<QDockWidget*>(object);
+        dock && (dock == d.materialDialog || dock == d.progressDialog || dock == d.pythonDialog)) {
+        if (event->type() == QEvent::NonClientAreaMouseButtonDblClick && dock->isFloating()
+            && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+#ifndef Q_OS_WIN
+            if (dock->isMaximized())
+                dock->showNormal();
+            else
+                dock->showMaximized();
+#endif
+            // Windows already handles the native caption double-click.
+            event->accept();
+            return true;
+        }
+        if (event->type() == QEvent::MouseButtonDblClick && !dock->isFloating() && dock->widget()) {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() == Qt::LeftButton && mouse->position().y() < dock->widget()->geometry().top()) {
+                event->accept();
+                return true;
+            }
+        }
+    }
+    if (event->type() == QEvent::Show) {
+        auto* dock = qobject_cast<QDockWidget*>(object);
+        auto* tool = dock && dock->isFloating() ? static_cast<QWidget*>(dock) : nullptr;
+#ifdef Q_OS_WIN
+        if (object == d.consoleDialog)
+            tool = d.consoleDialog.data();
+#endif
+        if (tool && tool->windowHandle()) {
+            auto* window = tool->windowHandle();
+            auto flags = window->flags() | Qt::WindowMinMaxButtonsHint;
+#ifdef Q_OS_WIN
+            // Windows hides both caption buttons on native utility windows.
+            // Keep the Qt tool and its owner, and use an owned dialog caption.
+            flags = (flags & ~Qt::WindowFlags(Qt::WindowType_Mask)) | Qt::Dialog;
+#endif
+            window->setFlags(flags);
+        }
+    }
     if (qobject_cast<QDialog*>(object)) {
         switch (event->type()) {
         case QEvent::Show:
@@ -1249,20 +1404,6 @@ ViewerPrivate::eventFilter(QObject* object, QEvent* event)
         }
     }
 
-    if (object == d.progressDialog) {
-        switch (event->type()) {
-        case QEvent::Show: updateDockAction(d.ui->viewProgress, true); break;
-        case QEvent::Hide: updateDockAction(d.ui->viewProgress, false); break;
-        default: break;
-        }
-    }
-    if (object == d.pythonDialog) {
-        switch (event->type()) {
-        case QEvent::Show: updateDockAction(d.ui->viewPython, true); break;
-        case QEvent::Hide: updateDockAction(d.ui->viewPython, false); break;
-        default: break;
-        }
-    }
     if (object == d.consoleDialog) {
         switch (event->type()) {
         case QEvent::Show: updateDockAction(d.ui->viewConsole, true); break;
@@ -1277,15 +1418,7 @@ ViewerPrivate::eventFilter(QObject* object, QEvent* event)
             QTimer::singleShot(0, d.viewer, [this]() {
                 if (d.toolsSuppressed || QApplication::activeModalWidget())
                     return;
-                if (d.ui->viewProgress->isChecked() && d.progressDialog) {
-                    d.progressDialog->show();
-                    d.progressDialog->raise();
-                }
-                if (d.ui->viewPython->isChecked() && d.pythonDialog) {
-                    d.pythonDialog->show();
-                    d.pythonDialog->raise();
-                }
-                if (d.ui->viewConsole->isChecked() && d.consoleDialog) {
+                if (d.ui->viewConsole->isChecked() && d.consoleDialog && !d.consoleDialog->isMinimized()) {
                     d.consoleDialog->show();
                     d.consoleDialog->raise();
                 }
@@ -1299,6 +1432,8 @@ ViewerPrivate::eventFilter(QObject* object, QEvent* event)
 void
 ViewerPrivate::enable(bool enable)
 {
+    d.ui->displayRenderingSpace->setEnabled(enable);
+    d.ui->viewportSampleTool->setEnabled(enable);
     QList<QAction*> actions = { d.ui->fileMergeStage,
                                 d.ui->fileMergeFlattened,
                                 d.ui->fileMergeReference,
@@ -1356,6 +1491,7 @@ ViewerPrivate::enable(bool enable)
                                 d.ui->createDiskLight,
                                 d.ui->createCylinderLight,
                                 d.ui->createDomeLight,
+                                d.ui->createCamera,
                                 d.ui->editCopySelected,
                                 d.ui->editInstanceSelected,
                                 d.ui->editDeleteSelected,
@@ -1426,7 +1562,6 @@ ViewerPrivate::newFile()
     if (!saveChanges())
         return;
 
-    session()->commandStack()->clear();
     if (!session()->newStage(d.loadPolicy)) {
         session()->notifyStatus(Session::Notify::Status::Error, "Failed to create new stage");
         return;
@@ -1435,6 +1570,23 @@ ViewerPrivate::newFile()
     updateWindowTitle();
     clearChanges();
     enable(true);
+}
+
+TfToken
+ViewerPrivate::stageRenderingColorSpace() const
+{
+    pxr::TfPyEnsureGILUnlockedObj allowPythonThreads;
+    READ_LOCKER(locker, session()->stageLock(), "stageLock");
+    const auto stage = session()->stageUnsafe();
+    if (!stage)
+        return {};
+    const auto settings = UsdRenderSettings::GetStageRenderSettings(stage);
+    TfToken token;
+    if (settings)
+        settings.GetRenderingColorSpaceAttr().Get(&token);
+    if (const auto space = parseRenderingSpace(token))
+        return renderingSpaceToken(*space);
+    return token;
 }
 
 void
@@ -2042,8 +2194,7 @@ ViewerPrivate::populateSelectionTypes(QMenu* menu, bool invert)
     };
     for (const QString& type : types)
         addType(type, QStringLiteral("Type_") + type, TfToken(type.toStdString()));
-    if (!types.isEmpty())
-        menu->addSeparator()->setData(true);
+    menu->addSeparator()->setData(true);
     addType(tr("Untyped"), QStringLiteral("Untyped"), {});
 }
 
@@ -2090,12 +2241,18 @@ ViewerPrivate::saveSettings()
     settings()->setValue("sceneStats", d.ui->hudSceneStats->isChecked());
     settings()->setValue("performanceStats", d.ui->hudPerformanceStats->isChecked());
     settings()->setValue("cameraAxis", d.ui->hudCameraAxis->isChecked());
+    settings()->setValue("renderingSpaceVisible", d.ui->hudRenderingSpace->isChecked());
+    settings()->setValue("viewTransformVisible", d.ui->hudViewTransform->isChecked());
+    settings()->setValue("cameraName", d.ui->hudCameraName->isChecked());
+    settings()->setValue("cameraDetails", session()->viewState()->cameraFilmbackLensEnabled());
+    settings()->setValue("cameraExposureHud", session()->viewState()->cameraExposureEnabled());
     settings()->setValue("grid", d.ui->displayGrid->isChecked());
     settings()->setValue("sceneShaders", d.ui->useSceneShaders->isChecked());
     settings()->setValue("viewer/shelvesVisible", d.ui->viewShelves->isChecked());
     settings()->setValue("viewer/toolsVisible", d.ui->viewTools->isChecked());
     settings()->setValue("viewer/windowGeometry", d.viewer->saveGeometry());
     settings()->setValue("viewer/windowState", int(windowState));
+    settings()->setValue("viewer/dockState", d.viewer->saveState());
 
     // Space temporarily maximizes the viewport. Do not persist that temporary
     // collapsed state as the user's normal splitter layout.
@@ -2296,6 +2453,43 @@ ViewerPrivate::newPrim(const TfToken& typeName)
 void
 ViewerPrivate::newLight(LightType type, const QString& name)
 {
+    session()->commandStack()->execute(new Command(newLightPath(schemaPrimParent(), name, type)));
+}
+
+void
+ViewerPrivate::newCamera()
+{
+    double metersPerUnit;
+    {
+        READ_LOCKER(locker, session()->stageLock(), "stageLock");
+        const auto stage = session()->stageUnsafe();
+        if (!stage)
+            return;
+        metersPerUnit = UsdGeomGetStageMetersPerUnit(stage);
+    }
+    GfCamera camera;
+    const double millimetersToStageUnits = 0.001 / metersPerUnit;
+    camera.SetHorizontalAperture(static_cast<float>(36.0 * millimetersToStageUnits / GfCamera::APERTURE_UNIT));
+    camera.SetVerticalAperture(static_cast<float>(24.0 * millimetersToStageUnits / GfCamera::APERTURE_UNIT));
+    camera.SetFocalLength(static_cast<float>(50.0 * millimetersToStageUnits / GfCamera::FOCAL_LENGTH_UNIT));
+    camera.SetFStop(0.0f);
+    const auto* viewCamera = session()->viewState()->viewCamera();
+    GfMatrix4d transform(1.0);
+    // USD cameras are Y-up and look down local -Z.
+    if (session()->stageUp() == Session::StageUp::Z)
+        transform.SetRotate(GfRotation(GfVec3d::XAxis(), 90.0));
+    camera.SetTransform(transform);
+    camera.SetClippingRange(
+        GfRange1f(static_cast<float>(viewCamera->nearClipping()), static_cast<float>(viewCamera->farClipping())));
+    camera.SetFocusDistance(static_cast<float>(viewCamera->cameraDistance()));
+    const auto time = UsdTimeCode(renderView()->timeCode());
+    session()->commandStack()->execute(
+        new Command(newCameraPath(schemaPrimParent(), QStringLiteral("Camera"), camera, time)));
+}
+
+SdfPath
+ViewerPrivate::schemaPrimParent()
+{
     SdfPath parent = SdfPath::AbsoluteRootPath();
     {
         READ_LOCKER(locker, session()->stageLock(), "stageLock");
@@ -2313,7 +2507,7 @@ ViewerPrivate::newLight(LightType type, const QString& name)
             }
         }
     }
-    session()->commandStack()->execute(new Command(newLightPath(parent, name, type)));
+    return parent;
 }
 
 void
@@ -2376,9 +2570,7 @@ ViewerPrivate::frameAll()
     if (bbox.GetRange().IsEmpty())
         return;
 
-    ViewCamera* camera = session()->viewState()->camera();
-    if (camera)
-        camera->frame(bbox);
+    session()->viewState()->frameCamera(bbox);
 }
 
 void
@@ -2392,20 +2584,14 @@ ViewerPrivate::frameSelected()
     if (bbox.GetRange().IsEmpty())
         return;
 
-    ViewCamera* camera = session()->viewState()->camera();
-    if (camera)
-        camera->frame(bbox);
+    session()->viewState()->frameCamera(bbox);
 }
 
 void
 ViewerPrivate::resetView()
 {
-    if (!session()->isLoaded())
-        return;
-
-    ViewCamera* camera = session()->viewState()->camera();
-    if (camera)
-        camera->resetView();
+    if (session()->isLoaded())
+        session()->viewState()->resetCamera();
 }
 
 void
@@ -2591,7 +2777,7 @@ ViewerPrivate::updateDisplayButton()
 {
     const auto state = session()->viewState();
     d.ui->viewportDisplay->setChecked(d.viewportDisplayMenuOpen || !state->showGuides() || !state->showProxy()
-                                      || !state->showRender());
+                                      || !state->showRender() || state->materialPurpose() != MaterialPurpose::Preview);
 }
 
 void
@@ -2619,6 +2805,20 @@ ViewerPrivate::showDisplayMenu()
     addPurpose(tr("Render"), "viewportPurposeRender", &ViewState::showRender, &ViewState::setShowRender);
     addPurpose(tr("Proxy"), "viewportPurposeProxy", &ViewState::showProxy, &ViewState::setShowProxy);
     addPurpose(tr("Guide"), "viewportPurposeGuide", &ViewState::showGuides, &ViewState::setShowGuides);
+    menu.addSeparator();
+    menu.addAction(tr("Material purposes"))->setEnabled(false);
+    auto* choices = new QActionGroup(&menu);
+    const QList<std::pair<MaterialPurpose, QString>> purposes { { MaterialPurpose::Default, tr("Default") },
+                                                                { MaterialPurpose::Preview, tr("Preview") },
+                                                                { MaterialPurpose::Full, tr("Full") } };
+    for (const auto& [purpose, title] : purposes) {
+        auto* action = menu.addAction(title);
+        action->setObjectName(QStringLiteral("viewportMaterialPurpose_") + materialPurposeName(purpose));
+        action->setCheckable(true);
+        choices->addAction(action);
+        action->setChecked(state->materialPurpose() == purpose);
+        connect(action, &QAction::triggered, &menu, [state, purpose] { state->setMaterialPurpose(purpose); });
+    }
     d.viewportDisplayMenuOpen = true;
     updateDisplayButton();
     menu.exec(d.ui->viewportDisplay->mapToGlobal(QPoint(0, d.ui->viewportDisplay->height())));
@@ -2669,50 +2869,15 @@ ViewerPrivate::complexityVeryHigh()
 }
 
 void
-ViewerPrivate::toggleProgress(bool checked)
-{
-    if (!d.progressDialog)
-        return;
-
-    if (checked) {
-        d.progressDialog->show();
-        d.progressDialog->raise();
-        d.progressDialog->activateWindow();
-    }
-    else {
-        d.progressDialog->hide();
-    }
-}
-
-void
-ViewerPrivate::togglePython(bool checked)
-{
-    if (!d.pythonDialog)
-        return;
-    if (checked) {
-        d.pythonDialog->show();
-        d.pythonDialog->raise();
-        d.pythonDialog->activateWindow();
-    }
-    else {
-        d.pythonDialog->hide();
-    }
-}
-
-void
 ViewerPrivate::toggleConsole(bool checked)
 {
     if (!d.consoleDialog)
         return;
 
-    if (checked) {
-        d.consoleDialog->show();
-        d.consoleDialog->raise();
-        d.consoleDialog->activateWindow();
-    }
-    else {
+    if (checked)
+        showDialog(d.consoleDialog);
+    else
         d.consoleDialog->hide();
-    }
 }
 
 void
@@ -3166,7 +3331,7 @@ ViewerPrivate::captureReady(qint64 elapsed)
 }
 
 void
-ViewerPrivate::renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed)
+ViewerPrivate::renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed, bool showImmediately)
 {
     if (!session()->stage()) {
         resetRenderStatus();
@@ -3183,7 +3348,15 @@ ViewerPrivate::renderProgress(qulonglong pending, qulonglong total, bool ready, 
             d.renderStatusDelay.start();
         }
         d.pendingMaterials = pending;
-        d.totalMaterials = std::max({ d.totalMaterials, total, pending });
+        if (showImmediately) {
+            d.showMaterialAssignmentStatus = true;
+            d.totalMaterials = pending;
+            d.renderStatusDelay.stop();
+        }
+        if (d.showMaterialAssignmentStatus)
+            d.totalMaterials = std::max(d.totalMaterials, pending);
+        else
+            d.totalMaterials = std::max({ d.totalMaterials, total, pending });
         if (!d.renderStatusDelay.isActive())
             updateRenderStatus();
     }
@@ -3192,6 +3365,7 @@ ViewerPrivate::renderProgress(qulonglong pending, qulonglong total, bool ready, 
         const qint64 duration = preparing ? d.renderStatusClock.elapsed() + d.renderFirstFrameMs : elapsed;
         d.renderStatusDelay.stop();
         d.renderCompiling = false;
+        d.showMaterialAssignmentStatus = false;
         if (duration >= kRenderElapsedThresholdMs)
             showRenderStatus(QStringLiteral("Render elapsed: %1 ms").arg(duration), kRenderStatusTimeoutMs);
         else if (preparing && d.renderStatusRevision && d.renderStatusRevision == d.statusRevision)
@@ -3235,6 +3409,7 @@ ViewerPrivate::resetRenderStatus()
 {
     d.renderStatusDelay.stop();
     d.renderCompiling = false;
+    d.showMaterialAssignmentStatus = false;
     d.pendingMaterials = 0;
     d.totalMaterials = 0;
     if (d.renderStatusRevision && d.renderStatusRevision == d.statusRevision)
@@ -4001,15 +4176,15 @@ Viewer::dropEvent(QDropEvent* event)
 
     menu.addSeparator();
 
-    QAction* mergeAction = menu.addAction("Merge into Stage");
-    QAction* mergeFlattenedAction = menu.addAction("Merge Flattened");
+    QAction* mergeAction = menu.addAction("Merge into stage");
+    QAction* mergeFlattenedAction = menu.addAction("Merge flattened");
     mergeAction->setObjectName("dropMergeStage");
     mergeFlattenedAction->setObjectName("dropMergeFlattened");
 
     menu.addSeparator();
 
-    QAction* mergeReferenceAction = menu.addAction("Merge Reference");
-    QAction* mergePayloadAction = menu.addAction("Merge Payload");
+    QAction* mergeReferenceAction = menu.addAction("Merge as reference");
+    QAction* mergePayloadAction = menu.addAction("Merge as payload");
     mergeReferenceAction->setObjectName("dropMergeReference");
     mergePayloadAction->setObjectName("dropMergePayload");
     const bool nativeOnly = std::all_of(filenames.cbegin(), filenames.cend(), fileformats::isNative);

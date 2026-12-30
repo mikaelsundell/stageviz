@@ -1,7 +1,7 @@
 -- glslfx version 0.1
 
 // Copyright 2019 Pixar
-// Single-sample scene-ID pass for selection outlines and visible-prim capture.
+// Single-sample IDs for scene capture and through-object selection outlines.
 
 #import $TOOLS/hdSt/shaders/renderPass.glslfx
 #import $TOOLS/hdx/shaders/renderPass.glslfx
@@ -69,11 +69,42 @@ FORWARD_DECL(int GetElementID());
 FORWARD_DECL(int GetPrimitiveEdgeId());
 FORWARD_DECL(int GetPointId());
 
+// Sorted (rprim, instance) keys for selecting a subset of a draw item.
+bool
+stagevizSelectedEntry(ivec2 key, int count)
+{
+    int low = 0;
+    int high = count;
+    while (low < high) {
+        int middle = low + (high - low) / 2;
+        ivec2 value = ivec2(HdGet_stagevizSelection(1 + middle * 2),
+                           HdGet_stagevizSelection(2 + middle * 2));
+        if (value.x < key.x || (value.x == key.x && value.y < key.y))
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    return low < count
+        && HdGet_stagevizSelection(1 + low * 2) == key.x
+        && HdGet_stagevizSelection(2 + low * 2) == key.y;
+}
+
 void
 RenderOutput(vec4 Peye, vec3 Neye, vec4 color, vec4 patchCoord)
 {
-    primIdOut = HdGet_primID();
-    instanceIdOut = GetDrawingCoord().instanceIndex[0];
+    int count = HdGet_stagevizSelection(0);
+#ifdef HD_MATERIAL_TAG_MASKED
+    // The full-scene pass uses -2 and retains its original coverage rules.
+    if (count >= -1 && color.a < 0.0001)
+        discard;
+#endif
+    int primId = HdGet_primID();
+    int instanceId = GetDrawingCoord().instanceIndex[0];
+    if (count >= 0 && !stagevizSelectedEntry(ivec2(primId, -1), count)
+        && !stagevizSelectedEntry(ivec2(primId, instanceId), count))
+        discard;
+    primIdOut = primId;
+    instanceIdOut = instanceId;
     elementIdOut = GetElementID();
     edgeIdOut = GetPrimitiveEdgeId();
     pointIdOut = GetPointId();

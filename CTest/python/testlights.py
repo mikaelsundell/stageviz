@@ -56,6 +56,10 @@ class LightsTest(_base["ViewportTest"]):
                 texture = UsdLux.DomeLight(prim).GetTextureFileAttr().Get()
                 assert Path(texture.path).name == "StinsonBeach.hdr" and Path(texture.path).is_file()
             assert prim.HasAPI(UsdLux.ShapingAPI) == (kind == "spot")
+            if kind in ("point", "spot"):
+                sphere = UsdLux.SphereLight(prim)
+                assert sphere.GetRadiusAttr().Get() == (1.0 if kind == "spot" else 0.0)
+                assert sphere.GetTreatAsPointAttr().Get() == (kind == "point")
             stageviz.command.undo()
             assert tb.wait_until(lambda: not stageviz.session().stage().GetPrimAtPath(path))
             assert list(stageviz.session().paths()) == ["/World"]

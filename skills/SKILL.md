@@ -58,7 +58,7 @@ import stageviz
 session = stageviz.session()
 selection = session.selection()
 view_state = session.viewState()
-camera = view_state.camera()
+camera = view_state.viewCamera()
 app = stageviz.application()
 ui = stageviz.ui()
 ```

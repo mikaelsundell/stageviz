@@ -32,6 +32,7 @@
 #include <QPointer>
 #include <QScrollBar>
 #include <QSet>
+#include <QSignalBlocker>
 #include <QStyleOptionGraphicsItem>
 #include <QWheelEvent>
 #include <algorithm>
@@ -415,8 +416,8 @@ protected:
             deletePaths.append(m_path);
 
         QMenu menu;
-        QAction* remove = menu.addAction(deletePaths.size() > 1 ? QObject::tr("Delete Nodes")
-                                                                : QObject::tr("Delete Node"));
+        QAction* remove = menu.addAction(deletePaths.size() > 1 ? QObject::tr("Delete nodes")
+                                                                : QObject::tr("Delete node"));
         remove->setEnabled(!deletePaths.isEmpty());
         if (menu.exec(event->screenPos()) == remove)
             m_owner->deleteNodes(deletePaths);
@@ -569,6 +570,14 @@ MaterialGraphPrivate::buildRecursive(const UsdStageRefPtr& stage, const SdfPath&
                     TfToken((std::string("outputs:") + port.name.toStdString())));
                 node->addOutput(port.name, path, MaterialUtils::sdfTypeForMaterialX(port.type));
             }
+        }
+    }
+    else {
+        const auto info = MaterialUtils::nodeInfo(stage, nodePath);
+        for (const auto& input : info.inputs) {
+            const auto name = QString::fromStdString(input.inputName.GetString());
+            declaredInputs.insert(name);
+            node->addInput(name, input.inputPath, input.typeName);
         }
     }
     for (const UsdShadeInput& input : connectable.GetInputs()) {
@@ -939,6 +948,24 @@ void
 MaterialGraphPrivate::applyFilter(const QString& text)
 {
     const QString filter = text.trimmed();
+    const auto output = d.ui->network->currentData().toString();
+    QSet<const QGraphicsItem*> reachable;
+    if (!output.isEmpty()) {
+        const auto root = d.material.surfaceOutputs.value(output).first;
+        QMultiHash<const QGraphicsItem*, const QGraphicsItem*> upstream;
+        for (const auto& edge : d.edges) {
+            if (edge.input && edge.output)
+                upstream.insert(edge.input->parentItem(), edge.output->parentItem());
+        }
+        QList<const QGraphicsItem*> pending { d.nodes.value(QString::fromStdString(root.GetString())) };
+        while (!pending.isEmpty()) {
+            const auto* node = pending.takeLast();
+            if (!node || reachable.contains(node))
+                continue;
+            reachable.insert(node);
+            pending.append(upstream.values(node));
+        }
+    }
 
     for (auto it = d.nodes.begin(); it != d.nodes.end(); ++it) {
         GraphNodeItem* node = it.value();
@@ -946,9 +973,10 @@ MaterialGraphPrivate::applyFilter(const QString& text)
             continue;
 
         const QString path = QString::fromStdString(node->path().GetString());
-        const bool visible = filter.isEmpty() || node->name().contains(filter, Qt::CaseInsensitive)
-                             || node->typeName().contains(filter, Qt::CaseInsensitive)
-                             || path.contains(filter, Qt::CaseInsensitive);
+        const bool visible = (output.isEmpty() || reachable.contains(node))
+                             && (filter.isEmpty() || node->name().contains(filter, Qt::CaseInsensitive)
+                                 || node->typeName().contains(filter, Qt::CaseInsensitive)
+                                 || path.contains(filter, Qt::CaseInsensitive));
         node->setVisible(visible);
     }
 
@@ -1192,7 +1220,7 @@ MaterialGraphPrivate::showInputNodeMenu(GraphPortItem* input, const QPoint& scre
         return;
 
     QMenu menu(d.graph.data());
-    QMenu* connectMenu = menu.addMenu(QObject::tr("Connect Node"));
+    QMenu* connectMenu = menu.addMenu(QObject::tr("Connect node"));
 
     MaterialMenu::Request request;
     request.targetType = input->typeName();
@@ -1395,7 +1423,7 @@ MaterialGraphPrivate::showCreateNodeMenu(const QPoint& viewportPos)
     const QPointF createScenePos = d.view->mapToScene(viewportPos);
 
     QMenu menu(d.graph.data());
-    QMenu* create = menu.addMenu(QObject::tr("Create Node"));
+    QMenu* create = menu.addMenu(QObject::tr("Create node"));
 
     MaterialMenu::Request request;
 
@@ -1417,21 +1445,21 @@ MaterialGraphPrivate::showCreateNodeMenu(const QPoint& viewportPos)
     });
 
     menu.addSeparator();
-    QAction* frameSelected = menu.addAction(QObject::tr("Frame Selected\tF"));
+    QAction* frameSelected = menu.addAction(QObject::tr("Frame selected\tF"));
     frameSelected->setEnabled(!d.scene.selectedItems().isEmpty());
     QObject::connect(frameSelected, &QAction::triggered, d.graph.data(), [this]() {
         if (d.graph)
             d.graph->frameSelected();
     });
 
-    QAction* frameAll = menu.addAction(QObject::tr("Frame All\tA"));
+    QAction* frameAll = menu.addAction(QObject::tr("Frame all\tA"));
     QObject::connect(frameAll, &QAction::triggered, d.graph.data(), [this]() {
         if (d.graph)
             d.graph->frameAll();
     });
 
     menu.addSeparator();
-    QAction* rebuild = menu.addAction(QObject::tr("Rebuild Graph\tR"));
+    QAction* rebuild = menu.addAction(QObject::tr("Rebuild graph\tR"));
     QObject::connect(rebuild, &QAction::triggered, d.graph.data(), [this]() {
         if (d.graph)
             d.graph->rebuild();
@@ -1534,6 +1562,14 @@ MaterialGraph::MaterialGraph(QWidget* parent)
         p->d.ui->clear->setEnabled(!text.isEmpty());
     });
     connect(p->d.ui->clear, &QToolButton::clicked, p->d.ui->filter, &QLineEdit::clear);
+    p->d.ui->network->hide();
+    connect(p->d.ui->network, &QComboBox::currentIndexChanged, this, [this] {
+        p->applyFilter(p->d.ui->filter->text());
+        const auto key = p->d.ui->network->currentData().toString();
+        if (!key.isEmpty())
+            p->selectNode(p->d.material.surfaceOutputs.value(key).first);
+        frameAll();
+    });
 }
 
 MaterialGraph::~MaterialGraph() = default;
@@ -1542,7 +1578,25 @@ void
 MaterialGraph::setMaterial(const MaterialEntry& material)
 {
     const bool materialChanged = p->d.material.materialPath != material.materialPath;
+    const bool outputsChanged = p->d.material.surfaceOutputs != material.surfaceOutputs;
     p->d.material = material;
+    if (materialChanged || outputsChanged) {
+        auto* selector = p->d.ui->network;
+        const QString previous = materialChanged ? QString() : selector->currentData().toString();
+        const QSignalBlocker blocker(selector);
+        selector->clear();
+        selector->setVisible(material.surfaceOutputs.size() > 1);
+        selector->addItem(tr("All networks"), QString());
+        for (auto it = material.surfaceOutputs.cbegin(); it != material.surfaceOutputs.cend(); ++it) {
+            QString context = it.key() == QStringLiteral("outputs:surface") ? tr("Universal")
+                                                                            : it.key().section(':', 1, -2);
+            if (context == QStringLiteral("mtlx"))
+                context = QStringLiteral("MaterialX");
+            selector->addItem(QStringLiteral("%1 · %2").arg(context, MaterialUtils::shaderTypeLabel(it.value().second)),
+                              it.key());
+        }
+        selector->setCurrentIndex(qMax(0, selector->findData(previous)));
+    }
     if (materialChanged) {
         p->d.viewInitialized = false;
         p->d.canvasRect = QRectF(-50000.0, -50000.0, 100000.0, 100000.0);

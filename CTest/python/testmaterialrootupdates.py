@@ -17,7 +17,7 @@ def run(disposable=False, operation=None, explicit=False):
     if operation is None:
         run(disposable, 'stage-up')
         for explicit in (False, True):
-            for operation in ('delete', 'copy', 'instance', 'reorder'):
+            for operation in ('delete', 'copy', 'instance', 'reorder', 'rename', 'rename-child'):
                 run(disposable, operation, explicit)
         return
     assert disposable, 'requires a disposable app'
@@ -55,6 +55,8 @@ def run(disposable=False, operation=None, explicit=False):
     assert tb.wait_for_commands()
     if explicit:
         session.stage().GetRootLayer().rootPrimOrder = ['Root2', 'Root0', 'Root1', 'GeometryTests', 'Materials']
+        if operation == 'rename-child':
+            session.stage().GetPrimAtPath('/GeometryTests').SetChildrenReorder(['Bound1', 'Bound2', 'Bound0', 'Additions'])
     assert all(session.stage().GetPrimAtPath(path) for path in paths)
     assert session.stage().GetPrimAtPath('/GeometryTests/Additions')
     state = session.viewState()
@@ -128,8 +130,12 @@ def run(disposable=False, operation=None, explicit=False):
     viewport.renderReady.connect(presented)
     records = []
     stage = session.stage()
+    rename_source, rename_dest, renamed_mesh = (
+        ('/GeometryTests/Bound1', '/GeometryTests/Renamed', '/GeometryTests/Renamed') if operation == 'rename-child'
+        else ('/GeometryTests', '/Renamed', '/Renamed/Bound1'))
     def order():
-        return [str(p.GetPath()) for p in stage.GetPseudoRoot().GetAllChildren()]
+        parent = stage.GetPrimAtPath('/GeometryTests') if operation == 'rename-child' else stage.GetPseudoRoot()
+        return [str(p.GetPath()) for p in parent.GetAllChildren()]
     before = order()
     def apply():
         if operation == 'delete':
@@ -138,6 +144,8 @@ def run(disposable=False, operation=None, explicit=False):
             stageviz.command.copy_paths(['/Root1'])
         elif operation == 'instance':
             stageviz.command.instance_paths(['/Root1'])
+        elif operation in ('rename', 'rename-child'):
+            stageviz.command.rename_path(rename_source, 'Renamed')
         else:
             stageviz.command.move_path(['/Root1'], '/', 0)
     try:
@@ -162,6 +170,11 @@ def run(disposable=False, operation=None, explicit=False):
             assert not stage.GetPrimAtPath('/Root1')
         elif operation == 'reorder':
             assert after[0] == '/Root1'
+        elif operation in ('rename', 'rename-child'):
+            assert after == [rename_dest if path == rename_source else path for path in before]
+            assert not stage.GetPrimAtPath(rename_source)
+            bound = UsdShade.MaterialBindingAPI(stage.GetPrimAtPath(renamed_mesh)).ComputeBoundMaterial()[0]
+            assert str(bound.GetPath()) == '/Materials/Paint1', 'rename preserves binding'
         else:
             assert len(after) == len(before) + 1
             duplicate = next(path for path in after if path not in before)

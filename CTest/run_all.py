@@ -21,7 +21,9 @@ from mcp_runtime import qt_runtime_environment, test_desktop
 
 
 def configurations(value):
-    return ('Debug', 'Release') if value.lower() == 'all' else (value.capitalize(),)
+    return {'all': ('Debug', 'Release'), 'release-debug': ('RelWithDebInfo',)}.get(
+        value.lower(), (value.capitalize(),)
+    )
 
 
 def cache_value(directory, key):
@@ -93,7 +95,8 @@ def run_logged(command, log, environment):
 
 
 def run_configuration(args, configuration, output):
-    directory = Path(args.build_dir).resolve() if args.build_dir else ROOT / ('build.' + configuration.lower())
+    build_name = 'release-debug' if configuration == 'RelWithDebInfo' else configuration.lower()
+    directory = Path(args.build_dir).resolve() if args.build_dir else ROOT / ('build.' + build_name)
     row = {'configuration': configuration, 'build_dir': str(directory), 'passed': False, 'steps': []}
     output.mkdir()
     environment = dict(os.environ)
@@ -153,7 +156,7 @@ def run_configuration(args, configuration, output):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('configuration', nargs='?', default='debug', type=str.lower,
-                        choices=('debug', 'release', 'all'))
+                        choices=('debug', 'release', 'release-debug', 'all'))
     parser.add_argument('--no-build', action='store_true', help='Use existing binaries without rebuilding')
     parser.add_argument('--output', help='New directory for logs, JSON, JUnit and screenshots')
     parser.add_argument('--build-dir', help='Override the configured build directory (single configuration only)')

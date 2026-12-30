@@ -57,7 +57,7 @@ class ConvertMeshTest(_base['ContextMenuTest']):
         index = names.index('convertToMesh')
         assert rows[index]['text'] == 'Convert to mesh' and rows[index]['enabled']
         assert rows[index - 1]['separator'] and rows[index + 1]['separator']
-        assert names[index + 2] == 'primVisibilityMenu'
+        assert names[index + 2] == 'visibilityMenu'
         assert not self.find(self.menu(['/World']), 'convertToMesh')['enabled']
         assert not self.find(self.menu([self.paths[1], '/World']), 'convertToMesh')['enabled']
         layer = stageviz.session().stage().GetEditTarget().GetLayer()

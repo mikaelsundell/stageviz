@@ -9,6 +9,7 @@ without requiring example scripts.
 | Your first script and the editing model | [Start writing Python](references/python-start.md) |
 | Exact methods, arguments, return values and constants | [Python API reference](references/python-api.md) |
 | A dialog, dock, shelf UI or material tool | [Dialogs and panels](references/python-dialogs.md) |
+| A loader or saver for another file format | [File format plugins](references/python-file-formats.md) |
 | What Python exposes compared with native C++ | [Binding boundaries](references/python-binding-coverage.md) |
 | Repeatable embedded Python/Qt verification | [Qt testing](references/python-qt-testing.md) |
 | Instructions for a coding agent | [Stageviz Python skill](SKILL.md) |

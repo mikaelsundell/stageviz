@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QOpenGLFunctions>
 #include <QOpenGLWidget>
+#include <pxr/base/gf/camera.h>
 #include <pxr/base/tf/token.h>
 
 class QDragEnterEvent;
@@ -40,14 +41,19 @@ class ViewportWidget : public QOpenGLWidget, protected QOpenGLFunctions {
     Q_OBJECT
 public:
     /**
-     * @brief Picks an editor light guide using logical viewport coordinates.
+     * @brief Returns the currently displayed camera.
      */
-    SdfPath pickLight(const QPointF& pos);
+    GfCamera viewportCamera() const;
 
     /**
-     * @brief Returns document light guides intersecting a logical sweep rectangle.
+     * @brief Picks an editor light or camera guide using logical viewport coordinates.
      */
-    QList<SdfPath> lightPathsInRect(const QRectF& rect);
+    SdfPath pickGuide(const QPointF& pos);
+
+    /**
+     * @brief Returns document light and camera guides intersecting a logical sweep rectangle.
+     */
+    QList<SdfPath> guidePathsInRect(const QRectF& rect);
 
     /**
      * @brief Constructs the viewport widget.
@@ -247,6 +253,11 @@ public:
     void close();
 
     /**
+     * @brief Enables or dismisses the viewport color sampling tool.
+     */
+    void setSampleToolEnabled(bool enabled);
+
+    /**
      * @}
      */
 
@@ -401,6 +412,21 @@ public:
 
 Q_SIGNALS:
     /**
+     * @brief Reports the background after the active display transform.
+     */
+    void displayBackgroundChanged(const QColor& color);
+
+    /**
+     * @brief Reports whether the color sampler is active.
+     */
+    void sampleToolEnabledChanged(bool enabled);
+
+    /**
+     * @brief Reports the color at the sampled device pixel, or an invalid color when cleared.
+     */
+    void colorSampleChanged(const QPoint& pixel, const ViewportColorSample& sample);
+
+    /**
      * @brief Forwarded when the active transform tool or reference frame changes.
      */
     void transformStateChanged();
@@ -430,8 +456,9 @@ Q_SIGNALS:
      * @param total Number of bound materials.
      * @param ready Whether the viewport has converged with no pending materials.
      * @param elapsed Time spent rendering this frame in milliseconds.
+     * @param showImmediately Whether to show preparation status before the next draw.
      */
-    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed);
+    void renderProgress(qulonglong pending, qulonglong total, bool ready, qint64 elapsed, bool showImmediately = false);
 
     /**
      * @brief Emitted when a visible-prim capture has finished.

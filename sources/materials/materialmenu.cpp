@@ -250,10 +250,10 @@ MaterialMenu::populate(QMenu* menu, const Request& request, QObject* receiver,
 
         QMenu* root = menu;
         if (!request.flattenFamily)
-            root = menu->addMenu(QObject::tr("MaterialX Nodes"));
+            root = menu->addMenu(QObject::tr("MaterialX nodes"));
 
         if (request.includeSearch) {
-            QAction* search = root->addAction(QObject::tr("Search MaterialX Nodes..."));
+            QAction* search = root->addAction(QObject::tr("Search MaterialX nodes..."));
             QWidget* parent = qobject_cast<QWidget*>(receiver);
             if (!parent)
                 parent = menu->parentWidget();
@@ -277,7 +277,7 @@ MaterialMenu::populate(QMenu* menu, const Request& request, QObject* receiver,
 
         QMenu* root = menu;
         if (!request.flattenFamily)
-            root = menu->addMenu(QObject::tr("USD Preview Nodes"));
+            root = menu->addMenu(QObject::tr("USD Preview nodes"));
 
         MaterialMenuPrivate::addUsdMenu(root, usd, receiver, callback);
     };

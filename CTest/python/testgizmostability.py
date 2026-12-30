@@ -26,6 +26,11 @@ class GizmoStabilityTest(_base['ViewportTest']):
         self.original_filename = ''
         self.original_selection = []
         assert stageviz.session().newStage()
+        state = stageviz.session().viewState()
+        state.setCameraAxisEnabled(False)
+        state.setCameraNameEnabled(False)
+        state.setSceneStatsEnabled(False)
+        state.setPerformanceStatsEnabled(False)
         self.activate_mode('Select')
         tb.process_events(100)
         aux = stageviz.session().auxiliary()
@@ -130,15 +135,12 @@ class GizmoStabilityTest(_base['ViewportTest']):
         widget = self.viewport()
         # Check the rendered handles as well as their USD points. A GPU-only
         # spike would leave the authored mesh unchanged. The neutral fixture
-        # has no saturated red/green/blue surfaces other than the handles and
-        # camera-axis indicator; exclude that indicator's lower-left corner.
+        # has its HUD disabled so colored text pixels cannot affect the bounds.
         image = widget.grab().toImage().scaledToWidth(320)
         ratio = image.width() / widget.width()
         colored = []
         for y in range(image.height()):
             for x in range(image.width()):
-                if x < 80 * ratio and y > image.height() - 80 * ratio:
-                    continue
                 c = image.pixelColor(x, y)
                 r, g, b = c.red(), c.green(), c.blue()
                 if ((r > 100 and r > 2.5 * g and r > 2 * b)

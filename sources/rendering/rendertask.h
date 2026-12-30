@@ -124,6 +124,7 @@ struct RenderTaskParams {
     ViewState::AmbientOcclusionSettings ambientOcclusion;
     ColorManagementSettings colorManagement;
     bool applyColorManagement = false;
+    GfVec2i colorSamplePixel = GfVec2i(-1);
     SceneIdSettings sceneIds;
     SelectionOutlineSettings selectionOutline;
     /**
@@ -196,6 +197,11 @@ public:
      */
     ViewportObjectIds takeCapturedObjects();
 
+    /**
+     * @brief Returns the latest color sample and clears it.
+     */
+    ViewportColorSample takeColorSample();
+
     static const TfToken& token();
 
 protected:
@@ -206,6 +212,7 @@ private:
     class SceneIdPass;
 
     RenderTaskParams m_params;
+    ViewportColorSample m_colorSample;
     std::unique_ptr<Shader> m_shader;
     std::unique_ptr<SceneIdPass> m_sceneIdPass;
     std::unique_ptr<SceneIdPass> m_selectionIdPass;

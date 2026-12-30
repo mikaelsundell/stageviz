@@ -29,6 +29,7 @@
 #include <QScreen>
 #include <QSet>
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <pxr/base/vt/value.h>
 #include <pxr/usd/sdf/listOp.h>
@@ -39,6 +40,7 @@
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/relationship.h>
 #include <pxr/usd/usd/variantSets.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/xformable.h>
 #include <pxr/usd/usdShade/material.h>
@@ -54,6 +56,7 @@ namespace {
         QStringList provenance;
         QStringList layers;
         QStringList instanceOwners;
+        bool allPurposeFallback = false;
     };
 
     void appendPath(QList<SdfPath>& paths, const SdfPath& path)
@@ -118,6 +121,8 @@ namespace {
             addHeader(menu, info.instanceOwners.size() == 1
                                 ? QString("Instance owner: %1").arg(info.instanceOwners.first())
                                 : QString("Instance owners (%1)").arg(info.instanceOwners.size()));
+        if (info.allPurposeFallback)
+            addHeader(menu, QStringLiteral("Includes all-purpose fallback"));
         if (!info.provenance.isEmpty() || !info.layers.isEmpty() || !info.instanceOwners.isEmpty())
             menu->addSeparator();
     }
@@ -196,7 +201,7 @@ namespace {
 void
 ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage, const QPoint& globalPos,
                   const QList<SdfPath>& paths, const QList<SdfPath>& maskPaths, const SdfPath& createParentPath,
-                  bool payloadEnabled)
+                  bool payloadEnabled, const SdfPath& clickedPath)
 {
     if (!parent || !context || !usdStage)
         return;
@@ -237,15 +242,20 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     bool canEdit = false;
     bool canConvert = false;
     bool canClearMaterial = false;
+    const SdfPath cameraPath = !clickedPath.IsEmpty() ? clickedPath : paths.size() == 1 ? paths.first() : SdfPath();
+    bool canLookThrough = false;
     QList<SdfPath> materialPaths;
     path::PathCollector materialCollector(materialPaths);
     RelationshipInfo materialInfo;
+    std::array<RelationshipInfo, 2> purposeMaterials;
+    const std::array materialPurposes { UsdShadeTokens->preview, UsdShadeTokens->full };
     QMap<QString, RelationshipInfo> relationships;
 
     {
         READ_LOCKER(locker, context->stageLock(), "stageLock");
         if (!usdStage)
             return;
+        canLookThrough = cameraPath.IsPrimPath() && UsdGeomCamera(usdStage->GetPrimAtPath(cameraPath));
         opinionGroups = clearOpinionGroups(usdStage, paths);
         const auto instanceEditLayer = usdStage->GetEditTarget().GetLayer();
         canEdit = instanceEditLayer && instanceEditLayer->PermissionToEdit();
@@ -269,7 +279,8 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
             }
         }
 
-        UsdShadeMaterialBindingAPI::BindingsCache materialBindings;
+        // OpenUSD caches bindings by prim path for a single material purpose.
+        std::array<UsdShadeMaterialBindingAPI::BindingsCache, 3> materialBindings;
         UsdShadeMaterialBindingAPI::CollectionQueryCache materialCollections;
         for (const SdfPath& path : paths) {
             if (stage::isPayload(usdStage, path))
@@ -279,11 +290,22 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
             if (prim) {
                 UsdRelationship binding;
                 const auto material
-                    = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(&materialBindings, &materialCollections,
+                    = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(&materialBindings[0], &materialCollections,
                                                                             UsdShadeTokens->allPurpose, &binding);
                 describeRelationship(materialInfo, binding, path, true);
                 if (material)
                     materialCollector.append(material.GetPath());
+                for (size_t i = 0; i < materialPurposes.size(); ++i) {
+                    auto& info = purposeMaterials[i];
+                    UsdRelationship purposeBinding;
+                    const auto resolved = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(
+                        &materialBindings[i + 1], &materialCollections, materialPurposes[i], &purposeBinding);
+                    describeRelationship(info, purposeBinding, path, true);
+                    if (resolved) {
+                        appendPath(info.targets, resolved.GetPath());
+                        info.allPurposeFallback |= purposeBinding == binding && bool(material);
+                    }
+                }
                 const auto owner = command::materialAssignmentOwner(usdStage, path);
                 if (prim.IsInstanceProxy() && !owner.IsEmpty()) {
                     const auto text = qt::SdfPathToQString(owner);
@@ -315,9 +337,22 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
                 if (spec) {
                     for (const auto& property : spec->GetProperties()) {
                         const auto name = property->GetName();
-                        if (instanceEditLayer->GetRelationshipAtPath(property->GetPath())
-                            && (name == "material:binding" || name.rfind("material:binding:", 0) == 0))
+                        if (!instanceEditLayer->GetRelationshipAtPath(property->GetPath()))
+                            continue;
+                        const auto parts = qt::StringToQString(name).split(':');
+                        if (parts.size() < 2 || parts[0] != "material" || parts[1] != "binding")
+                            continue;
+                        const auto sceneProperty = owner.AppendProperty(TfToken(name));
+                        if (parts.size() == 2 || (parts.size() == 4 && parts[2] == "collection")) {
+                            appendPath(materialInfo.clearPaths, sceneProperty);
                             canClearMaterial = true;
+                        }
+                        for (size_t i = 0; i < materialPurposes.size(); ++i) {
+                            const auto purpose = qt::StringToQString(materialPurposes[i].GetString());
+                            if ((parts.size() == 3 && parts[2] == purpose)
+                                || (parts.size() == 5 && parts[2] == "collection" && parts[3] == purpose))
+                                appendPath(purposeMaterials[i].clearPaths, sceneProperty);
+                        }
                     }
                 }
             }
@@ -441,13 +476,20 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     menu.setObjectName("primContextMenu");
     menu.setToolTipsVisible(true);
     QAction* frameAction = menu.addAction("Frame");
-    frameAction->setObjectName("primFrame");
-    frameAction->setEnabled(!paths.isEmpty() && context->viewState() && context->viewState()->camera());
+    frameAction->setObjectName("frame");
+    frameAction->setEnabled(!paths.isEmpty() && context->viewState() && context->viewState()->viewCamera());
     QAction* isolateAction = menu.addAction("Isolate");
     isolateAction->setCheckable(true);
     isolateAction->setChecked(isolateChecked);
     isolateAction->setEnabled(!paths.isEmpty());
     menu.addSeparator();
+    QAction* cameraAction = nullptr;
+    if (canLookThrough && context->viewState()) {
+        cameraAction = menu.addAction("Look through");
+        cameraAction->setObjectName("lookThroughCamera");
+        cameraAction->setEnabled(context->viewState()->cameraPath() != cameraPath);
+        menu.addSeparator();
+    }
 
     QAction* convertMesh = menu.addAction("Convert to mesh");
     convertMesh->setObjectName("convertToMesh");
@@ -455,7 +497,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     menu.addSeparator();
 
     QMenu* visibilityMenu = menu.addMenu("Visibility");
-    visibilityMenu->setObjectName("primVisibilityMenu");
+    visibilityMenu->setObjectName("visibilityMenu");
     addHeader(visibilityMenu, "Show");
     QAction* showSelected = visibilityMenu->addAction("Selected");
     showSelected->setObjectName("visibilityShowSelected");
@@ -475,7 +517,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     menu.addSeparator();
 
     QMenu* transformMenu = menu.addMenu("Transform");
-    transformMenu->setObjectName("primTransformMenu");
+    transformMenu->setObjectName("transformMenu");
     QAction* identityTransform = transformMenu->addAction("Identity");
     identityTransform->setEnabled(canEdit && canTransform);
     QMenu* pivotMenu = transformMenu->addMenu("Pivot");
@@ -489,12 +531,14 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     menu.addSeparator();
 
     QMenu* relationshipsMenu = menu.addMenu("Relationships");
-    relationshipsMenu->setObjectName("primRelationshipsMenu");
+    relationshipsMenu->setObjectName("relationshipsMenu");
     QMap<QAction*, QList<SdfPath>> relationshipSelections;
     QMap<QAction*, QList<SdfPath>> relationshipClears;
     QMenu* materialMenu = relationshipsMenu->addMenu("Material");
     materialMenu->setObjectName("materialBindingMenu");
     addRelationshipHeaders(materialMenu, materialInfo);
+    for (const auto& target : materialPaths)
+        addHeader(materialMenu, qt::SdfPathToQString(target));
     QAction* materialSource = materialMenu->addAction("Source");
     materialSource->setObjectName("materialBindingSource");
     materialSource->setEnabled(!materialPaths.isEmpty());
@@ -506,7 +550,36 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     QAction* clearMaterialAction = materialMenu->addAction("Clear");
     clearMaterialAction->setObjectName("materialBindingClear");
     clearMaterialAction->setEnabled(canClearMaterial);
-    materialMenu->setEnabled(!materialPaths.isEmpty() || canClearMaterial || !materialInfo.owners.isEmpty());
+    relationshipClears.insert(clearMaterialAction, materialInfo.clearPaths);
+    materialMenu->addSeparator();
+    bool hasPurposeMaterial = false;
+    for (size_t i = 0; i < materialPurposes.size(); ++i) {
+        const auto& info = purposeMaterials[i];
+        const auto purpose = qt::StringToQString(materialPurposes[i].GetString());
+        auto* submenu = materialMenu->addMenu(i == 0 ? "Preview" : "Full");
+        submenu->setObjectName(QStringLiteral("materialBindingMenu_") + purpose);
+        const bool available = !info.targets.isEmpty() || !info.clearPaths.isEmpty();
+        submenu->setEnabled(available);
+        hasPurposeMaterial |= available;
+        addRelationshipHeaders(submenu, info);
+        for (const auto& target : info.targets)
+            addHeader(submenu, qt::SdfPathToQString(target));
+        auto* source = submenu->addAction("Source");
+        source->setObjectName(QStringLiteral("materialBindingSource_") + purpose);
+        source->setEnabled(!info.targets.isEmpty());
+        relationshipSelections.insert(source, info.targets);
+        auto* owner = submenu->addAction("Owner");
+        owner->setObjectName(QStringLiteral("materialBindingOwner_") + purpose);
+        owner->setEnabled(!info.owners.isEmpty());
+        relationshipSelections.insert(owner, info.owners);
+        submenu->addSeparator();
+        auto* clear = submenu->addAction("Clear");
+        clear->setObjectName(QStringLiteral("materialBindingClear_") + purpose);
+        clear->setEnabled(!info.clearPaths.isEmpty());
+        relationshipClears.insert(clear, info.clearPaths);
+    }
+    materialMenu->setEnabled(hasPurposeMaterial || !materialPaths.isEmpty() || canClearMaterial
+                             || !materialInfo.owners.isEmpty());
     bool anyRelationships = materialMenu->isEnabled();
     for (auto it = relationships.cbegin(); it != relationships.cend(); ++it) {
         const auto& info = it.value();
@@ -584,7 +657,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     menu.addSeparator();
 
     QMenu* compositionMenu = menu.addMenu("Composition");
-    compositionMenu->setObjectName("primCompositionMenu");
+    compositionMenu->setObjectName("compositionMenu");
     QAction* setDefaultPrim = compositionMenu->addAction("Default prim");
     setDefaultPrim->setEnabled(canEdit && canSetDefaultPrim);
     setDefaultPrim->setCheckable(true);
@@ -661,7 +734,7 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     unloadSelected->setEnabled(canUnloadSelected);
     compositionMenu->addSeparator();
     QMenu* instanceMenu = compositionMenu->addMenu("Instance");
-    instanceMenu->setObjectName("primInstanceMenu");
+    instanceMenu->setObjectName("instanceMenu");
     instanceMenu->setEnabled(allInstances);
     QAction* selectInstanceRoot = instanceMenu->addAction("Parent");
     selectInstanceRoot->setObjectName("instanceSelectRoots");
@@ -717,6 +790,11 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
     QAction* chosen = menu.exec(globalPos);
     if (!chosen)
         return;
+
+    if (chosen == cameraAction) {
+        context->viewState()->setCameraPath(cameraPath);
+        return;
+    }
 
     if (chosen == convertMesh) {
         context->execute(new Command(convertToMesh(paths)));
@@ -807,8 +885,8 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
                     bounds = GfBBox3d::Combine(bounds, cache.ComputeWorldBound(prim));
             }
         }
-        if (!bounds.GetRange().IsEmpty() && context->viewState() && context->viewState()->camera())
-            context->viewState()->camera()->frame(bounds);
+        if (!bounds.GetRange().IsEmpty() && context->viewState() && context->viewState()->viewCamera())
+            context->viewState()->frameCamera(bounds);
         return;
     }
     if (relationshipSelections.contains(chosen)) {
@@ -822,11 +900,6 @@ ContextMenu::exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage
 
     if (chosen == materialSource) {
         context->execute(new Command(selectPaths(materialPaths)));
-        return;
-    }
-
-    if (chosen == clearMaterialAction) {
-        context->execute(new Command(clearMaterial(paths)));
         return;
     }
 

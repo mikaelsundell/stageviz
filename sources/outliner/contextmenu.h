@@ -39,10 +39,11 @@ public:
      * @param maskPaths Current isolation mask.
      * @param createParentPath Parent path used by the New xform action.
      * @param payloadEnabled Whether payload-oriented selection behavior is active.
+     * @param clickedPath Prim directly under the context click when available.
      */
     static void exec(QWidget* parent, ViewContext* context, UsdStageRefPtr usdStage, const QPoint& globalPos,
                      const QList<SdfPath>& paths, const QList<SdfPath>& maskPaths, const SdfPath& createParentPath,
-                     bool payloadEnabled = false);
+                     bool payloadEnabled = false, const SdfPath& clickedPath = {});
 };
 
 }  // namespace stageviz

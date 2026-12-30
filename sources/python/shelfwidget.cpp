@@ -365,7 +365,7 @@ ShelfWidgetPrivate::addIconMenu(QMenu* menu, QListWidgetItem* item)
     QMenu* iconMenu = menu->addMenu(tr("Icon"));
     QAction* generateAction = iconMenu->addAction(tr("Generate..."));
     iconMenu->addSeparator();
-    QAction* chooseAction = iconMenu->addAction(tr("Choose Image..."));
+    QAction* chooseAction = iconMenu->addAction(tr("Choose image..."));
     QAction* resetAction = iconMenu->addAction(tr("Reset"));
     // connect
     QObject::connect(generateAction, &QAction::triggered, d.shelf.data(), [this, item]() { generateIcon(item); });

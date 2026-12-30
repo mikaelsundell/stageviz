@@ -64,9 +64,9 @@ namespace {
     using command::summarizeErrors;
 
     void restoreOrderAfterEdit(Session* session, const UsdStageRefPtr& stage, const SdfPath& parent,
-                               const TfTokenVector& order)
+                               const TfTokenVector& order, bool retainNestedResources = false)
     {
-        if (!parent.IsAbsoluteRootPath()) {
+        if (!retainNestedResources && !parent.IsAbsoluteRootPath()) {
             stage::restoreChildOrder(stage, parent, order);
             return;
         }
@@ -2122,7 +2122,8 @@ renamePath(const SdfPath& path, const QString& newNameInput)
                                         state->newOrder = stage::remapChildOrder(state->oldOrder, path.GetNameToken(),
                                                                                  newPath.GetNameToken());
 
-                                        stage::restoreChildOrder(stage, state->parentPath, state->newOrder);
+                                        // Apply the path rename before an order-only resync can reach Hydra.
+                                        restoreOrderAfterEdit(session, stage, state->parentPath, state->newOrder, true);
                                     }
 
                                     renamed = true;
@@ -2187,10 +2188,8 @@ renamePath(const SdfPath& path, const QString& newNameInput)
                             UsdEditContext context(stage, UsdEditTarget(editLayer));
                             edit::NamespaceEditor namespaceEditor(stage, stage->GetEditTarget());
                             if (namespaceEditor.renamePrim(state->newPath, state->oldPath, error)) {
-                                if (!state->oldOrder.empty() && !state->parentPath.IsEmpty()
-                                    && state->parentPath != SdfPath::AbsoluteRootPath()) {
-                                    stage::restoreChildOrder(stage, state->parentPath, state->oldOrder);
-                                }
+                                if (!state->oldOrder.empty())
+                                    restoreOrderAfterEdit(session, stage, state->parentPath, state->oldOrder, true);
 
                                 restored = true;
                             }

@@ -256,6 +256,7 @@ newMaterial(MaterialType type)
         case MaterialType::PreviewSurface: return QStringLiteral("New USD Preview Surface material");
         case MaterialType::StandardSurface: return QStringLiteral("New MaterialX Standard Surface material");
         case MaterialType::OpenPBRSurface: return QStringLiteral("New MaterialX OpenPBR Surface material");
+        case MaterialType::GltfPbr: return QStringLiteral("New MaterialX glTF PBR material");
         }
         return QStringLiteral("New material");
     };
@@ -310,6 +311,9 @@ newMaterial(MaterialType type)
                                 break;
                             case MaterialType::OpenPBRSurface:
                                 createdPath = MaterialUtils::createOpenPBRSurfaceMaterial(stage);
+                                break;
+                            case MaterialType::GltfPbr:
+                                createdPath = MaterialUtils::createGltfPbrMaterial(stage);
                                 break;
                             }
 
@@ -506,6 +510,9 @@ replaceMaterialNetwork(const QList<SdfPath>& paths, MaterialType type)
                                 break;
                             case MaterialType::OpenPBRSurface:
                                 sourcePath = MaterialUtils::createOpenPBRSurfaceMaterial(source);
+                                break;
+                            case MaterialType::GltfPbr:
+                                sourcePath = MaterialUtils::createGltfPbrMaterial(source);
                                 break;
                             }
                             const UsdShadeMaterial prototype(source->GetPrimAtPath(sourcePath));
@@ -718,8 +725,9 @@ bindMaterial(const QList<SdfPath>& inPaths, const SdfPath& materialPath)
 }
 
 Command
-assignMaterial(const QList<SdfPath>& paths, const SdfPath& materialPath)
+assignMaterial(const QList<SdfPath>& paths, const SdfPath& materialPath, const TfToken& purpose)
 {
+    const TfToken relationship(purpose.IsEmpty() ? "material:binding" : "material:binding:" + purpose.GetString());
     struct State {
         struct Item {
             SdfPath scenePath;
@@ -758,12 +766,12 @@ assignMaterial(const QList<SdfPath>& paths, const SdfPath& materialPath)
         }
         return true;
     };
-    const auto execute = [state, paths, materialPath, restore](Session* session, bool undo) {
+    const auto execute = [state, paths, materialPath, purpose, relationship, restore](Session* session, bool undo) {
         if (!session || paths.isEmpty())
             return;
         command::beginDeferred(session, undo ? "Undo assign material" : "Assign material",
                                static_cast<int>(paths.size()));
-        command::runWorker([session, state, paths, materialPath, restore, undo]() {
+        command::runWorker([session, state, paths, materialPath, purpose, relationship, restore, undo]() {
             QList<SdfPath> affected;
             QString error;
             bool success = false;
@@ -831,8 +839,8 @@ assignMaterial(const QList<SdfPath>& paths, const SdfPath& materialPath)
                             item.materialPath = assignedMaterial;
                             item.strength = strength;
                             item.descendants = descendants;
-                            if (!captureMaterialProperty(layer, specPath.AppendProperty(TfToken("material:binding")),
-                                                         item.binding, error))
+                            if (!captureMaterialProperty(layer, specPath.AppendProperty(relationship), item.binding,
+                                                         error))
                                 return false;
                             item.hadSchemas = layer->HasField(specPath, TfToken("apiSchemas"));
                             if (item.hadSchemas)
@@ -852,11 +860,10 @@ assignMaterial(const QList<SdfPath>& paths, const SdfPath& materialPath)
                             if (prim.IsA<UsdGeomSubset>()) {
                                 const auto mesh = prim.GetParent();
                                 UsdRelationship binding;
-                                const auto current
-                                    = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(UsdShadeTokens->allPurpose,
-                                                                                            &binding);
+                                const auto current = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(purpose,
+                                                                                                           &binding);
                                 if (mesh.IsA<UsdGeomMesh>() && current && binding && binding.GetPrim() == mesh
-                                    && binding.GetName() == TfToken("material:binding")
+                                    && binding.GetName() == relationship
                                     && UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(binding)
                                            == UsdShadeTokens->strongerThanDescendants
                                     && preparedMeshes.insert(mesh.GetPath()).second) {
@@ -864,7 +871,7 @@ assignMaterial(const QList<SdfPath>& paths, const SdfPath& materialPath)
                                     for (const auto& subset :
                                          UsdShadeMaterialBindingAPI(mesh).GetMaterialBindSubsets()) {
                                         const auto visible
-                                            = UsdShadeMaterialBindingAPI(subset.GetPrim()).ComputeBoundMaterial();
+                                            = UsdShadeMaterialBindingAPI(subset.GetPrim()).ComputeBoundMaterial(purpose);
                                         if (visible
                                             && !appendAssignment(subset.GetPath(), visible.GetPath(),
                                                                  UsdShadeTokens->fallbackStrength, false))
@@ -893,8 +900,8 @@ assignMaterial(const QList<SdfPath>& paths, const SdfPath& materialPath)
                             for (const auto& item : state->items) {
                                 const auto prim = stage->GetPrimAtPath(item.scenePath);
                                 auto api = UsdShadeMaterialBindingAPI::Apply(prim);
-                                if (!api.Bind(UsdShadeMaterial(stage->GetPrimAtPath(item.materialPath)),
-                                              item.strength)) {
+                                if (!api.Bind(UsdShadeMaterial(stage->GetPrimAtPath(item.materialPath)), item.strength,
+                                              purpose)) {
                                     error = "failed to author material binding";
                                     break;
                                 }
@@ -908,9 +915,8 @@ assignMaterial(const QList<SdfPath>& paths, const SdfPath& materialPath)
                                 for (auto it = range.begin(); it != range.end(); ++it) {
                                     const auto prim = *it;
                                     if (prim.IsA<UsdGeomGprim>() || prim.IsA<UsdGeomSubset>()) {
-                                        const auto bound
-                                            = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(&bindings,
-                                                                                                    &collections);
+                                        const auto bound = UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(
+                                            &bindings, &collections, purpose);
                                         if (!bound || bound.GetPath() != item.materialPath) {
                                             error
                                                 = "an existing stronger or collection binding prevents this assignment";

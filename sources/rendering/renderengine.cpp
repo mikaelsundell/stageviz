@@ -5,6 +5,7 @@
 #include "renderengine.h"
 #include "application.h"
 #include "gizmoprojection.h"
+#include "materialpurposesceneindex.h"
 #include "notice.h"
 #include "paths.h"
 #include "perfscope.h"
@@ -56,6 +57,7 @@
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/mergingSceneIndex.h>
 #include <pxr/imaging/hd/renderIndex.h>
+#include <pxr/imaging/hd/renderSettingsSchema.h>
 #include <pxr/imaging/hd/resourceRegistry.h>
 #include <pxr/imaging/hd/sceneDelegate.h>
 #include <pxr/imaging/hd/sceneIndexObserver.h>
@@ -81,6 +83,7 @@
 #include <pxr/usd/usdGeom/subset.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdGeom/xformable.h>
+#include <pxr/usd/usdRender/settings.h>
 #include <pxr/usd/usdShade/material.h>
 #include <pxr/usdImaging/usdImaging/sceneIndices.h>
 #include <pxr/usdImaging/usdImaging/stageSceneIndex.h>
@@ -379,6 +382,7 @@ namespace {
     struct SceneIndices {
         HdMergingSceneIndexRefPtr merging;
         TfRefPtr<RenderSceneIndex> renderSceneIndex;
+        MaterialPurposeSceneIndex::RefPtr materialPurpose;
         RenderSelection selection;
         UsdImagingSceneIndices auxiliary;
         HdSceneIndexBaseRefPtr auxiliaryMaterials;
@@ -407,10 +411,12 @@ namespace {
         void PrepareBatch(const UsdPrim& root, const UsdImagingGLRenderParams& params)
         {
             const auto stage = root.GetStage();
+            const bool samePopulatedStage = _isPopulated && stage == m_noticeStage;
             if (stage != m_noticeStage) {
                 TfNotice::RevokeAndWait(m_stageNotice);
                 m_noticeStage = stage;
                 m_pendingEdits = PendingEdits::None;
+                m_preparedRenderingColorSpace = {};
                 if (stage)
                     m_stageNotice = TfNotice::Register(TfCreateWeakPtr(this), &ImagingGLEngine::objectsChanged, stage);
             }
@@ -429,6 +435,23 @@ namespace {
                 return;
             }
             UsdImagingGLEngine::PrepareBatch(root, params);
+            const auto renderSettings = UsdRenderSettings::GetStageRenderSettings(stage);
+            const auto path = renderSettings ? renderSettings.GetPath().ReplacePrefix(SdfPath::AbsoluteRootPath(),
+                                                                                      _sceneDelegateId)
+                                             : SdfPath();
+            TfToken renderingColorSpace;
+            if (renderSettings)
+                renderSettings.GetRenderingColorSpaceAttr().Get(&renderingColorSpace);
+            const auto priorSpace = std::exchange(m_preparedRenderingColorSpace, renderingColorSpace);
+            if (samePopulatedStage && !path.IsEmpty() && GetActiveRenderSettingsPrimPath() == path
+                && priorSpace != renderingColorSpace) {
+                // In OpenUSD 25.11 the Hd renderingColorSpace dirty locator can
+                // arrive downstream of Storm's dependency scene index. Refresh
+                // the active settings there before submitting the next frame.
+                SetActiveRenderSettingsPrimPath({});
+            }
+            if (GetActiveRenderSettingsPrimPath() != path)
+                SetActiveRenderSettingsPrimPath(path);
         }
 
         HdRenderIndex* renderIndex() { return _GetRenderIndex(); }
@@ -588,6 +611,7 @@ namespace {
                 warmTaskParams.captureObjects = false;
                 warmTaskParams.captureGpuPick = false;
                 warmTaskParams.captureElementId = false;
+                warmTaskParams.colorSamplePixel = GfVec2i(-1);
                 warmTaskParams.captureProjectionMatrices.clear();
                 // Use the same engine and task resources, but do not present
                 // the alternate mode to the widget's current framebuffer.
@@ -642,6 +666,16 @@ namespace {
             return renderTask ? renderTask->takeCapturedElementId() : -1;
         }
 
+        ViewportColorSample takeColorSample()
+        {
+            HdRenderIndex* index = _GetRenderIndex();
+            if (!index || !index->HasTask(m_renderTaskPath))
+                return {};
+            const auto task = index->GetTask(m_renderTaskPath);
+            auto* renderTask = dynamic_cast<RenderTask*>(task.get());
+            return renderTask ? renderTask->takeColorSample() : ViewportColorSample {};
+        }
+
     private:
         void prepareSubmission(const SdfPathVector& paths, const UsdImagingGLRenderParams& params, bool present,
                                const SdfPathVector& excludes)
@@ -655,6 +689,15 @@ namespace {
             _SetBBoxParams(params.bboxes, params.bboxLineColor, params.bboxLineDashSize);
             _taskControllerSceneIndex->SetEnableSelection(false);
             _taskControllerSceneIndex->SetEnablePresentation(present);
+
+            // This submission path bypasses UsdImagingGLEngine::RenderBatch,
+            // which normally sets the color AOV clear value from render params.
+            auto colorOutput = _taskControllerSceneIndex->GetRenderOutputSettings(HdAovTokens->color);
+            const VtValue clearValue(params.clearColor);
+            if (colorOutput.format != HdFormatInvalid && colorOutput.clearValue != clearValue) {
+                colorOutput.clearValue = clearValue;
+                _taskControllerSceneIndex->SetRenderOutputSettings(HdAovTokens->color, colorOutput);
+            }
 
             const VtValue selectionValue(_selTracker);
             if (HdEngine* hdEngine = _GetHdEngine())
@@ -710,19 +753,22 @@ namespace {
                     Q_UNUSED(renderInstanceId);
                     Q_UNUSED(inputArgs);
 
+                    auto* sceneIndices = constructingSceneIndices();
+                    if (!sceneIndices)
+                        return inputScene;
+
                     // Apply document presentation overrides before merging the
                     // auxiliary scene. Viewport support content such as the grid
                     // remains outside document-specific material overrides.
-                    TfRefPtr<RenderSceneIndex> renderSceneIndex = RenderSceneIndex::New(inputScene);
+                    sceneIndices->materialPurpose = MaterialPurposeSceneIndex::New(inputScene);
+                    TfRefPtr<RenderSceneIndex> renderSceneIndex = RenderSceneIndex::New(sceneIndices->materialPurpose);
                     HdMergingSceneIndexRefPtr mergingSceneIndex = HdMergingSceneIndex::New();
 
                     mergingSceneIndex->AddInputScene(renderSceneIndex, SdfPath::AbsoluteRootPath());
 
-                    if (SceneIndices* sceneIndices = constructingSceneIndices()) {
-                        sceneIndices->merging = mergingSceneIndex;
-                        sceneIndices->renderSceneIndex = renderSceneIndex;
-                        sceneIndices->selection.setSceneIndex(inputScene);
-                    }
+                    sceneIndices->merging = mergingSceneIndex;
+                    sceneIndices->renderSceneIndex = renderSceneIndex;
+                    sceneIndices->selection.setSceneIndex(inputScene);
 
                     return mergingSceneIndex;
                 };
@@ -762,6 +808,7 @@ namespace {
         std::atomic<PendingEdits> m_pendingEdits { PendingEdits::None };
         UsdTimeCode m_preparedFrame;
         float m_preparedComplexity = 0.f;
+        TfToken m_preparedRenderingColorSpace;
 
         bool m_displayWarmupValid = false;
         unsigned m_displayWarmupRprimVersion = 0;
@@ -835,6 +882,7 @@ public:
     struct Data {
         ContextMode contextMode = ContextMode::Current;
         Settings settings;
+        RenderingSpace renderingSpace = RenderingSpace::LinearRec709;
         UsdStageRefPtr stage;
         RenderIsolation isolation;
         std::set<SdfPath> pendingMaterialChanges;
@@ -873,6 +921,8 @@ public:
         QColor selectionColor = ui()->color(UI::ColorRole::Selection);
         QColor secondarySelectionColor = ui()->color(UI::ColorRole::SelectionAlt);
         bool linearColorCapture = false;
+        GfVec2i colorSamplePixel = GfVec2i(-1);
+        ViewportColorSample colorSample;
         bool captureVisibleRequested = false;
         bool captureObjectsRequested = false;
         ViewportObjectIds capturedObjects;
@@ -955,6 +1005,7 @@ RenderEngine::Private::initialize()
     auto access = deviceAccess();
 
     UsdImagingGLEngine::Parameters documentParams {};
+    documentParams.rendererPluginId = TfToken("HdStormRendererPlugin");
     documentParams.displayUnloadedPrimsWithBounds = false;
     // Stageviz has no independent polling loop for Hydra's asynchronous scene
     // processing. Keep updates synchronous so scene-index changes are fully
@@ -1222,6 +1273,7 @@ RenderEngine::Private::updateDocumentRenderSceneIndex()
         return;
 
     TfRefPtr<RenderSceneIndex> renderSceneIndex = sceneIndices.renderSceneIndex;
+    sceneIndices.materialPurpose->setPurpose(d.settings.materialPurpose);
 
     std::weak_ptr<RenderDevice> device = d.device;
     renderSceneIndex->setTextureObserver([device](const SdfAssetPath& asset) {
@@ -1268,7 +1320,7 @@ RenderEngine::Private::updateAuxiliaryRenderSceneIndex()
 void
 RenderEngine::Private::updateRenderParams()
 {
-    d.params.clearColor = qt::QColorToGfVec4f(d.settings.clearColor);
+    d.params.clearColor = renderingColorFromSrgb(d.settings.clearColor, d.renderingSpace);
     d.params.drawMode = d.settings.drawMode;
     d.params.complexity = d.settings.complexity;
     d.params.frame = d.settings.timeCode;
@@ -1477,7 +1529,10 @@ RenderEngine::Private::makeRenderTaskParams(const SdfPathVector& renderPaths, co
     const GfMatrix4d projectionMatrix = frustum.ComputeProjectionMatrix();
     RenderTaskParams renderTaskParams;
     renderTaskParams.applyColorManagement = !d.linearColorCapture && d.settings.aov == HdAovTokens->color;
+    if (renderTaskParams.applyColorManagement)
+        renderTaskParams.colorSamplePixel = d.colorSamplePixel;
     renderTaskParams.colorManagement = d.settings.colorManagement;
+    renderTaskParams.colorManagement.renderingSpace = d.renderingSpace;
     renderTaskParams.ambientOcclusion = d.settings.ambientOcclusion;
     renderTaskParams.ambientOcclusion.enabled = d.settings.ambientOcclusion.enabled && !d.interactiveNavigation
                                                 && d.settings.aov == HdAovTokens->color
@@ -1533,7 +1588,11 @@ RenderEngine::Private::makeRenderTaskParams(const SdfPathVector& renderPaths, co
             }
         }
     }
-    renderTaskParams.prepareSelection = !d.captureObjectsRequested && d.contextMode == ContextMode::Current
+    // MaterialX prepares only the passes it needs to draw. A speculative ID
+    // warmup draws the full document and can link expensive shader variants
+    // again after a resize or population change.
+    renderTaskParams.prepareSelection = !d.hasMaterialX && !d.captureObjectsRequested
+                                        && d.contextMode == ContextMode::Current
                                         && d.settings.aov == HdAovTokens->color;
     renderTaskParams.sceneIds.enabled = renderTaskParams.prepareSelection || renderTaskParams.selectionOutline.enabled
                                         || renderTaskParams.captureVisible || renderTaskParams.captureElementId
@@ -1567,7 +1626,7 @@ RenderEngine::Private::makeRenderTaskParams(const SdfPathVector& renderPaths, co
     renderTaskParams.orthographic = d.camera.GetProjection() == GfCamera::Orthographic;
 
     if (renderTaskParams.ambientOcclusion.enabled || renderTaskParams.selectionOutline.enabled
-        || renderTaskParams.prepareSelection) {
+        || renderTaskParams.prepareSelection || renderTaskParams.colorSamplePixel[0] >= 0) {
         const QString shader = renderShaderPath();
         if (!shader.isEmpty()) {
             renderTaskParams.shaderPath = TfToken(shader.toStdString());
@@ -1873,6 +1932,21 @@ RenderEngine::Private::render(bool deferDisplayModeWarmup)
     {
         PerfScope scope("hydra.document_prepare");
         d.engine->PrepareBatch(root, documentParams);
+        auto space = RenderingSpace::LinearRec709;
+        if (d.engine->GetRendererSetting(TfToken("supportsUsdRenderingColorSpace")).GetWithDefault<bool>(false)) {
+            const auto path = d.engine->GetActiveRenderSettingsPrimPath();
+            const auto scene = d.engine->renderIndex()->GetTerminalSceneIndex();
+            if (scene && !path.IsEmpty()) {
+                const auto settings = HdRenderSettingsSchema::GetFromParent(scene->GetPrim(path).dataSource);
+                if (const auto authored = settings.GetRenderingColorSpace())
+                    space = parseRenderingSpace(authored->GetTypedValue(0)).value_or(space);
+            }
+        }
+        if (space != d.renderingSpace) {
+            d.renderingSpace = space;
+            updateRenderParams();
+            documentParams.clearColor = d.params.clearColor;
+        }
         updateDocumentRenderSceneIndex();
         refreshMaterials();
     }
@@ -1926,6 +2000,8 @@ RenderEngine::Private::render(bool deferDisplayModeWarmup)
             warmDocument(renderStage, renderPaths, documentParams, renderTaskParams, false);
     }
     collectCaptures(renderTaskParams);
+    if (renderTaskParams.colorSamplePixel[0] >= 0)
+        d.colorSample = d.engine->takeColorSample();
 
     if (const auto filter = d.engine->sceneIndices().renderSceneIndex;
         filter && filter->materialCount() && !filter->pendingMaterialCount() && !d.preparingMaterials
@@ -1997,6 +2073,7 @@ RenderEngine::setStage(UsdStageRefPtr stage)
         return;
 
     p->d.stage = stage;
+    p->d.renderingSpace = RenderingSpace::LinearRec709;
     if (p->d.device)
         ++p->d.device->d.assetEpoch;
     p->d.materialTopologyDirty = true;
@@ -2149,6 +2226,12 @@ RenderEngine::settings() const
     return p->d.settings;
 }
 
+RenderingSpace
+RenderEngine::renderingSpace() const
+{
+    return p->d.renderingSpace;
+}
+
 void
 RenderEngine::setMask(const QList<SdfPath>& paths)
 {
@@ -2237,6 +2320,21 @@ RenderEngine::materialCount() const
 {
     const auto filter = p->d.engine ? p->d.engine->sceneIndices().renderSceneIndex : nullptr;
     return filter ? filter->materialCount() : 0;
+}
+
+void
+RenderEngine::setColorSamplePixel(const GfVec2i& pixel)
+{
+    p->d.colorSamplePixel = pixel;
+    p->d.colorSample = {};
+}
+
+ViewportColorSample
+RenderEngine::takeColorSample()
+{
+    const auto sample = p->d.colorSample;
+    p->d.colorSample = {};
+    return sample;
 }
 
 bool

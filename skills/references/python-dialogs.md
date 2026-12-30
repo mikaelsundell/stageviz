@@ -581,7 +581,7 @@ class FrameSelectionDialog(QtWidgets.QDialog):
             paths = session.paths()
             if not paths:
                 raise RuntimeError("Select something in the viewport or Outliner.")
-            session.viewState().camera().frame(session.boundingBox(paths))
+            session.viewState().viewCamera().frame(session.boundingBox(paths))
             self.status.setText("Framed " + str(len(paths)) + " selected paths.")
         except Exception as error:
             self.status.setText(str(error))

@@ -18,6 +18,16 @@ PXR_NAMESPACE_USING_DIRECTIVE
 namespace stageviz {
 
 /**
+ * @brief Applies a registered single-apply schema and preserves the edit-layer opinion for undo.
+ *
+ * @param primPath Prim receiving the schema.
+ * @param schema Registered schema identifier.
+ * @return Undoable schema application.
+ */
+Command
+applyApiSchema(const SdfPath& primPath, const TfToken& schema);
+
+/**
  * @brief Creates an undoable command that removes authored relationship targets and attribute connections.
  *
  * Only dependency fields authored in the current edit layer are removed. Undo
@@ -71,6 +81,14 @@ addAttributes(const QList<SdfPath>& primPaths, const TfToken& name, const SdfVal
  */
 Command
 removeAttributes(const QList<SdfPath>& attributePaths);
+
+/**
+ * @brief Authors the texture color space in the current edit target, or clears it when empty.
+ *
+ * MaterialX uses metadata on the asset input. UsdUVTexture uses its sourceColorSpace input.
+ */
+Command
+setTextureColorSpace(const SdfPath& filenamePath, const TfToken& colorSpace);
 
 /**
  * @brief Creates an undoable command that renames custom attributes.
@@ -130,6 +148,12 @@ setAttributeValues(const QList<SdfPath>& attributePaths, const VtValue& value);
  */
 Command
 setAttributeValues(const std::map<SdfPath, VtValue>& attributeValues);
+
+/**
+ * @brief Authors shader input values and creates any missing declared inputs in the same undo step.
+ */
+Command
+setShaderInputValues(const QList<SdfPath>& inputPaths, const VtValue& value);
 
 /**
  * @brief Creates one undoable command that clears edit-layer default values.

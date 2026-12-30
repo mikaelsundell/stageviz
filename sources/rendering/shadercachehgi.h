@@ -14,7 +14,7 @@ namespace stageviz {
 
 /**
  * @brief
- * Retains immutable compiled shader functions while forwarding other Hgi resources.
+ * Retains compiled shader functions and idle linked OpenGL programs.
  *
  * Used only by Storm's resource registry. Hydra's task driver must remain the
  * real backend Hgi because platform presentation interop requires its concrete type.
@@ -24,12 +24,14 @@ class ShaderCacheHgi final : public pxr::Hgi {
 public:
     /**
      * @brief
-     * Bounds unused functions; byte accounting includes source and reported native sizes.
+     * Bounds unused shaders and programs using source and reported native sizes.
      */
     struct Limits {
         size_t functions = 256;
         size_t bytes = 64 * 1024 * 1024;
         double idleSeconds = 120;
+        size_t programs = 96;
+        size_t programBytes = 64 * 1024 * 1024;
     };
 
     /**
@@ -46,7 +48,7 @@ public:
 
     /**
      * @brief
-     * Releases all retained shader functions.
+     * Releases all retained shader programs and functions.
      */
     ~ShaderCacheHgi() override;
 
@@ -76,7 +78,7 @@ public:
 
     /**
      * @brief
-     * Evicts unused functions to satisfy age, count and accounted-byte limits.
+     * Evicts unused shaders and programs to satisfy age, count and accounted-byte limits.
      */
     void trim();
 
@@ -172,13 +174,13 @@ public:
 
     /**
      * @brief
-     * Creates a shader program on the backend.
+     * Reuses an idle linked OpenGL program when its shader stages match.
      */
     pxr::HgiShaderProgramHandle CreateShaderProgram(const pxr::HgiShaderProgramDesc& desc) override;
 
     /**
      * @brief
-     * Destroys a shader program through the backend.
+     * Releases a cached program or destroys an uncached backend program.
      */
     void DestroyShaderProgram(pxr::HgiShaderProgramHandle* handle) override;
 

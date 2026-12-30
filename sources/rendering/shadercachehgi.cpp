@@ -13,6 +13,7 @@
 #include <pxr/imaging/hgi/graphicsCmds.h>
 #include <pxr/imaging/hgi/graphicsPipeline.h>
 #include <pxr/imaging/hgi/shaderProgram.h>
+#include <pxr/imaging/hgi/tokens.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -43,7 +44,16 @@ public:
         std::string source, declarations, generated;
         size_t hash = 0, users = 1, bytes = 0;
         uint64_t identity = 0;
+        size_t programs = 0;
         HgiShaderFunctionHandle handle;
+        Clock::time_point used = Clock::now();
+    };
+
+    struct Program {
+        HgiShaderProgramHandle handle;
+        std::vector<Entry*> functions;
+        size_t bytes = 0;
+        bool leased = true;
         Clock::time_point used = Clock::now();
     };
 
@@ -51,7 +61,9 @@ public:
         Hgi* backend;
         Limits limits;
         std::list<Entry> entries;
+        std::list<Program> programs;
         uint64_t hits = 0, misses = 0, evictions = 0;
+        uint64_t programHits = 0, programLinks = 0, programEvictions = 0;
         uint64_t nextIdentity = 0;
     } d;
 
@@ -70,6 +82,8 @@ ShaderCacheHgi::ShaderCacheHgi(Hgi* backend, Limits limits)
 
 ShaderCacheHgi::~ShaderCacheHgi()
 {
+    for (auto& program : p->d.programs)
+        p->d.backend->DestroyShaderProgram(&program.handle);
     for (auto& entry : p->d.entries)
         p->d.backend->DestroyShaderFunction(&entry.handle);
 }
@@ -170,14 +184,36 @@ void
 ShaderCacheHgi::trim()
 {
     const auto now = Clock::now();
+    size_t idlePrograms = 0, programBytes = 0;
+    for (const auto& program : p->d.programs) {
+        if (!program.leased) {
+            ++idlePrograms;
+            programBytes += program.bytes;
+        }
+    }
+    for (auto it = p->d.programs.begin(); it != p->d.programs.end();) {
+        if (!it->leased
+            && (idlePrograms > p->d.limits.programs || programBytes > p->d.limits.programBytes
+                || std::chrono::duration<double>(now - it->used).count() >= p->d.limits.idleSeconds)) {
+            --idlePrograms;
+            programBytes -= it->bytes;
+            p->d.backend->DestroyShaderProgram(&it->handle);
+            for (auto* function : it->functions)
+                --function->programs;
+            it = p->d.programs.erase(it);
+            ++p->d.programEvictions;
+        }
+        else
+            ++it;
+    }
     size_t idle = 0, bytes = 0;
     for (const auto& entry : p->d.entries)
-        if (!entry.users) {
+        if (!entry.users && !entry.programs) {
             ++idle;
             bytes += entry.bytes;
         }
     for (auto it = p->d.entries.begin(); it != p->d.entries.end();) {
-        if (!it->users
+        if (!it->users && !it->programs
             && (idle > p->d.limits.functions || bytes > p->d.limits.bytes
                 || std::chrono::duration<double>(now - it->used).count() >= p->d.limits.idleSeconds)) {
             --idle;
@@ -194,17 +230,28 @@ ShaderCacheHgi::trim()
 VtDictionary
 ShaderCacheHgi::statistics() const
 {
-    size_t idle = 0, bytes = 0;
+    size_t idle = 0, bytes = 0, idlePrograms = 0, programBytes = 0;
     for (const auto& entry : p->d.entries)
-        if (!entry.users) {
+        if (!entry.users && !entry.programs) {
             ++idle;
             bytes += entry.bytes;
         }
+    for (const auto& program : p->d.programs) {
+        if (!program.leased) {
+            ++idlePrograms;
+            programBytes += program.bytes;
+        }
+    }
     return { { "shaderCacheHits", VtValue(p->d.hits) },
              { "shaderCacheCompilations", VtValue(p->d.misses) },
              { "shaderCacheEvictions", VtValue(p->d.evictions) },
              { "shaderCacheIdleFunctions", VtValue(uint64_t(idle)) },
-             { "shaderCacheIdleBytes", VtValue(uint64_t(bytes)) } };
+             { "shaderCacheIdleBytes", VtValue(uint64_t(bytes)) },
+             { "shaderCacheProgramHits", VtValue(p->d.programHits) },
+             { "shaderCacheProgramLinks", VtValue(p->d.programLinks) },
+             { "shaderCacheProgramEvictions", VtValue(p->d.programEvictions) },
+             { "shaderCacheIdlePrograms", VtValue(uint64_t(idlePrograms)) },
+             { "shaderCacheIdleProgramBytes", VtValue(uint64_t(programBytes)) } };
 }
 
 std::vector<uint64_t>
@@ -322,12 +369,65 @@ ShaderCacheHgi::DestroyBuffer(HgiBufferHandle* handle)
 HgiShaderProgramHandle
 ShaderCacheHgi::CreateShaderProgram(const HgiShaderProgramDesc& desc)
 {
-    return p->d.backend->CreateShaderProgram(desc);
+    if (GetAPIName() != HgiTokens->OpenGL || !p->d.limits.programs || desc.shaderFunctions.empty())
+        return p->d.backend->CreateShaderProgram(desc);
+
+    trim();
+    for (auto& program : p->d.programs) {
+        // The GL program owns mutable uniform buffer state. Reuse an idle
+        // program after its previous pipeline releases it.
+        if (!program.leased && program.handle->GetShaderFunctions() == desc.shaderFunctions) {
+            PerfScope reuse("shader_cache.program_reuse");
+            ++p->d.programHits;
+            program.leased = true;
+            return program.handle;
+        }
+    }
+
+    std::vector<Private::Entry*> functions;
+    functions.reserve(desc.shaderFunctions.size());
+    for (const auto& handle : desc.shaderFunctions) {
+        const auto found = std::find_if(p->d.entries.begin(), p->d.entries.end(),
+                                        [&](const auto& entry) { return entry.handle == handle; });
+        if (found == p->d.entries.end())
+            return p->d.backend->CreateShaderProgram(desc);
+        functions.push_back(&*found);
+    }
+
+    HgiShaderProgramHandle handle;
+    {
+        PerfScope link("shader_cache.program_link");
+        ++p->d.programLinks;
+        handle = p->d.backend->CreateShaderProgram(desc);
+    }
+    if (handle && handle->IsValid()) {
+        for (auto* function : functions)
+            ++function->programs;
+        p->d.programs.push_back({ handle, std::move(functions) });
+    }
+    return handle;
 }
 
 void
 ShaderCacheHgi::DestroyShaderProgram(HgiShaderProgramHandle* handle)
 {
+    if (!handle || !*handle)
+        return;
+    for (auto it = p->d.programs.begin(); it != p->d.programs.end(); ++it) {
+        if (it->handle != *handle)
+            continue;
+        it->leased = false;
+        it->used = Clock::now();
+        it->bytes = std::max(size_t(4096), it->handle->GetByteSizeOfResource());
+        // Include pinned functions in the idle program budget. Shared
+        // functions can be charged more than once for a conservative bound.
+        for (const auto* function : it->functions)
+            it->bytes += function->bytes;
+        *handle = {};
+        p->d.programs.splice(p->d.programs.end(), p->d.programs, it);
+        trim();
+        return;
+    }
     p->d.backend->DestroyShaderProgram(handle);
 }
 

@@ -8,6 +8,7 @@
 #include <QList>
 #include <QPointF>
 #include <QRectF>
+#include <pxr/base/gf/camera.h>
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/base/gf/vec4d.h>
 
@@ -75,6 +76,11 @@ public:
     virtual ViewCamera* viewCamera() = 0;
 
     /**
+     * @brief Returns the effective scene or free camera used for drawing and picking.
+     */
+    virtual GfCamera viewportCamera() = 0;
+
+    /**
      * @brief Returns the viewport display settings.
      */
     virtual ViewState* viewState() = 0;
@@ -113,6 +119,11 @@ public:
      * @brief Projects a world point into logical widget coordinates.
      */
     virtual bool projectWorldToScreen(const GfVec3d& world, QPointF& screen) = 0;
+
+    /**
+     * @brief Projects a camera or light guide independently of render clipping.
+     */
+    virtual bool projectGuideToScreen(const GfVec3d& world, QPointF& screen);
 
     /**
      * @brief Schedules an overlay repaint.

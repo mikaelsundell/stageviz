@@ -10,21 +10,26 @@ This document records deliberate boundaries rather than claiming C++ parity.
 | Surface | Python access | Boundary |
 | --- | --- | --- |
 | Module | Application/session/UI/selection/viewport factories, MCP controls and console logging | Embedded module, not a standalone pip package. Injected editor objects are not portable module globals. |
-| Application | Main window, session, UI, queued callable and widget display | No `console()`, `pythonInterpreter()`, `settings()` or `instance()` methods, inherited QApplication interface, or native signals. Use `stageviz.application()` for the singleton. |
+| Application | Main window with its QMainWindow type for docking, session, UI, queued callable and widget display | No `console()`, `pythonInterpreter()`, `settings()` or `instance()` methods, inherited QApplication interface, or native signals. Use `stageviz.application()` for the singleton. |
 | Session | Shared HTTP cache configuration/usage/clear, stage lifecycle, exports, per-layer saves/copies, companion state, edit target, progress, selection, view state, masks and update policy | No independent Python session construction, native signal binding, Python lock object or CommandStack object. File operations return bool. Composition edits use command functions, not removed Session merge methods. |
 | SelectionList | Nine operations/accessors; paths are strings | Direct changes do not create history; signals are not exposed. |
-| ViewState | Background/grid, lighting, materials, overlays, display quality, OCIO view/exposure/gamma and all AO settings | Colors use float RGBA in 0..1. No native signals; state controls the viewport rather than a separately created renderer. |
+| ViewState | Background/grid, lighting, materials, HUD toggles for rendering space, view transform, camera name, filmback/lens and exposure, display quality, OCIO view/exposure/gamma, viewport camera controller, evaluated active camera, shared use of camera exposure settings, and AO | Colors use float RGBA in 0..1. The evaluated camera is a `stageviz.GfCamera` capsule. No native signals. |
 | ViewCamera | Current camera navigation, projection, view presets, lens/gate settings and framing | No independent camera creation. Native `cameraView()` getter is not exposed. `camera()` returns an opaque capsule, not `pxr.Gf.Camera`. Bounds use min/max tuples without an oriented-box transform. |
 | UI | Integer colors, nested enums, icon paths/sizes, axis/gizmo sizes, fonts, snap increments, stylesheet, color space and refresh | No QPixmap-returning `icon()`. Use Qt QIcon with `iconPath()`. Color-space conversion accepts named aliases rather than arbitrary QColorSpace objects. Signals are not exposed. |
 | command | Undo/redo/history queries plus selection, composition/layers, metadata, creation, namespace, properties, transforms/pivots and material connection commands | Python functions dispatch commands and return None; they do not return Command objects or generic transactions. Some commands finish asynchronously. Supported attribute values are a limited subset of VtValue. |
 | Render / ViewportCapture | Weak active-viewport access, prim diagnostics, owned color/object-ID snapshots, and the menu's tiled visible-path scan/collection | No public constructors. `capturePaths(accumulate=True)` shares the menu collection; False is a fresh scan without collection changes. Image snapshots use a separate viewport-resolution scan. Capture requires an initialized supported viewport/graphics context. |
 | RenderEngine | Owned offscreen renderer, stage/size/camera setters, selected settings, file rendering, AOV/Hgi queries | Partial native interface; see below. |
+| HydraRenderer | Static available_renderers(), runtime_info() and set_renderman_preference(version), constructor by registered plugin ID, render_frame(width, height, fit_resolution=False, aov="color", channel="rgb", camera_path="", settings_path="", min_samples=0, max_samples=0, all_aovs=False, background=(0, 0, 0)), save_linear_exr(filename), save_image(filename, display=False), save_aovs(filename, aov=""), sample_pixel(x, y), set_paused(paused), set_renderer_settings(settings), renderer_settings(), available_aovs(), available_channels(), close() | Active USD stage and playhead, viewport camera or explicit authored override, optional USD RenderSettings and RenderMan sample counts, CPU color preview, float AOV and display export, original AOV pixel values and display color. `runtime_info()["max_preview_dimension"]` reports the shared per-axis preview cap. No new constants. |
+
+`command.apply_api_schema` applies a registered single-apply schema through the
+native undo stack. Schema identifiers come from the OpenUSD schema registry.
 
 Module integer constants cover the documented enum inputs; UI additionally
 exposes nested IntEnum classes and member aliases. Constants alias native enum
 values; code should use their names instead of maintaining its own ordinals.
-The shared light icon is available as `UI.IconRole.Light` and the legacy
-`IconLight` module alias; adding it preserves the existing icon enum values.
+The shared light and camera icons are available as `UI.IconRole.Light` and
+`UI.IconRole.Camera`, with the module aliases `IconLight` and `IconCamera`.
+Dock title bar icons use `UI.IconRole.Close` and `UI.IconRole.Undock`.
 
 `command.make_editable_paths` exposes undoable native-instance conversion for
 instance roots and proxy selections, retaining references and exact selection.
@@ -44,7 +49,19 @@ loaders. Other non-regular local inputs raise `OSError`.
 
 `command.assign_material` shares the Material Editor and viewport assignment
 workflow. Proxy children promote to the closest non-proxy ancestor and receive
-that instance's shared direct binding. Geometry remains instanced.
+that instance's shared direct binding. Geometry remains instanced. The optional
+third positional argument selects `default`, `preview` or `full`.
+
+`command.set_stage_meters_per_unit`, `command.set_stage_time_codes_per_second`
+and `command.set_stage_time_code_range` share the Stage property editor's
+undoable editing paths for units, time-code rate and playback range.
+
+`ViewState.materialPurpose` and `ViewState.setMaterialPurpose` control the Storm
+viewport. `ViewState.iprMaterialPurpose` and `ViewState.setIprMaterialPurpose`
+control the separately saved IPR selection. `HydraRenderer.set_purposes` applies
+independent material and geometry choices to a preview renderer. These methods
+use `default`, `preview`, and `full` as the material purpose tokens
+and add no Python constants.
 
 `command.set_attribute_values` accepts either paths plus one shared value or a
 mapping of paths to separate complete values. Component edits are resolved by
@@ -58,6 +75,9 @@ binding specs without custom metadata. Generic opinion clearing retains its over
 `command.update_layer` reloads a selected layer or batch from disk with undoable
 content snapshots; redo uses the captured content. It does not reload the stage
 or unselected sublayers.
+
+`command.set_rendering_color_space` shares the Render menu's undoable USD
+RenderSettings edit. It accepts the supported working-space tokens as strings.
 
 ## Native command factories without direct Python equivalents
 
@@ -126,6 +146,8 @@ visible instance IDs to selectable USD proxy paths in the unmasked view.
 
 `stage()`/`auxiliary()` obtain a stage through normal locked access, but the
 returned USD object's later operations are not protected by a Python lock.
+`stage()` and `primsUpdate()` let Python USD notice callbacks finish while
+waiting for the native stage lock.
 `stageUnsafe()`/`auxiliaryUnsafe()` assume native locking by the caller;
 `stageLock()`/`auxiliaryLock()` expose addresses, not usable context managers.
 Do not author concurrently with command workers.

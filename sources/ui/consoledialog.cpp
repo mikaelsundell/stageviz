@@ -203,10 +203,10 @@ ConsoleDialogPrivate::showLogContextMenu(const QPoint& pos)
     QAction* findAction = menu->addAction("Find");
     connect(findAction, &QAction::triggered, this, [this]() { focusFind(); });
 
-    QAction* findNextAction = menu->addAction("Find Next");
+    QAction* findNextAction = menu->addAction("Find next");
     connect(findNextAction, &QAction::triggered, this, [this]() { findNext(); });
 
-    QAction* findPreviousAction = menu->addAction("Find Previous");
+    QAction* findPreviousAction = menu->addAction("Find previous");
     connect(findPreviousAction, &QAction::triggered, this, [this]() { findPrevious(); });
 
     menu->addSeparator();

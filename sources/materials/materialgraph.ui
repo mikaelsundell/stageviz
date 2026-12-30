@@ -57,6 +57,13 @@
        <number>0</number>
       </property>
       <item>
+       <widget class="QComboBox" name="network">
+        <property name="toolTip">
+         <string>Show the nodes feeding a material surface output</string>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QLineEdit" name="filter">
         <property name="placeholderText">
          <string>Filter nodes...</string>

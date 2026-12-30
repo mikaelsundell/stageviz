@@ -5,6 +5,7 @@
 #include "application.h"
 #include "console.h"
 #include "httpresolver.h"
+#include "hydraplugins.h"
 #include "mcp/mcpserver.h"
 #include "os.h"
 #include "pythoninterpreter.h"
@@ -15,6 +16,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFileOpenEvent>
+#include <QIcon>
 #include <QPointer>
 #include <QSettings>
 #include <QStandardPaths>
@@ -26,6 +28,7 @@
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace stageviz {
+
 class ApplicationPrivate {
 public:
     ApplicationPrivate();
@@ -68,17 +71,24 @@ ApplicationPrivate::init()
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, path);
     }
     QStringList pluginDirs;
+#if DEPLOY_BUILD && defined(__APPLE__)
+    const QString pluginUsdDir = os::getApplicationPath() + "/PlugIns/usd";
+#elif DEPLOY_BUILD || defined(Q_OS_WIN)
+    const QString pluginUsdDir = os::getApplicationPath() + "/plugin/usd";
+#endif
+#if DEPLOY_BUILD || defined(Q_OS_WIN)
+    const auto rendererPluginDir = initHydraPlugins(QDir(pluginUsdDir + "/..").absolutePath());
+    if (!rendererPluginDir.isEmpty())
+        pluginDirs << rendererPluginDir;
+    if (QDir(pluginUsdDir).exists())
+        pluginDirs << pluginUsdDir << pluginUsdDir + "/*/plugInfo.json";
+#endif
 #if DEPLOY_BUILD
 #    ifdef __APPLE__
-    const QString pluginUsdDir = os::getApplicationPath() + "/PlugIns/usd";
     const QString usdDir = os::getApplicationPath() + "/Frameworks/usd";
 #    else
-    const QString pluginUsdDir = os::getApplicationPath() + "/plugin/usd";
     const QString usdDir = os::getApplicationPath() + "/usd";
 #    endif
-    if (QDir(pluginUsdDir).exists())
-        pluginDirs << pluginUsdDir;
-
     if (QDir(usdDir).exists())
         pluginDirs << usdDir;
 
@@ -127,6 +137,7 @@ ApplicationPrivate::init()
     d.session.reset(new Session());
     d.settings.reset(new Settings());
     d.ui.reset(new UI());
+    QApplication::setWindowIcon(QIcon(d.ui->iconPath(UI::IconRole::Application)));
     d.pythonInterpreter.reset(new PythonInterpreter());
     d.mcpServer.reset(new McpServer());
 }

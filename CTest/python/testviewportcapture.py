@@ -411,7 +411,7 @@ class ViewportCaptureTest(_base["ViewportTest"]):
         assert set(session.paths()) == {"/Plane", "/Sphere"}
 
         QtCore, _, QtTest, QtWidgets = tb.qt()
-        expected_menu = ["All", None, "Geometry", None, "Material", "Mesh", "Sphere", "Xform", None, "Untyped"]
+        expected_menu = ["All", None, "Geometry", "Material", "Mesh", "Sphere", "Xform", None, "Untyped"]
         widgets = tb.all_widgets()
         edit_menu = next(widget for widget in widgets if widget.objectName() == "menuEdit")
         entries = [action.text() for action in edit_menu.actions()]
@@ -423,7 +423,8 @@ class ViewportCaptureTest(_base["ViewportTest"]):
             assert isinstance(menu, QtWidgets.QMenu)
             for _ in range(2):
                 menu.aboutToShow.emit()
-                assert [None if row.isSeparator() else row.text() for row in menu.actions()] == expected_menu
+                actual_menu = [None if row.isSeparator() else row.text() for row in menu.actions()]
+                assert actual_menu == expected_menu, (operation, actual_menu)
 
         action("editSelectAllType_Mesh")
         assert list(session.paths()) == ["/Plane"]

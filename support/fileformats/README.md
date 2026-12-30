@@ -3,7 +3,8 @@
 A runnable, dependency-free Stageviz loader/saver example. It uses the bundled
 OpenUSD and Qt modules. Keep this folder intact, including `objoptions.ui`.
 
-Add the repository's **support directory** to Python's module path, then register:
+Add the **support directory** from the deployment or source checkout to
+Python's module path, then register the adapter.
 
 ```python
 import sys

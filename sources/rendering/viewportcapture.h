@@ -8,12 +8,21 @@
 #include <QList>
 #include <QSize>
 #include <cstdint>
+#include <pxr/base/gf/vec4f.h>
 #include <pxr/usd/sdf/path.h>
 #include <vector>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace stageviz {
+
+/**
+ * @brief Scene-linear RGBA and display RGB sampled from the same viewport frame.
+ */
+struct ViewportColorSample {
+    GfVec4f linear = GfVec4f(0.0f);
+    QColor display;
+};
 
 /**
  * @brief Owned object-ID image and USD path lookup for a single viewport frame.

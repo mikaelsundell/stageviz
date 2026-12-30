@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ui version="4.0">
  <class>PythonDialog</class>
- <widget class="QDialog" name="PythonDialog">
+ <widget class="QWidget" name="PythonDialog">
   <property name="geometry">
    <rect>
     <x>0</x>
@@ -9,6 +9,12 @@
     <width>800</width>
     <height>599</height>
    </rect>
+  </property>
+  <property name="minimumSize">
+   <size>
+    <width>480</width>
+    <height>400</height>
+   </size>
   </property>
   <property name="windowTitle">
    <string>Python</string>
@@ -66,9 +72,6 @@
        <widget class="QToolButton" name="run">
         <property name="text">
          <string>...</string>
-        </property>
-        <property name="shortcut">
-         <string>Ctrl+Return</string>
         </property>
        </widget>
       </item>

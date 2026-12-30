@@ -52,6 +52,9 @@
       </property>
       <item>
        <widget class="QLineEdit" name="filter">
+        <property name="toolTip">
+         <string>Filter materials</string>
+        </property>
         <property name="placeholderText">
          <string>Filter materials...</string>
         </property>

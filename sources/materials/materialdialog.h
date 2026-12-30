@@ -5,8 +5,8 @@
 #pragma once
 
 #include "stageviz.h"
-#include <QDialog>
 #include <QScopedPointer>
+#include <QWidget>
 
 namespace stageviz {
 
@@ -20,7 +20,7 @@ class MaterialDialogPrivate;
  * the current Stageviz Session, and the command stack. Presentation and swatch
  * rendering details remain delegated to the corresponding classes.
  */
-class MaterialDialog : public QDialog {
+class MaterialDialog : public QWidget {
     Q_OBJECT
 public:
     /**

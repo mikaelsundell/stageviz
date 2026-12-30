@@ -47,4 +47,12 @@ addPyViewCameraType(PyObject* module);
 PyObject*
 createPyViewCamera(ViewCamera* camera);
 
+/**
+ * @brief Creates a Python capsule with a copy of the evaluated camera.
+ *
+ * @return New reference or nullptr on failure.
+ */
+PyObject*
+createGfCameraCapsule(const GfCamera& camera);
+
 }  // namespace stageviz::python

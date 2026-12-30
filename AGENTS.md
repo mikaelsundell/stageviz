@@ -11,6 +11,14 @@ consistent with the existing architecture.
   and format whole files, not only edited lines. Before finishing a change,
   verify formatting with `clang-format --dry-run --Werror` on those files.
 
+## Keyboard shortcuts and gestures
+
+- Update [the shortcut reference](docs/keyboard-shortcuts.md) whenever adding,
+  changing, or removing a shortcut or modifier gesture. Include focus-specific
+  bindings, shortcuts assigned in code, and mouse or trackpad modifiers.
+- For a shortcut audit, check Designer action definitions, C++ and Python
+  shortcut registrations, and event handlers in both the app and bundled tools.
+
 ## Python scripts, bindings and documentation
 
 - Before writing, reviewing or explaining Stageviz Python, read
@@ -199,6 +207,37 @@ consistent with the existing architecture.
   a `QCoreApplication` wrapper.
 - Run the focused build and regression cases relevant to the change, then
   report exactly what was and was not verified.
+
+## Rendering color management
+
+- Read the stage working space from its active USD RenderSettings
+  `renderingColorSpace`. New stages default to Linear Rec.709. Use the undoable
+  Render → Rendering space command to author `lin_rec709_scene` or
+  `lin_ap1_scene` in the root layer. Preserve authored materials, source tags,
+  and other RenderSettings values.
+- Convert tagged color inputs from their composed source space. Untagged RGB
+  uses the working space and keeps its numbers when that space changes. Inherit
+  clears the local tag override and can expose a weaker or inherited tag. Keep
+  raw data maps out of color transforms. MaterialX file inputs use attribute
+  `colorSpace` metadata. USD Preview Surface's `UsdUVTexture` also has a
+  separate `inputs:sourceColorSpace` control for encoding and raw reads.
+- Use the renderer's actual linear framebuffer space as the OCIO input and
+  preserve it in float EXR metadata. Exposure, gamma, and the view transform
+  are presentation settings. Verify live Storm edits and undo/redo on the same
+  stage. Verify RenderMan IPR convergence and float output after a space change.
+- Keep the OpenUSD 25.11 renderer patches application-neutral. Stageviz reads
+  their `supportsUsdRenderingColorSpace` capability and handles the viewport
+  display and IPR lifecycle in the application.
+- For HDRI checks, compare a tagged EXR against a preconverted control and
+  check attribute, dome and parent tag precedence. RIS supports conversion of
+  native Pixar .tex domes. For XPU use a tagged EXR or a native .tex already in
+  the working space. Reopen IPR after changing an inherited dome source tag.
+- Keep active RenderSettings in the viewport's isolation population. On OpenUSD
+  25.11, rebind active settings when the working-space token changes in place
+  so Storm refreshes cached color inputs before the next frame.
+- Windows tests cover Storm on OpenGL and Vulkan and RenderMan 28 RIS and XPU
+  in the Release runtime. Keep native Metal results separate and use synthetic
+  fixtures for any pixel comparisons or screenshots.
 
 ## Commit messages
 

@@ -243,7 +243,7 @@ class MaterialAssignmentTest:
         assert observed and not errors, errors
         assert tb.wait_for_commands()
 
-    def material_menu(self, material, label):
+    def material_menu(self, material, label, submenu=None):
         dialog = self.dialog()
         icons = dialog.findChild(QtWidgets.QAbstractItemView, 'icons')
         assert tb.wait_until(lambda: icons.model().rowCount() == 3)
@@ -255,11 +255,11 @@ class MaterialAssignmentTest:
                                       | QtCore.QItemSelectionModel.SelectionFlag.Rows)
         tb.process_events(50)
         assert icons.currentIndex().data() == material
-        self.menu(icons.viewport(), icons.visualRect(icons.currentIndex()).center(), label, keyboard=True)
+        self.menu(icons.viewport(), icons.visualRect(icons.currentIndex()).center(), label, submenu=submenu, keyboard=True)
 
     def ui(self):
         self.command(stageviz.command.select_paths, [self.a])
-        self.material_menu('Blue', 'Assign')
+        self.material_menu('Blue', 'Default', submenu='Assign')
         self.expected.update({self.left: 'Blue', self.right: 'Blue'})
         self.snapshot('editor-parent-assign')
         self.material_menu('Blue', 'Select')
@@ -350,6 +350,59 @@ class MaterialAssignmentTest:
         stageviz.command.clear()
         print('Material assignment artifacts:', self.directory)
 
+    def layer_refresh(self):
+        dock = self.dialog()
+        icons = dock.findChild(QtWidgets.QAbstractItemView, 'icons')
+        viewer = tb.viewer()
+        areas = QtCore.Qt.DockWidgetArea
+        was_floating = dock.isFloating()
+        assert viewer.findChild(QtWidgets.QMenu, 'materialEditorDock') is None
+        for side, area in [('left', areas.LeftDockWidgetArea), ('right', areas.RightDockWidgetArea)]:
+            viewer.addDockWidget(area, dock)
+            dock.setFloating(False)
+            dock.show()
+            assert not dock.isFloating() and viewer.dockWidgetArea(dock) == area
+            tb.process_events(40)
+            close = dock.findChild(QtWidgets.QAbstractButton, 'qt_dockwidget_closebutton')
+            assert close.isVisible() and close.geometry().center().x() < dock.width() // 2
+            picture = dock.grab()
+            assert picture.save(str(self.directory / f'material-dock-{side}.png'))
+            image = picture.toImage()
+            ratio = picture.devicePixelRatio()
+            button = close.geometry()
+            pixels = {(x, y): image.pixelColor(x, y).lightness()
+                      for y in range(round(button.top() * ratio), round((button.bottom() + 1) * ratio))
+                      for x in range(round(button.left() * ratio), round((button.right() + 1) * ratio))}
+            bright = [(x, y) for (x, y), lightness in pixels.items() if lightness >= 150]
+            # The Close artwork has transparent padding, and Qt scales it at the current DPI.
+            assert len({x for x, _ in bright}) > 1 and len({y for _, y in bright}) > 1, (area, ratio, bright)
+            assert max(pixels.values()) - min(pixels.values()) >= 70, (area, ratio)
+            close.click()
+            assert not dock.isVisible()
+        dock.setFloating(was_floating)
+        dock.show()
+
+        filename = str(self.directory / 'extra-material.usda')
+        layer = Usd.Stage.CreateNew(filename)
+        material = UsdShade.Material.Define(layer, '/Materials/LayerMaterial')
+        shader = UsdShade.Shader.Define(layer, '/Materials/LayerMaterial/Shader')
+        shader.CreateIdAttr('UsdPreviewSurface')
+        material.CreateSurfaceOutput().ConnectToSource(shader.CreateOutput('surface', Sdf.ValueTypeNames.Token))
+        assert layer.GetRootLayer().Save()
+        layer = None
+
+        def materials():
+            return {icons.model().index(row, 0).data() for row in range(icons.model().rowCount())}
+
+        original = materials()
+        self.command(stageviz.command.add_sublayer, filename)
+        assert self.session.stage().GetPrimAtPath('/Materials/LayerMaterial')
+        assert tb.wait_until(lambda: materials() == original | {'LayerMaterial'})
+        self.command(stageviz.command.undo)
+        assert tb.wait_until(lambda: materials() == original)
+        self.command(stageviz.command.redo)
+        assert tb.wait_until(lambda: materials() == original | {'LayerMaterial'})
+
 
 def run(disposable=False):
     test = MaterialAssignmentTest(disposable=disposable)
@@ -358,5 +411,6 @@ def run(disposable=False):
         test.api()
         test.ui()
         test.drop()
+        test.layer_refresh()
     finally:
         test.cleanup()

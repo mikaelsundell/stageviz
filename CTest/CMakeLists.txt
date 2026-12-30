@@ -28,6 +28,15 @@ set_tests_properties(stageviz.python_documentation stageviz.python_documentation
     TIMEOUT 30
 )
 
+add_test(
+    NAME stageviz.renderman_preflight
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test_renderman_preflight.py"
+)
+set_tests_properties(stageviz.renderman_preflight PROPERTIES
+    LABELS "python;regression"
+    TIMEOUT 30
+)
+
 # Reuse the application's sources and dependency settings so Session and its
 # collaborators are tested without replacing them with test doubles. This
 # executable has a QCoreApplication entry point and does not initialize Python.
@@ -74,6 +83,7 @@ foreach(case IN ITEMS
     progressive_material_bindings_api
     render_material_color_spaces_api
     render_scene_index_removal
+    hydra_renderer_discovery
     save_twice_usda
     save_twice_usdc
     save_failure
@@ -205,7 +215,6 @@ add_custom_target(stageviz_test_resources
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${PROJECT_SOURCE_DIR}/resources/Render.glslfx"
         "${PROJECT_SOURCE_DIR}/resources/SceneId.glslfx"
-        "${PROJECT_SOURCE_DIR}/resources/SelectionId.glslfx"
         "$<TARGET_FILE_DIR:stageviz_regressions>/resources"
     VERBATIM
 )
@@ -237,10 +246,12 @@ foreach(case IN ITEMS
     outliner_purpose_filter_api
     rich_tooltips_api
     viewport_lights_api
+    viewport_scene_camera_api
     viewport_transform_lead_frame_api
     viewport_gizmo_affine_frame_api
     viewport_transform_isolated_parent_api
     property_matrix_summary_api
+    property_refresh_layout_api
     viewer_multi_file_drop_api
     viewer_directory_drop_api
     composition_batch_python_api
@@ -252,6 +263,7 @@ foreach(case IN ITEMS
     viewport_transform_planes_api
     viewport_transform_individual_scale_api
     viewport_gizmo_default_frame_api
+    viewport_look_through_gizmo_api
     viewport_gizmo_clipping_api
     viewport_transform_selection_refresh_api
     transform_operation_applied_api
@@ -276,6 +288,7 @@ foreach(case IN ITEMS
     render_coincident_selection_api
     render_color_management_gl_api
     render_color_management_api
+    render_cpu_display_image_api
     render_display_mode_warmup_api
     renderengine_hdri_api
     material_browser_api

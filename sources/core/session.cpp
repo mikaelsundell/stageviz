@@ -46,6 +46,7 @@
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/fileFormat.h>
 #include <pxr/usd/sdf/layerUtils.h>
+#include <pxr/usd/sdf/types.h>
 #include <pxr/usd/sdf/usdFileFormat.h>
 #include <pxr/usd/usd/editTarget.h>
 #include <pxr/usd/usd/notice.h>
@@ -53,6 +54,7 @@
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/stageLoadRules.h>
 #include <pxr/usd/usdGeom/bboxCache.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/imageable.h>
 #include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdGeom/xform.h>
@@ -343,7 +345,8 @@ SessionPrivate::init()
     d.commandStack.reset(new CommandStack());
     d.selectionList.reset(new SelectionList());
     d.viewState.reset(new ViewState());
-    QObject::connect(d.viewState->camera(), &ViewCamera::cameraChanged, d.session, [this]() { markStateDirty(); });
+    QObject::connect(d.viewState->viewCamera(), &ViewCamera::cameraChanged, d.session, [this]() { markStateDirty(); });
+    QObject::connect(d.viewState.data(), &ViewState::cameraPathChanged, d.session, [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::backgroundColorChanged, d.session, [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::gridColorChanged, d.session, [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::gridEnabledChanged, d.session, [this]() { markStateDirty(); });
@@ -361,6 +364,8 @@ SessionPrivate::init()
     QObject::connect(d.viewState.data(), &ViewState::sceneLightsEnabledChanged, d.session,
                      [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::purposesChanged, d.session, [this]() { markStateDirty(); });
+    QObject::connect(d.viewState.data(), &ViewState::iprMaterialPurposeChanged, d.session,
+                     [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::sceneMaterialsEnabledChanged, d.session,
                      [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::doubleSidedModeChanged, d.session, [this]() { markStateDirty(); });
@@ -373,6 +378,16 @@ SessionPrivate::init()
     QObject::connect(d.viewState.data(), &ViewState::performanceStatsEnabledChanged, d.session,
                      [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::cameraAxisEnabledChanged, d.session,
+                     [this]() { markStateDirty(); });
+    QObject::connect(d.viewState.data(), &ViewState::renderingSpaceVisibleChanged, d.session,
+                     [this]() { markStateDirty(); });
+    QObject::connect(d.viewState.data(), &ViewState::viewTransformVisibleChanged, d.session,
+                     [this]() { markStateDirty(); });
+    QObject::connect(d.viewState.data(), &ViewState::cameraNameEnabledChanged, d.session,
+                     [this]() { markStateDirty(); });
+    QObject::connect(d.viewState.data(), &ViewState::cameraFilmbackLensEnabledChanged, d.session,
+                     [this]() { markStateDirty(); });
+    QObject::connect(d.viewState.data(), &ViewState::cameraExposureEnabledChanged, d.session,
                      [this]() { markStateDirty(); });
     QObject::connect(d.viewState.data(), &ViewState::ambientOcclusionEnabledChanged, d.session,
                      [this]() { markStateDirty(); });
@@ -424,8 +439,8 @@ SessionPrivate::initStage()
         d.bbox = bbox;
         d.pendingNotices.entries.clear();
     }
-    if (d.viewState && d.viewState->camera()) {
-        ViewCamera* camera = d.viewState->camera();
+    if (d.viewState && d.viewState->viewCamera()) {
+        ViewCamera* camera = d.viewState->viewCamera();
         camera->setBoundingBox(bbox);
         camera->setCameraUp(up == Session::StageUp::Y ? ViewCamera::Y : ViewCamera::Z);
         camera->resetView();
@@ -1587,8 +1602,8 @@ SessionPrivate::loadState(const QString& filename)
         Q_EMIT d.session->layerMutingChanged(newlyMutedLayers, newlyUnmutedLayers);
     d.bboxDirty.store(true);
     const GfBBox3d bbox = boundingBox();
-    if (d.viewState && d.viewState->camera()) {
-        ViewCamera* camera = d.viewState->camera();
+    if (d.viewState && d.viewState->viewCamera()) {
+        ViewCamera* camera = d.viewState->viewCamera();
         camera->setBoundingBox(bbox);
         if (!cameraObject.isEmpty()) {
             if (cameraObject.contains("aspectRatio"))
@@ -1805,6 +1820,15 @@ SessionPrivate::loadState(const QString& filename)
                     d.viewState->setComplexityLevel(ViewState::VeryHigh);
             }
             d.viewState->setExposure(float(viewStateObject.value("exposure").toDouble(0.0)));
+            if (viewStateObject.contains("cameraSettingsEnabled")) {
+                d.viewState->setCameraSettingsEnabled(viewStateObject.value("cameraSettingsEnabled").toBool());
+                d.viewState->setCameraExposureEnabled(
+                    viewStateObject.value("cameraExposureEnabled").toBool(d.viewState->cameraExposureEnabled()));
+            }
+            else {
+                // Older files used this key for applying exposure.
+                d.viewState->setCameraSettingsEnabled(viewStateObject.value("cameraExposureEnabled").toBool());
+            }
             d.viewState->setGamma(float(viewStateObject.value("gamma").toDouble(1.0)));
             d.viewState->setColorView(viewStateObject.value("colorView").toString(QStringLiteral("Un-tone-mapped")));
             if (viewStateObject.contains("rendererAov"))
@@ -1818,7 +1842,37 @@ SessionPrivate::loadState(const QString& filename)
             if (viewStateObject.contains("cameraAxisEnabled"))
                 d.viewState->setCameraAxisEnabled(
                     viewStateObject.value("cameraAxisEnabled").toBool(d.viewState->cameraAxisEnabled()));
+            if (viewStateObject.contains("renderingSpaceVisible"))
+                d.viewState->setRenderingSpaceVisible(
+                    viewStateObject.value("renderingSpaceVisible").toBool(d.viewState->renderingSpaceVisible()));
+            if (viewStateObject.contains("viewTransformVisible"))
+                d.viewState->setViewTransformVisible(
+                    viewStateObject.value("viewTransformVisible").toBool(d.viewState->viewTransformVisible()));
+            if (viewStateObject.contains("cameraNameEnabled"))
+                d.viewState->setCameraNameEnabled(
+                    viewStateObject.value("cameraNameEnabled").toBool(d.viewState->cameraNameEnabled()));
+            if (viewStateObject.contains("cameraDetailsEnabled") || viewStateObject.contains("cameraNameEnabled"))
+                d.viewState->setCameraFilmbackLensEnabled(
+                    viewStateObject.value("cameraDetailsEnabled").toBool(d.viewState->cameraNameEnabled()));
         }
+    }
+    if (d.viewState) {
+        SdfPath cameraPath;
+        const auto text = qt::QStringToString(viewStateObject.value("cameraPath").toString());
+        if (!text.empty() && SdfPath::IsValidPathString(text)) {
+            const SdfPath path(text);
+            READ_LOCKER(locker, &d.stageLock, "stageLock");
+            if (path.IsAbsolutePath() && path.IsPrimPath() && d.stage) {
+                const auto prim = d.stage->GetPrimAtPath(path);
+                if (prim && prim.IsA<UsdGeomCamera>())
+                    cameraPath = path;
+            }
+        }
+        d.viewState->setCameraPath(cameraPath);
+        d.viewState->setMaterialPurpose(parseMaterialPurpose(viewStateObject.value("materialPurpose").toString())
+                                            .value_or(MaterialPurpose::Preview));
+        d.viewState->setIprMaterialPurpose(parseMaterialPurpose(viewStateObject.value("iprMaterialPurpose").toString())
+                                               .value_or(MaterialPurpose::Full));
     }
     Q_EMIT d.session->boundingBoxChanged(bbox);
     return true;
@@ -1914,8 +1968,8 @@ SessionPrivate::saveState(const QString& filename, bool markSaved, const QString
     root["mutedLayers"] = mutedLayers;
     root["lockedLayers"] = lockedLayers;
     root["editLayer"] = editLayer;
-    if (d.viewState && d.viewState->camera()) {
-        ViewCamera* camera = d.viewState->camera();
+    if (d.viewState && d.viewState->viewCamera()) {
+        ViewCamera* camera = d.viewState->viewCamera();
         auto cameraUp = [](ViewCamera::CameraUp value) {
             switch (value) {
             case ViewCamera::X: return QStringLiteral("X");
@@ -2011,6 +2065,7 @@ SessionPrivate::saveState(const QString& filename, bool markSaved, const QString
             cameraObject["orthographicHeight"] = camera->camera().GetVerticalAperture() / 10.0;
         root["viewCamera"] = cameraObject;
         QJsonObject viewStateObject;
+        viewStateObject["cameraPath"] = qt::SdfPathToQString(d.viewState->cameraPath());
         viewStateObject["backgroundColor"] = d.viewState->backgroundColor().name(QColor::HexArgb);
         viewStateObject["gridColor"] = d.viewState->gridColor().name(QColor::HexArgb);
         viewStateObject["gridEnabled"] = d.viewState->gridEnabled();
@@ -2025,6 +2080,8 @@ SessionPrivate::saveState(const QString& filename, bool markSaved, const QString
         viewStateObject["showGuides"] = d.viewState->showGuides();
         viewStateObject["showProxy"] = d.viewState->showProxy();
         viewStateObject["showRender"] = d.viewState->showRender();
+        viewStateObject["materialPurpose"] = materialPurposeName(d.viewState->materialPurpose());
+        viewStateObject["iprMaterialPurpose"] = materialPurposeName(d.viewState->iprMaterialPurpose());
         viewStateObject["doubleSidedMode"] = doubleSidedMode(d.viewState->doubleSidedMode());
         viewStateObject["renderMode"] = renderMode(d.viewState->renderMode());
         viewStateObject["complexityLevel"] = complexityLevel(d.viewState->complexityLevel());
@@ -2032,9 +2089,15 @@ SessionPrivate::saveState(const QString& filename, bool markSaved, const QString
         viewStateObject["sceneStatsEnabled"] = d.viewState->sceneStatsEnabled();
         viewStateObject["performanceStatsEnabled"] = d.viewState->performanceStatsEnabled();
         viewStateObject["exposure"] = d.viewState->exposure();
+        viewStateObject["cameraSettingsEnabled"] = d.viewState->cameraSettingsEnabled();
+        viewStateObject["cameraExposureEnabled"] = d.viewState->cameraExposureEnabled();
         viewStateObject["gamma"] = d.viewState->gamma();
         viewStateObject["colorView"] = d.viewState->colorView();
         viewStateObject["cameraAxisEnabled"] = d.viewState->cameraAxisEnabled();
+        viewStateObject["renderingSpaceVisible"] = d.viewState->renderingSpaceVisible();
+        viewStateObject["viewTransformVisible"] = d.viewState->viewTransformVisible();
+        viewStateObject["cameraNameEnabled"] = d.viewState->cameraNameEnabled();
+        viewStateObject["cameraDetailsEnabled"] = d.viewState->cameraFilmbackLensEnabled();
         viewStateObject["ambientOcclusionEnabled"] = d.viewState->ambientOcclusionEnabled();
         viewStateObject["ambientOcclusionContactAmount"] = d.viewState->ambientOcclusionContactAmount();
         viewStateObject["ambientOcclusionContactRadius"] = d.viewState->ambientOcclusionContactRadius();
@@ -2124,6 +2187,11 @@ SessionPrivate::close()
     }
     d.commandStack->clear();
     d.selectionList->clear();
+    if (d.viewState) {
+        d.viewState->setCameraPath({});
+        d.viewState->setMaterialPurpose(MaterialPurpose::Preview);
+        d.viewState->setIprMaterialPurpose(MaterialPurpose::Full);
+    }
     updateStage();
     return true;
 }
@@ -2208,8 +2276,8 @@ SessionPrivate::setPayloads(const QList<SdfPath>& paths, bool loaded)
     markStateDirty();
     d.bboxDirty.store(true);
     const GfBBox3d bbox = boundingBox();
-    if (d.viewState && d.viewState->camera())
-        d.viewState->camera()->setBoundingBox(bbox);
+    if (d.viewState && d.viewState->viewCamera())
+        d.viewState->viewCamera()->setBoundingBox(bbox);
 
     Q_EMIT d.session->boundingBoxChanged(bbox);
 }
@@ -2256,8 +2324,8 @@ SessionPrivate::setStageUp(Session::StageUp stageUp)
         WRITE_LOCKER(locker, &d.stageLock, "stageLock");
         d.bbox = bbox;
     }
-    if (d.viewState && d.viewState->camera()) {
-        ViewCamera* camera = d.viewState->camera();
+    if (d.viewState && d.viewState->viewCamera()) {
+        ViewCamera* camera = d.viewState->viewCamera();
         camera->setBoundingBox(bbox);
     }
     syncStageUp();
@@ -2269,8 +2337,8 @@ SessionPrivate::syncStageUp()
 {
     const Session::StageUp up = stageUp();
     d.publishedStageUp = up;
-    if (d.viewState && d.viewState->camera())
-        d.viewState->camera()->setCameraUp(up == Session::StageUp::Y ? ViewCamera::Y : ViewCamera::Z);
+    if (d.viewState && d.viewState->viewCamera())
+        d.viewState->viewCamera()->setCameraUp(up == Session::StageUp::Y ? ViewCamera::Y : ViewCamera::Z);
     Q_EMIT d.session->stageUpChanged(up);
 }
 

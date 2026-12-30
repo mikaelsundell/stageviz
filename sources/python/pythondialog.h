@@ -5,7 +5,7 @@
 #pragma once
 
 #include "stageviz.h"
-#include <QDialog>
+#include <QWidget>
 #include <pxr/usd/usd/stage.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -26,7 +26,7 @@ class PythonDialogPrivate;
  * The view is intended for scripting, automation, and development
  * of custom tools operating on the current session and USD stage.
  */
-class PythonDialog : public QDialog {
+class PythonDialog : public QWidget {
     Q_OBJECT
 public:
     /**

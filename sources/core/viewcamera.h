@@ -177,6 +177,11 @@ public:
     GfCamera camera() const;
 
     /**
+     * @brief Changes projection while preserving the gate at the focus distance.
+     */
+    static void conformProjection(GfCamera& camera, GfCamera::Projection projection, double focusDistance);
+
+    /**
      * @}
      */
 
@@ -188,20 +193,24 @@ public:
      */
 
     /**
-     * @brief Returns the output camera aspect ratio.
+     * @brief Returns the aspect ratio shown by the viewport framing controls.
      *
-     * When aspect-ratio locking is disabled the viewport updates this value to
-     * match the widget. When locked, the viewport renders a centered camera
-     * gate using this ratio.
+     * Returns the widget ratio in Automatic mode and the configured crop ratio
+     * when locked. A standalone camera returns its configured projection ratio.
      */
     double aspectRatio() const;
 
     /**
-     * @brief Sets the output camera aspect ratio.
+     * @brief Sets the crop ratio for an attached viewport, or the projection ratio for a standalone camera.
      *
      * @param aspectRatio Width divided by height.
      */
     void setAspectRatio(double aspectRatio);
+
+    /**
+     * @brief Sets the widget ratio used for the free camera's projection independently of the crop.
+     */
+    void setViewportAspectRatio(double aspectRatio);
 
     /**
      * @brief Returns whether the camera aspect ratio is locked.
@@ -209,10 +218,10 @@ public:
     bool aspectRatioLocked() const;
 
     /**
-     * @brief Enables or disables output aspect-ratio locking.
+     * @brief Enables or disables the fixed viewport crop.
      *
-     * When enabled, ViewportWidget preserves aspectRatio() while resizing and
-     * renders into a centered camera gate.
+     * When enabled, the viewport draws a centered frame at aspectRatio() over
+     * the existing image.
      *
      * @param locked True to preserve the configured output aspect ratio.
      */
@@ -254,6 +263,15 @@ public:
      */
     ProjectionMode projectionMode() const;
 
+    /**
+     * @brief Switches to a camera view preset.
+     *
+     * Top, front, and side views use orthographic projection and align with
+     * the camera's up axis. Switching projections preserves the focus point
+     * and viewing scale at that point.
+     *
+     * @param preset View to activate.
+     */
     void setCameraView(CameraView preset);
 
     /**
@@ -371,6 +389,11 @@ public:
      * Falls back to the framing range before document bounds have been supplied.
      */
     GfRange3d clippingSceneRange() const;
+
+    /**
+     * @brief Returns the temporary world-space bounds of an active transform preview.
+     */
+    GfRange3d clippingPreviewRange() const;
 
     /**
      * @brief Includes temporary transform-preview bounds in adaptive clipping.

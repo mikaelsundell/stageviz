@@ -5,6 +5,7 @@
 #include "bboxutils.h"
 #include "changesdialog.h"
 #include "colormanagement.h"
+#include "commandcamera.h"
 #include "commandlayer.h"
 #include "commandlight.h"
 #include "commandmaterial.h"
@@ -54,8 +55,8 @@
 #include "viewer.h"
 #include "viewportauxiliary.h"
 #include "viewportgizmo.h"
+#include "viewportguides.h"
 #include "viewporthost.h"
-#include "viewportlights.h"
 #include "viewportselection.h"
 #include "viewporttransform.h"
 #include "viewportwidget.h"
@@ -137,8 +138,11 @@
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/errorMark.h>
+#include <pxr/imaging/cameraUtil/conformWindow.h>
 #include <pxr/imaging/hgi/blitCmds.h>
 #include <pxr/imaging/hgi/blitCmdsOps.h>
+#include <pxr/imaging/hgi/shaderProgram.h>
+#include <pxr/imaging/hgi/tokens.h>
 #include <pxr/imaging/hgiGL/hgi.h>
 #include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/schema.h>
@@ -146,6 +150,7 @@
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/cube.h>
 #include <pxr/usd/usdGeom/mesh.h>
 #include <pxr/usd/usdGeom/metrics.h>
@@ -551,16 +556,29 @@ materialHandoffApi()
     QOpenGLFramebufferObjectFormat format;
     format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
     QOpenGLFramebufferObject framebuffer(64, 64, format);
-    const auto draw = [&]() {
+    const auto drawImage = [&]() {
         require(framebuffer.bind() && engine.renderToCurrentFramebuffer(true), "render material handoff frame");
         const QImage result = framebuffer.toImage();
         framebuffer.release();
-        return result.pixelColor(32, 32);
+        return result;
     };
+    const auto draw = [&]() { return drawImage().pixelColor(32, 32); };
     for (int i = 0; i < 8; ++i)
         draw();
     const QColor before = draw();
     require(before.red() > before.blue() + 100, "initial material is visibly red");
+    const QImage unselected = drawImage();
+    engine.setSelectionColor(QColor(255, 0, 255));
+    engine.setSecondarySelectionColor(QColor(255, 0, 255));
+    engine.setSelected({ cube.GetPath() });
+    const QImage selected = drawImage();
+    require(selected != unselected, "MaterialX selection presents an outline on demand");
+    engine.setSelected({});
+    require(drawImage() == unselected, "clearing MaterialX selection restores the original image");
+    QFile trace(qEnvironmentVariable("STAGEVIZ_PERF_LOG"));
+    require(trace.open(QIODevice::ReadOnly), "read the MaterialX render trace");
+    require(!trace.readAll().contains("\"phase\":\"selection.warmup\""),
+            "MaterialX selection never warms up a speculative full-scene pass");
     for (const auto& axis : { UsdGeomTokens->z, UsdGeomTokens->y, UsdGeomTokens->z }) {
         require(UsdGeomSetStageUpAxis(stage, axis), "author stage up-axis metadata");
         require(draw() == before && engine.pendingMaterialCount() == 0,
@@ -698,6 +716,36 @@ shaderFunctionCacheApi()
                     && count(cache.statistics(), "shaderCacheEvictions") == 1,
                 "idle retention obeys byte and age limits");
     }
+    if (backend->GetAPIName() == HgiTokens->OpenGL) {
+        stageviz::ShaderCacheHgi cache(backend.get(), { 0, 0, 120, 1, 16 * 1024 * 1024 });
+        auto function = cache.CreateShaderFunction(desc);
+        require(function && function->IsValid(), "compile program cache fixture");
+        const auto identity = cache.activeFunctions();
+        HgiShaderProgramDesc programDesc;
+        programDesc.shaderFunctions = { function };
+        auto first = cache.CreateShaderProgram(programDesc);
+        require(first && first->IsValid(), "link the first OpenGL program");
+        auto concurrent = cache.CreateShaderProgram(programDesc);
+        require(concurrent && concurrent->IsValid() && concurrent != first,
+                "simultaneous clients keep independent GL program state");
+        cache.DestroyShaderProgram(&concurrent);
+        const auto linked = first;
+        cache.DestroyShaderProgram(&first);
+        cache.DestroyShaderFunction(&function);
+        require(count(cache.statistics(), "shaderCacheIdlePrograms") == 1
+                    && count(cache.statistics(), "shaderCacheProgramEvictions") == 1
+                    && cache.containsFunctions(identity),
+                "idle GL program retention is bounded and keeps its shader alive");
+        function = cache.CreateShaderFunction(desc);
+        programDesc.shaderFunctions = { function };
+        programDesc.debugName = "same compiled stages";
+        first = cache.CreateShaderProgram(programDesc);
+        require(first == linked && count(cache.statistics(), "shaderCacheProgramHits") == 1
+                    && count(cache.statistics(), "shaderCacheProgramLinks") == 2,
+                "reusing an idle linked program bypasses the backend linker");
+        cache.DestroyShaderProgram(&first);
+        cache.DestroyShaderFunction(&function);
+    }
     backend->GarbageCollect();
 }
 
@@ -765,6 +813,45 @@ renderPrimitiveSelectionApi()
 }
 
 void
+renderCpuDisplayImageApi()
+{
+    const QColor picked = QColor::fromRgbF(0.5f, 0.25f, 0.75f, 0.4f);
+    const auto rec709 = stageviz::renderingColorFromSrgb(picked, stageviz::RenderingSpace::LinearRec709);
+    const auto acescg = stageviz::renderingColorFromSrgb(picked, stageviz::RenderingSpace::ACEScg);
+    require(std::abs(rec709[0] - 0.214041f) < 0.00001f && rec709[3] == picked.alphaF(),
+            "sRGB picker color is decoded and alpha is preserved");
+    require(std::abs(acescg[0] - rec709[0]) > 0.01f && acescg[3] == picked.alphaF(),
+            "an ACEScg renderer receives the picker color in the declared gamut");
+
+    QImage linear(3, 1, QImage::Format_RGBA32FPx4_Premultiplied);
+    auto* row = reinterpret_cast<float*>(linear.scanLine(0));
+    const float pixels[] = { 2, 2, 2, 1, 4, 4, 4, 1, 8, 8, 8, 1 };
+    std::copy(std::begin(pixels), std::end(pixels), row);
+    stageviz::ColorManagementSettings settings;
+    for (const QString& view : stageviz::colorManagementViews())
+        if (view.contains("ACES") && view.contains("SDR"))
+            settings.view = view;
+    require(settings.view.contains("ACES"), "find the configured ACES SDR view");
+    const auto aces = stageviz::colorManagementImage(linear, settings);
+    require(!aces.isNull(), "convert HDR highlights through the CPU ACES display path");
+    require(qRed(aces.pixel(0, 0)) < qRed(aces.pixel(1, 0)) && qRed(aces.pixel(1, 0)) < qRed(aces.pixel(2, 0)),
+            "ACES rolls off three distinct scene-linear HDR highlights");
+
+    settings.view = "Raw";
+    settings.exposure = -3.0f;
+    const auto raw = stageviz::colorManagementImage(linear, settings);
+    require(!raw.isNull(), "convert exposure-adjusted HDR highlights in Raw");
+    require(qRed(raw.pixel(0, 0)) == 64 && qRed(raw.pixel(1, 0)) == 128 && qRed(raw.pixel(2, 0)) == 255,
+            "exposure is applied before quantization and Raw bypasses the OCIO view");
+    settings.gamma = 2.0f;
+    const auto gamma = stageviz::colorManagementImage(linear, settings);
+    require(!gamma.isNull() && qRed(gamma.pixel(0, 0)) == 128 && qRed(gamma.pixel(1, 0)) == 180
+                && qRed(gamma.pixel(2, 0)) == 255,
+            "viewing gamma follows exposure and keeps the final highlight range");
+    require(std::equal(std::begin(pixels), std::end(pixels), row), "display conversion leaves the float source intact");
+}
+
+void
 renderColorManagementApi(bool useOpenGL)
 {
     namespace OCIO = OCIO_NAMESPACE;
@@ -787,6 +874,8 @@ renderColorManagementApi(bool useOpenGL)
         // Include negatives, HDR values, alpha coverage and a neutral gray.
         const std::vector<float> pixels { .18f, .18f, .18f, 1, 0,     0,   0,   1, 1,    1,     1,   1,
                                           4,    .5f,  .02f, 1, -.01f, .1f, .5f, 1, .09f, .045f, .2f, .5f };
+        const QImage linear(reinterpret_cast<const uchar*>(pixels.data()), 6, 1,
+                            QImage::Format_RGBA32FPx4_Premultiplied);
         HgiTextureDesc desc;
         desc.debugName = "Color regression input";
         desc.dimensions = GfVec3i(6, 1, 1);
@@ -803,44 +892,57 @@ renderColorManagementApi(bool useOpenGL)
             const auto config = OCIO::Config::CreateFromBuiltinConfig(
                 stageviz::colorManagementConfig().toUtf8().constData());
             for (const QString& view : stageviz::colorManagementViews()) {
-                for (const auto& adjustment : { std::pair<float, float>(0, 1), { 1, 1 }, { -1, 1.5f } }) {
-                    stageviz::ColorManagementSettings settings;
-                    settings.view = view;
-                    settings.exposure = adjustment.first;
-                    settings.gamma = adjustment.second;
-                    require(transform.prepare(settings, desc.format), "prepare OCIO GPU processor");
-                    transform.draw(input, output, settings);
-                    std::vector<float> actual(pixels.size(), -99);
-                    HgiTextureGpuToCpuOp read;
-                    read.gpuSourceTexture = output;
-                    read.cpuDestinationBuffer = actual.data();
-                    read.destinationBufferByteSize = actual.size() * sizeof(float);
-                    auto blit = hgi->CreateBlitCmds();
-                    blit->CopyTextureGpuToCpu(read);
-                    hgi->SubmitCmds(blit.get(), HgiSubmitWaitTypeWaitUntilCompleted);
-                    OCIO::ConstCPUProcessorRcPtr cpu;
-                    if (view != "Raw") {
-                        auto display = OCIO::DisplayViewTransform::Create();
-                        display->setSrc("Linear Rec.709 (sRGB)");
-                        display->setDisplay("sRGB - Display");
-                        display->setView(view.toUtf8().constData());
-                        cpu = config->getProcessor(display)->getDefaultCPUProcessor();
-                    }
-                    for (size_t i = 0; i < pixels.size(); i += 4) {
-                        const float alpha = pixels[i + 3];
-                        float expected[4] { pixels[i] / alpha, pixels[i + 1] / alpha, pixels[i + 2] / alpha, alpha };
-                        for (int c = 0; c < 3; ++c)
-                            expected[c] *= std::exp2(settings.exposure);
-                        if (cpu)
-                            cpu->applyRGBA(expected);
-                        for (int c = 0; c < 3; ++c) {
-                            const float value = expected[c];
-                            expected[c] = std::copysign(std::pow(std::abs(value), 1.0f / settings.gamma), value)
-                                          * alpha;
-                            require(std::isfinite(actual[i + c]) && std::abs(actual[i + c] - expected[c]) < .003f,
-                                    "OCIO GPU agrees with CPU reference for SDR/HDR/negative/alpha values");
+                for (const auto& space : {
+                         std::pair { stageviz::RenderingSpace::LinearRec709, "Linear Rec.709 (sRGB)" },
+                         std::pair { stageviz::RenderingSpace::ACEScg, "ACEScg" },
+                     }) {
+                    for (const auto& adjustment : { std::pair<float, float>(0, 1), { 1, 1 }, { -1, 1.5f } }) {
+                        stageviz::ColorManagementSettings settings;
+                        settings.view = view;
+                        settings.renderingSpace = space.first;
+                        settings.exposure = adjustment.first;
+                        settings.gamma = adjustment.second;
+                        require(transform.prepare(settings, desc.format), "prepare OCIO GPU processor");
+                        transform.draw(input, output, settings);
+                        std::vector<float> actual(pixels.size(), -99);
+                        HgiTextureGpuToCpuOp read;
+                        read.gpuSourceTexture = output;
+                        read.cpuDestinationBuffer = actual.data();
+                        read.destinationBufferByteSize = actual.size() * sizeof(float);
+                        auto blit = hgi->CreateBlitCmds();
+                        blit->CopyTextureGpuToCpu(read);
+                        hgi->SubmitCmds(blit.get(), HgiSubmitWaitTypeWaitUntilCompleted);
+                        const QImage cpuDisplay = stageviz::colorManagementImage(linear, settings);
+                        require(!cpuDisplay.isNull(), "convert the same float image on the CPU");
+                        OCIO::ConstCPUProcessorRcPtr cpu;
+                        if (view != "Raw") {
+                            auto display = OCIO::DisplayViewTransform::Create();
+                            display->setSrc(space.second);
+                            display->setDisplay("sRGB - Display");
+                            display->setView(view.toUtf8().constData());
+                            cpu = config->getProcessor(display)->getDefaultCPUProcessor();
                         }
-                        require(std::abs(actual[i + 3] - alpha) < .00001f, "display transform preserves alpha");
+                        for (size_t i = 0; i < pixels.size(); i += 4) {
+                            const float alpha = pixels[i + 3];
+                            float expected[4] { pixels[i] / alpha, pixels[i + 1] / alpha, pixels[i + 2] / alpha,
+                                                alpha };
+                            for (int c = 0; c < 3; ++c)
+                                expected[c] *= std::exp2(settings.exposure);
+                            if (cpu)
+                                cpu->applyRGBA(expected);
+                            for (int c = 0; c < 3; ++c) {
+                                const float value = expected[c];
+                                expected[c] = std::copysign(std::pow(std::abs(value), 1.0f / settings.gamma), value)
+                                              * alpha;
+                                require(std::isfinite(actual[i + c]) && std::abs(actual[i + c] - expected[c]) < .003f,
+                                        "OCIO GPU agrees with CPU reference for SDR/HDR/negative/alpha values");
+                                require(std::abs(cpuDisplay.constBits()[i + c]
+                                                 - qRound(255.0f * std::clamp(actual[i + c], 0.0f, alpha)))
+                                            <= 1,
+                                        "CPU IPR bytes agree with quantized viewport RGB");
+                            }
+                            require(std::abs(actual[i + 3] - alpha) < .00001f, "display transform preserves alpha");
+                        }
                     }
                 }
             }
@@ -1348,7 +1450,7 @@ propertyMaterialLightDropdownApi()
         }
     };
     drain();
-    auto* combo = tree.findChild<QComboBox*>();
+    auto* combo = qobject_cast<QComboBox*>(tree.itemWidget(address, stageviz::PropertyItem::Value));
     require(combo && combo->findText("mirror") >= 0, "MaterialX string opens a dropdown");
     current->commandStack()->clear();
     combo->setCurrentText("mirror");
@@ -1450,14 +1552,14 @@ colorChannelMenuApi()
                     if (candidate->text() == desired)
                         action = candidate;
                     if (channel
-                        && (candidate->text() == "Clear Value" || candidate->text() == "Default Value"
-                            || candidate->text() == "Clear" || candidate->text() == "Remove Attribute"))
+                        && (candidate->text() == "Clear value" || candidate->text() == "Default value"
+                            || candidate->text() == "Clear" || candidate->text() == "Remove attribute"))
                         safe = false;
                 }
                 found = action && action->isEnabled();
                 if (!found)
                     std::cerr << "Color menu action missing/disabled: " << desired.toStdString() << '\n';
-                if (found && (desired.startsWith("Reset ") || desired == "Clear Value")) {
+                if (found && (desired.startsWith("Reset ") || desired == "Clear value")) {
                     menu->setActiveAction(action);
                     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
                     QApplication::sendEvent(menu, &enter);
@@ -1497,7 +1599,7 @@ colorChannelMenuApi()
             current->commandStack()->undo();
             drain();
         }
-        menuAction(parentRow(), material ? "Clear Value" : "Clear", false);
+        menuAction(parentRow(), material ? "Clear value" : "Clear", false);
         if (material) {
             drain();
             require(!input.GetAttr().HasAuthoredValueOpinion(), "parent Clear Value removes the entire RGB value");
@@ -2029,6 +2131,81 @@ propertyMatrixSummaryApi()
 }
 
 void
+propertyRefreshLayoutApi()
+{
+    auto* session = stageviz::session();
+    require(session->newStage(), "new property layout stage");
+    const auto prim = UsdGeomCube::Define(session->stage(), SdfPath("/Cube")).GetPrim();
+    const auto label = prim.CreateAttribute(TfToken("layoutLabel"), SdfValueTypeNames->String);
+    const auto count = prim.CreateAttribute(TfToken("layoutCount"), SdfValueTypeNames->Int);
+    const auto weights = prim.CreateAttribute(TfToken("layoutWeights"), SdfValueTypeNames->FloatArray);
+    require(label.Set(std::string("original")) && count.Set(3) && weights.Set(VtFloatArray(32, 1.0f)),
+            "author non-camera properties");
+
+    stageviz::PropertyView view;
+    view.resize(500, 300);
+    view.show();
+    auto* tree = view.findChild<stageviz::PropertyTree*>("propertyTree");
+    auto* filter = view.findChild<QLineEdit*>("filter");
+    require(tree && filter, "find the property tree and filter");
+    const auto drain = [] {
+        for (int i = 0; i < 6; ++i) {
+            QThreadPool::globalInstance()->waitForDone();
+            QCoreApplication::sendPostedEvents();
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+        }
+    };
+    const auto find = [&](const QString& name) {
+        return tree->findItems(name, Qt::MatchExactly | Qt::MatchRecursive).value(0);
+    };
+    const auto edit = [&](const UsdAttribute& attr, const VtValue& value) {
+        session->commandStack()->execute(
+            new stageviz::Command(stageviz::setAttributeValues({ attr.GetPath() }, value)));
+        drain();
+    };
+
+    session->commandStack()->execute(new stageviz::Command(stageviz::selectPaths({ prim.GetPath() })));
+    drain();
+    filter->setText("layout");
+    auto* array = find("layoutWeights");
+    auto* labelRow = find("layoutLabel");
+    auto* countRow = find("layoutCount");
+    auto* countEditor = countRow ? qobject_cast<QSpinBox*>(tree->itemWidget(countRow, 1)) : nullptr;
+    require(array && labelRow && countEditor, "filter shows the array, text and integer entries");
+    find("Attributes")->setExpanded(true);
+    array->setExpanded(true);
+    require(array->childCount() == 32, "visible array rows expand on demand");
+    tree->setCurrentItem(array->child(10), 1);
+    tree->doItemsLayout();
+    tree->verticalScrollBar()->setValue(5);
+    const int scroll = tree->verticalScrollBar()->value();
+    require(scroll > 0, "fixture scrolls with the filter applied");
+    const QPersistentModelIndex activeRow(tree->indexFromItem(array->child(10), 1));
+    const QPersistentModelIndex labelIndex(tree->indexFromItem(labelRow, 1));
+
+    edit(label, VtValue(std::string("refreshed")));
+    edit(count, VtValue(7));
+    edit(weights, VtValue(VtFloatArray(32, 2.0f)));
+    require(labelIndex.isValid() && labelIndex.data().toString() == "refreshed" && countEditor->value() == 7
+                && activeRow.isValid() && activeRow.data().toString() == "2",
+            "value notices update non-camera rows and embedded editors in place");
+    require(array->isExpanded() && tree->currentIndex() == activeRow && tree->verticalScrollBar()->value() == scroll,
+            "value updates keep expansion, current cell and scroll position");
+
+    edit(weights, VtValue(VtFloatArray(33, 3.0f)));
+    array = find("layoutWeights");
+    require(array && array->isExpanded() && array->childCount() == 33 && !array->isHidden()
+                && tree->currentItem() == array->child(10) && tree->currentColumn() == 1
+                && tree->verticalScrollBar()->value() == scroll,
+            "structural refresh retains the layout after reapplying the filter");
+
+    filter->setText("refreshed");
+    require(!find("layoutLabel")->isHidden(), "filter can match a value");
+    edit(label, VtValue(std::string("original")));
+    require(find("layoutLabel")->isHidden(), "value update refreshes matching rows without changing the selection");
+}
+
+void
 propertyPreviewCancellationApi()
 {
     auto* current = stageviz::session();
@@ -2123,7 +2300,7 @@ propertyAssetEditorApi()
     tree.setCurrentItem(find(format.GetPath()), stageviz::PropertyItem::Value);
     tree.editItem(find(format.GetPath()), stageviz::PropertyItem::Value);
     drain();
-    auto* combo = tree.findChild<QComboBox*>();
+    auto* combo = qobject_cast<QComboBox*>(tree.itemWidget(find(format.GetPath()), stageviz::PropertyItem::Value));
     require(combo && combo->findText("angular") >= 0, "texture format opens the allowed-token dropdown");
     combo->setCurrentText("angular");
     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
@@ -2252,7 +2429,7 @@ propertyAssetEditorApi()
     embedded->setCurrentItem(embeddedFile, stageviz::PropertyItem::Value);
     embedded->editItem(embeddedFile, stageviz::PropertyItem::Value);
     drain();
-    auto* editor = embedded->findChild<QLineEdit*>();
+    auto* editor = qobject_cast<QLineEdit*>(embedded->itemWidget(embeddedFile, stageviz::PropertyItem::Value));
     const int helperLeft = embedded->header()->sectionViewportPosition(stageviz::PropertyItem::Browse);
     require(editor && editor->isVisible() && editor->geometry().right() < helperLeft,
             "asset text editor leaves the Open helper visible");
@@ -2916,14 +3093,8 @@ materialBrowserDisplayMenuApi()
                              [](auto* action) { return action->menu() && action->text() == "Packages"; }),
                 "empty Packages group is omitted");
         bool layerFound = false;
-        bool previewFound = false;
-        bool standardFound = false;
-        bool openPbrFound = false;
-        bool customFoundAfterDivider = false;
-        bool standardTypesBeforeDivider = false;
-        bool materialTypeDividerFound = false;
+        QStringList materialTypes;
         bool inMaterialTypes = false;
-        bool inCustomTypes = false;
         for (QAction* action : actions) {
             if (action->text() == "layer-a.usda" && action->isCheckable())
                 layerFound = true;
@@ -2933,32 +3104,19 @@ materialBrowserDisplayMenuApi()
             }
             if (!inMaterialTypes)
                 continue;
-            if (action->isSeparator()) {
-                materialTypeDividerFound = previewFound && standardFound && openPbrFound;
-                inCustomTypes = true;
-                continue;
-            }
-            if (action->text() == "USD Preview Surface" && action->isCheckable()) {
-                previewFound = true;
-                standardTypesBeforeDivider = !inCustomTypes;
+            if (action->isSeparator())
+                materialTypes.append(QString());
+            else if (action->isCheckable())
+                materialTypes.append(action->text());
+            if (action->text() == "USD Preview Surface" && action->isCheckable())
                 action->trigger();
-            }
-            if (action->text() == "MaterialX Standard Surface" && action->isCheckable()) {
-                standardFound = true;
-                standardTypesBeforeDivider = standardTypesBeforeDivider && !inCustomTypes;
-            }
-            if (action->text() == "MaterialX OpenPBR Surface" && action->isCheckable()) {
-                openPbrFound = true;
-                standardTypesBeforeDivider = standardTypesBeforeDivider && !inCustomTypes;
-            }
-            if (action->text() == "vray:MtlSingleBRDF" && action->isCheckable())
-                customFoundAfterDivider = inCustomTypes;
         }
-        layerAndTypeEntriesFound = layerFound && previewFound && standardFound && openPbrFound
-                                   && materialTypeDividerFound && standardTypesBeforeDivider && customFoundAfterDivider;
+        const QStringList expected { "USD Preview Surface",       "", "MaterialX Standard Surface",
+                                     "MaterialX OpenPBR Surface", "", "vray:MtlSingleBRDF" };
+        layerAndTypeEntriesFound = layerFound && materialTypes == expected;
     });
     require(firstMenuFound && layerAndTypeEntriesFound,
-            "Display menu groups standard material types above nonstandard shader types");
+            "Display menu separates USD Preview Surface, MaterialX, and other shader types");
     require(icons->item(0)->isHidden() && !icons->item(1)->isHidden() && !icons->item(2)->isHidden()
                 && !icons->item(3)->isHidden(),
             "material type filter hides only the selected shader type");
@@ -4971,7 +5129,7 @@ preserveStateMenuApi()
     };
     require(current->newStage(), "new Save state menu fixture");
     current->setPreserveState(true);
-    current->viewState()->camera()->setCameraDistance(4);
+    current->viewState()->viewCamera()->setCameraDistance(4);
     drain();
     require(!current->isStateDirty() && !viewer.findChild<QAction*>("fileStateSave")
                 && !viewer.windowTitle().contains('*'),
@@ -4980,7 +5138,7 @@ preserveStateMenuApi()
     drain();
     require(!current->isStateDirty(), "New discards pristine view changes without a review dialog");
     current->stage()->DefinePrim(SdfPath("/World/Cube"), TfToken("Cube"));
-    current->viewState()->camera()->setCameraDistance(5);
+    current->viewState()->viewCamera()->setCameraDistance(5);
     drain();
     bool anonymousReviewed = false;
     QTimer::singleShot(0, &viewer, [&]() {
@@ -5003,7 +5161,7 @@ preserveStateMenuApi()
     drain();
     require(!viewer.findChild<QAction*>("fileStateSave"), "Save state is not a separate action");
     auto* save = viewer.findChild<QAction*>("fileLayerSave");
-    current->viewState()->camera()->setCameraDistance(current->viewState()->camera()->cameraDistance() + 2);
+    current->viewState()->viewCamera()->setCameraDistance(current->viewState()->viewCamera()->cameraDistance() + 2);
     drain();
     require(!save->isEnabled() && !viewer.windowTitle().contains('*'),
             "camera state does not enable root Save or dirty the document title");
@@ -5025,7 +5183,7 @@ preserveStateMenuApi()
             "stage Save updates the remembered-state companion");
     sessionFile.close();
     current->setPreserveState(false);
-    current->viewState()->camera()->setCameraDistance(current->viewState()->camera()->cameraDistance() + 1);
+    current->viewState()->viewCamera()->setCameraDistance(current->viewState()->viewCamera()->cameraDistance() + 1);
     drain();
     require(!save->isEnabled() && !viewer.windowTitle().contains('*'),
             "preservation off ignores camera dirtiness in the save UI");
@@ -5033,7 +5191,7 @@ preserveStateMenuApi()
     drain();
     require(!save->isEnabled() && !viewer.windowTitle().contains('*'),
             "enabling preservation keeps state changes out of the document save UI");
-    current->viewState()->camera()->setCameraDistance(current->viewState()->camera()->cameraDistance() + 1);
+    current->viewState()->viewCamera()->setCameraDistance(current->viewState()->viewCamera()->cameraDistance() + 1);
     require(current->newStage(), "replace stage while remembered state is pending");
     require(!current->isStateDirty(), "stage replacement flushes remembered state without a document prompt");
     require(current->newStage(), "new anonymous root for first-save action refresh");
@@ -5057,7 +5215,7 @@ preserveStateMenuApi()
     require(firstSaveSessionFile.open(QIODevice::ReadOnly), "read first-save remembered state");
     const QByteArray firstSaveState = firstSaveSessionFile.readAll();
     firstSaveSessionFile.close();
-    current->viewState()->camera()->setCameraDistance(current->viewState()->camera()->cameraDistance() + 1);
+    current->viewState()->viewCamera()->setCameraDistance(current->viewState()->viewCamera()->cameraDistance() + 1);
     require(viewer.close(), "close the application with remembered state pending");
     require(!current->isStateDirty(), "app close clears remembered-state dirtiness after saving");
     require(firstSaveSessionFile.open(QIODevice::ReadOnly) && firstSaveSessionFile.readAll() != firstSaveState,
@@ -5175,7 +5333,8 @@ public:
     UsdTimeCode timeCode() const override { return time; }
     UsdStageRefPtr auxiliaryStage() const override { return auxiliary; }
     stageviz::RenderEngine* renderEngine() const override { return renderer.get(); }
-    stageviz::ViewCamera* viewCamera() override { return viewState()->camera(); }
+    stageviz::ViewCamera* viewCamera() override { return viewState()->viewCamera(); }
+    GfCamera viewportCamera() override { return viewCamera()->camera(); }
     stageviz::ViewState* viewState() override { return stageviz::session()->viewState(); }
     const QList<SdfPath>& selectedPaths() const override { return selected; }
     const QList<SdfPath>& maskPaths() const override { return mask; }
@@ -5321,6 +5480,339 @@ viewportAnimatedClippingApi()
 }
 
 void
+viewportSceneCameraApi()
+{
+    auto* current = stageviz::session();
+    require(current->newStage(), "new camera stage");
+    const auto stage = current->stage();
+    const auto parent = UsdGeomXform::Define(stage, SdfPath("/Rig"));
+    const auto translate = parent.AddTranslateOp();
+    translate.Set(GfVec3d(1, 0, 0), UsdTimeCode(1));
+    translate.Set(GfVec3d(3, 0, 0), UsdTimeCode(2));
+    ViewportTestHost host;
+    stageviz::ViewportSelection selection(host);
+    host.selection = &selection;
+    host.viewport.setContext(&host.editContext);
+    host.viewport.updateStage(stage);
+    host.viewport.setTimeCode(1);
+    const auto free = host.viewport.viewportCamera();
+    for (double aspect : { 9.0 / 16.0, 2.39 }) {
+        host.viewCamera()->setAspectRatio(aspect);
+        host.viewCamera()->setAspectRatioLocked(true);
+        require(host.viewport.viewportCamera() == free, "framing presets preserve the free camera projection");
+    }
+    host.viewCamera()->setAspectRatioLocked(false);
+    GfCamera initial = free;
+    initial.SetHorizontalAperture(initial.GetVerticalAperture());
+    initial.SetTransform(GfMatrix4d().SetTranslate(GfVec3d(5, 0, 8)));
+    initial.SetFocusDistance(8);
+    const SdfPath path("/Rig/Shot");
+    auto create = stageviz::newCameraPath(parent.GetPath(), "Shot", initial, UsdTimeCode(1));
+    auto drain = [] {
+        for (int i = 0; i < 6; ++i) {
+            QThreadPool::globalInstance()->waitForDone();
+            QCoreApplication::sendPostedEvents();
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 25);
+        }
+    };
+    create.execute(current);
+    drain();
+    const auto camera = UsdGeomCamera::Get(stage, path);
+    require(camera && camera.GetCamera(UsdTimeCode(1)).GetTransform() == initial.GetTransform(),
+            "creation preserves the world view under an animated parent");
+    QTreeWidget cameraTree;
+    const stageviz::PrimItem item(&cameraTree, stage, path);
+    const auto icon = qvariant_cast<QIcon>(item.data(stageviz::PrimItem::Name, Qt::DecorationRole));
+    const auto expected = QIcon(stageviz::ui()->icon(stageviz::UI::IconRole::Camera)).pixmap(16, 16).toImage();
+    require(!expected.isNull() && icon.pixmap(16, 16).toImage() == expected,
+            "camera prims use the embedded Camera icon through the UI facade");
+    stageviz::ViewportGuides guides(host);
+    const QPointF guideCenter(370, 240);
+    require(guides.pick(guideCenter) == path, "camera guide is pickable");
+    require(guides.pathsInRect(QRectF(369, 233.5, 2, 1)).contains(path),
+            "camera reel is pickable above the camera body's origin");
+    const auto overscan = [&](GfCamera authored) {
+        CameraUtilConformWindow(&authored, CameraUtilFit, double(host.viewport.width()) / host.viewport.height());
+        return authored;
+    };
+    host.viewState()->setCameraPath(path);
+    require(host.viewport.viewportCamera() == overscan(initial),
+            "scene camera renders overscan outside the authored gate");
+    host.viewCamera()->setLetterboxEnabled(false);
+    require(host.viewport.viewportCamera() == overscan(initial), "letterbox only changes the overlay");
+    require(guides.pick(guideCenter).IsEmpty(), "active camera guide is hidden");
+    for (double aspect : { 9.0 / 16.0, 2.39 }) {
+        host.viewCamera()->setAspectRatio(aspect);
+        host.viewCamera()->setAspectRatioLocked(true);
+        require(host.viewport.viewportCamera() == overscan(initial),
+                "framing presets preserve the scene camera projection");
+    }
+    require(camera.GetCamera(UsdTimeCode(1)) == initial, "viewport framing preserves authored optics");
+    host.viewCamera()->setAspectRatioLocked(false);
+    host.viewport.setTimeCode(2);
+    require(host.viewport.viewportCamera() == overscan(camera.GetCamera(UsdTimeCode(2))),
+            "camera follows time and parent motion");
+    const auto before = camera.GetCamera(UsdTimeCode(2));
+    VtValue originalOps;
+    camera.GetXformOpOrderAttr().Get(&originalOps);
+    QString result;
+    const auto observe = QObject::connect(current, &stageviz::Session::progressNotifyChanged, &host.viewport,
+                                          [&](const stageviz::Session::Notify& notify) { result = notify.message; });
+    // The fixture starts by looking down the stage's Z axis. Front rotates it.
+    host.viewState()->setCameraView(stageviz::ViewCamera::FrontView);
+    drain();
+    QObject::disconnect(observe);
+    const auto edited = camera.GetCamera(UsdTimeCode(2));
+    if (edited.GetProjection() != GfCamera::Orthographic || edited.GetTransform() == before.GetTransform()) {
+        std::ostringstream error;
+        error << "camera preset did not reach USD: " << result.toStdString()
+              << ", projection=" << edited.GetProjection() << ", before=" << before.GetTransform()
+              << ", after=" << edited.GetTransform();
+        throw std::runtime_error(error.str());
+    }
+    current->commandStack()->undo();
+    drain();
+    require(camera.GetCamera(UsdTimeCode(2)) == before, "undo restores authored camera");
+    VtValue restoredOps;
+    camera.GetXformOpOrderAttr().Get(&restoredOps);
+    require(originalOps == restoredOps, "undo restores the exact xform op order");
+    current->commandStack()->redo();
+    drain();
+    require(camera.GetCamera(UsdTimeCode(2)) == edited, "redo restores the edited camera");
+    const TfToken offsetSuffix("stagevizCamera");
+    const TfToken offsetName("xformOp:transform:stagevizCamera");
+    VtValue editedOps;
+    camera.GetXformOpOrderAttr().Get(&editedOps);
+    require(editedOps == originalOps && !camera.GetPrim().HasAttribute(offsetName),
+            "navigating a new camera updates its existing matrix without adding an op");
+    host.viewState()->setCameraPath({});
+    require(host.viewport.viewportCamera().GetTransform() == free.GetTransform(),
+            "return restores the free camera pose");
+
+    const auto editPose = [&](const UsdGeomCamera& target, const GfCamera& from, const GfCamera& to) {
+        current->commandStack()->execute(
+            new stageviz::Command(stageviz::editCamera(target.GetPath(), from, to, UsdTimeCode(2))));
+        drain();
+    };
+
+    {
+        stageviz::PropertyView properties;
+        auto* tree = properties.findChild<stageviz::PropertyTree*>("propertyTree");
+        auto* filter = properties.findChild<QLineEdit*>("filter");
+        require(tree && filter, "find camera property editor");
+        current->commandStack()->execute(new stageviz::Command(stageviz::selectPaths({ path })));
+        drain();
+        filter->setText("xformOp:transform");
+        const auto matrix = tree->findItems("xformOp:transform", Qt::MatchExactly | Qt::MatchRecursive);
+        require(matrix.size() == 1 && !matrix.first()->isHidden(), "filter shows the camera matrix");
+        matrix.first()->setExpanded(true);
+        const QPersistentModelIndex row(tree->model()->index(3, 1, tree->indexFromItem(matrix.first())));
+        const QString previous = row.data().toString();
+        auto moved = camera.GetCamera(UsdTimeCode(2));
+        auto transform = moved.GetTransform();
+        transform.SetTranslateOnly(transform.ExtractTranslation() + GfVec3d(1, 0, 0));
+        moved.SetTransform(transform);
+        editPose(camera, camera.GetCamera(UsdTimeCode(2)), moved);
+        require(row.isValid() && row.data().toString() != previous && matrix.first()->isExpanded()
+                    && !matrix.first()->isHidden(),
+                "camera navigation refreshes the filtered matrix in place");
+    }
+    const auto legacyOffset = GfMatrix4d().SetTranslate(GfVec3d(0, 0, 2));
+    require(camera.AddTransformOp(UsdGeomXformOp::PrecisionDouble, offsetSuffix).Set(legacyOffset),
+            "author a legacy camera offset");
+    const auto legacyCamera = camera.GetCamera(UsdTimeCode(2));
+    editPose(camera, legacyCamera, before);
+    VtValue foldedOps;
+    camera.GetXformOpOrderAttr().Get(&foldedOps);
+    require(!camera.GetPrim().HasAttribute(offsetName) && foldedOps == originalOps
+                && GfIsClose(camera.GetCamera(UsdTimeCode(2)).GetTransform(), before.GetTransform(), 1e-8),
+            "navigating a simple legacy camera folds its offset into the base matrix");
+    current->commandStack()->undo();
+    drain();
+    GfMatrix4d restoredOffset;
+    require(camera.GetTransformOp(offsetSuffix).Get(&restoredOffset) && restoredOffset == legacyOffset
+                && camera.GetCamera(UsdTimeCode(2)) == legacyCamera,
+            "undo restores the legacy offset and camera pose");
+    current->commandStack()->redo();
+    drain();
+    require(!camera.GetPrim().HasAttribute(offsetName), "redo removes the folded offset again");
+
+    for (bool animated : { true, false }) {
+        const auto layeredCamera = UsdGeomCamera::Define(stage,
+                                                         SdfPath(animated ? "/AnimatedCamera" : "/MultiOpCamera"));
+        const auto base = layeredCamera.MakeMatrixXform();
+        const auto baseMatrix = GfMatrix4d().SetTranslate(GfVec3d(0, 0, 4));
+        require(base.Set(baseMatrix, animated ? UsdTimeCode(2) : UsdTimeCode::Default()), "author camera matrix");
+        if (!animated)
+            require(layeredCamera.AddRotateYOp().Set(30.f), "author a second camera transform op");
+        const auto pose = layeredCamera.GetCamera(UsdTimeCode(2));
+        editPose(layeredCamera, pose, initial);
+        GfMatrix4d authoredMatrix;
+        require(layeredCamera.GetTransformOp(offsetSuffix) && base.Get(&authoredMatrix, UsdTimeCode(2))
+                    && authoredMatrix == baseMatrix && base.GetAttr().GetNumTimeSamples() == (animated ? 1u : 0u)
+                    && GfIsClose(layeredCamera.GetCamera(UsdTimeCode(2)).GetTransform(), initial.GetTransform(), 1e-8),
+                "animated and multi-op cameras keep their existing transforms and use a separate offset");
+        require(stage->RemovePrim(layeredCamera.GetPath()), "remove the temporary camera fixture");
+    }
+
+    const auto animationLayer = SdfLayer::CreateAnonymous();
+    const auto animationStage = UsdStage::Open(animationLayer);
+    const SdfPath sampledPath("/SampledCamera");
+    const auto sourceCamera = UsdGeomCamera::Define(animationStage, sampledPath);
+    const auto sourceOffset = sourceCamera.AddTransformOp(UsdGeomXformOp::PrecisionDouble, offsetSuffix);
+    const UsdTimeCode firstKey(1), playhead(2), lastKey(3);
+    const auto firstMatrix = GfMatrix4d().SetTranslate(GfVec3d(0, 0, 4));
+    const auto lastMatrix = GfMatrix4d().SetTranslate(GfVec3d(0, 0, 8));
+    require(sourceOffset.Set(firstMatrix, firstKey) && sourceOffset.Set(lastMatrix, lastKey),
+            "author animated offset in a weaker layer");
+    const auto rootLayer = stage->GetRootLayer();
+    rootLayer->InsertSubLayerPath(animationLayer->GetIdentifier());
+    const auto sampledCamera = UsdGeomCamera::Get(stage, sampledPath);
+    const auto sampledOffset = sampledCamera.GetTransformOp(offsetSuffix);
+    const auto uneditedPose = sampledCamera.GetCamera(playhead);
+    const auto verifyKeyedPose = [&](const GfCamera& targetPose) {
+        GfMatrix4d first, last;
+        std::vector<double> samples;
+        require(sampledOffset.GetAttr().GetTimeSamples(&samples) && samples == std::vector<double> { 1, 2, 3 }
+                    && sampledOffset.Get(&first, firstKey) && first == firstMatrix && sampledOffset.Get(&last, lastKey)
+                    && last == lastMatrix
+                    && GfIsClose(sampledCamera.GetCamera(playhead).GetTransform(), targetPose.GetTransform(), 1e-8),
+                "camera navigation keys the playhead and preserves the surrounding samples");
+    };
+    editPose(sampledCamera, uneditedPose, initial);
+    verifyKeyedPose(initial);
+    current->commandStack()->undo();
+    drain();
+    require(!rootLayer->GetPropertyAtPath(sampledPath.AppendProperty(offsetName))
+                && sampledCamera.GetCamera(playhead) == uneditedPose,
+            "undo removes the local time samples and reveals the weaker animation");
+    current->commandStack()->redo();
+    drain();
+    verifyKeyedPose(initial);
+    editPose(sampledCamera, sampledCamera.GetCamera(playhead), uneditedPose);
+    verifyKeyedPose(uneditedPose);
+    current->commandStack()->undo();
+    drain();
+    verifyKeyedPose(initial);
+    current->commandStack()->undo();
+    drain();
+    rootLayer->RemoveSubLayerPath(0);
+
+    const auto view = host.viewport.viewportCamera();
+    const SdfPath eyePath("/CameraFromView");
+    auto createAtEye = stageviz::newCameraPath(SdfPath::AbsoluteRootPath(), "CameraFromView", view, UsdTimeCode(2));
+    createAtEye.execute(current);
+    drain();
+    host.viewport.updatePrims({});
+    require(!host.viewport.guidePathsInRect(host.viewport.rect()).contains(eyePath),
+            "a camera at the free eye has no screen-space pick target");
+
+    host.viewport.updateAuxiliary(host.auxiliary);
+    host.viewState()->setGridEnabled(true);
+    host.viewport.updateStageUp(UsdGeomTokens->y);
+    const SdfPath gridPath("/GridCamera");
+    auto gridCamera = UsdGeomCamera::Define(stage, gridPath);
+    GfCamera gridView;
+    gridView.SetTransform(GfMatrix4d().SetTranslate(GfVec3d(0, 3, 5)));
+    const GfRange1f clip(1.0f, 4.0f);
+    gridView.SetClippingRange(clip);
+    gridView.SetFocusDistance(5000);
+    gridCamera.SetFromCamera(gridView, UsdTimeCode::Default());
+    host.viewport.updateBoundingBox({});
+    host.viewState()->setCameraPath(gridPath);
+    const auto previewClip = host.viewport.viewportCamera().GetClippingRange();
+    require(previewClip.GetMin() == clip.GetMin() && previewClip.GetMax() > 17.0f,
+            "an empty-stage camera viewport includes the far edge of the editor grid");
+    require(gridCamera.GetCamera(UsdTimeCode(2)).GetClippingRange() == clip,
+            "the editor grid does not author camera clipping");
+
+    const SdfPath lightPath("/FrameLight");
+    const SdfPath distantCameraPath("/FrameCamera");
+    auto frameLight = stage->DefinePrim(lightPath, TfToken("RectLight"));
+    UsdGeomXformable(frameLight).AddTranslateOp().Set(GfVec3d(4, 3, -40));
+    auto frameCamera = UsdGeomCamera::Define(stage, distantCameraPath);
+    frameCamera.AddTranslateOp().Set(GfVec3d(0, 3, -65));
+    host.viewport.updatePrims({});
+    const auto guidesOnly = host.viewport.framingBounds().ComputeAlignedRange();
+    require(!guidesOnly.IsEmpty() && guidesOnly.GetMin()[2] < -65 && guidesOnly.GetMax()[2] >= -40,
+            "Frame All includes camera and light guide shapes on a stage without geometry");
+    const auto lightBounds = host.viewport.framingBounds({ lightPath }).ComputeAlignedRange();
+    require(lightBounds.GetMin()[2] < -40 && lightBounds.GetMax()[2] == -40,
+            "framing a selected light includes its guide");
+
+    const SdfPath geometryPath("/Geometry");
+    const auto geometry = UsdGeomCube::Define(stage, geometryPath);
+    geometry.AddTranslateOp().Set(GfVec3d(19, 0, 0));
+    drain();
+    host.viewport.updateBoundingBox(host.viewport.framingBounds({ geometryPath }));
+    const auto combined = host.viewport.framingBounds().ComputeAlignedRange();
+    require(combined.GetMin()[2] < -65 && combined.GetMax()[2] >= 1, "Frame All combines geometry and guide bounds");
+    require(host.viewport.viewportCamera().GetClippingRange() == clip,
+            "a camera with scene geometry uses the authored clipping range");
+    const auto visible = host.viewport.guidePathsInRect(host.viewport.rect());
+    require(visible.contains(lightPath) && visible.contains(distantCameraPath),
+            "light and camera guides remain visible beyond authored far clipping");
+    const auto lightColumns = [&] {
+        QList<int> columns;
+        for (int x = 0; x < host.viewport.width(); x += 16) {
+            if (host.viewport.guidePathsInRect(QRectF(x, 0, 16, host.viewport.height())).contains(lightPath))
+                columns.append(x);
+        }
+        return columns;
+    };
+    const auto picked = lightColumns();
+    require(!picked.isEmpty() && picked.front() > host.viewport.width() / 2, "the light guide is off-center");
+    host.viewCamera()->setAspectRatio(9.0 / 16.0);
+    host.viewCamera()->setAspectRatioLocked(true);
+    require(lightColumns() == picked, "a framing crop preserves off-center viewport picking");
+    host.viewCamera()->setAspectRatioLocked(false);
+
+    host.viewport.updateBoundingBox({});
+    const QPointF wheelPosition(120, 120);
+    QWheelEvent wheel(wheelPosition, wheelPosition, QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(&host.viewport, &wheel);
+    require(std::abs(host.viewport.viewportCamera().GetTransform().ExtractTranslation()[2] - 4.4) < 1e-6,
+            "empty-stage dolly uses the stage origin depth with distant lens focus and guides");
+    host.viewState()->setCameraPath({});
+
+    host.viewport.updateBoundingBox(host.viewport.framingBounds({ geometryPath }));
+    host.viewState()->setCameraPath(gridPath);
+    const QPointF orbitStart(120, 120);
+    const QPointF orbitEnd(120, 144);
+    QMouseEvent press(QEvent::MouseButtonPress, orbitStart, orbitStart, Qt::LeftButton, Qt::LeftButton,
+                      Qt::AltModifier);
+    QMouseEvent move(QEvent::MouseMove, orbitEnd, orbitEnd, Qt::NoButton, Qt::LeftButton, Qt::AltModifier);
+    QCoreApplication::sendEvent(&host.viewport, &press);
+    QCoreApplication::sendEvent(&host.viewport, &move);
+    const auto orbit = host.viewport.viewportCamera().GetTransform();
+    const auto pitch = GfMatrix4d().SetRotate(GfRotation(GfVec3d::XAxis(), -6.0 * host.viewport.devicePixelRatioF()));
+    require(GfIsClose(orbit, gridView.GetTransform() * pitch, 1e-8),
+            "an off-axis camera orbits around the stage origin even with off-center geometry");
+    QMouseEvent release(QEvent::MouseButtonRelease, orbitEnd, orbitEnd, Qt::LeftButton, Qt::NoButton, Qt::AltModifier);
+    QCoreApplication::sendEvent(&host.viewport, &release);
+    drain();
+
+    const auto beforeReset = gridCamera.GetCamera(UsdTimeCode(2));
+    const auto freeBeforeReset = host.viewCamera()->camera();
+    host.viewport.updateBoundingBox({});
+    host.viewState()->resetCamera();
+    drain();
+    stageviz::ViewCamera defaultView;
+    defaultView.setCameraUp(host.viewCamera()->cameraUp());
+    defaultView.resetView();
+    auto expectedReset = beforeReset;
+    expectedReset.SetTransform(defaultView.camera().GetTransform());
+    require(host.viewState()->cameraPath() == gridPath && gridCamera.GetCamera(UsdTimeCode(2)) == expectedReset,
+            "Reset moves the active camera to the default view even without scene geometry and preserves its optics");
+    require(host.viewCamera()->camera() == freeBeforeReset, "Reset on a scene camera preserves the free view");
+    current->commandStack()->undo();
+    drain();
+    require(gridCamera.GetCamera(UsdTimeCode(2)) == beforeReset, "undo restores the pose before Reset");
+    host.viewState()->setCameraPath({});
+}
+
+void
 viewportLightsApi()
 {
     auto* current = stageviz::session();
@@ -5348,7 +5840,7 @@ viewportLightsApi()
     ViewportTestHost host;
     stageviz::ViewportSelection selection(host);
     host.selection = &selection;
-    stageviz::ViewportLights guides(host);
+    stageviz::ViewportGuides guides(host);
     std::string before, after;
     current->stage()->GetRootLayer()->ExportToString(&before);
     QImage image(640, 480, QImage::Format_ARGB32);
@@ -5624,7 +6116,7 @@ saveMaterialHandoffApi()
         cube.AddTranslateOp().Set(GfVec3d(i ? 1.5 : -1.5, 0, 0));
         UsdShadeMaterialBindingAPI::Apply(cube.GetPrim()).Bind(material);
     }
-    auto* camera = current->viewState()->camera();
+    auto* camera = current->viewState()->viewCamera();
     camera->setCameraUp(stageviz::ViewCamera::Y);
     camera->setAxisYaw(0);
     camera->setAxisPitch(0);
@@ -5758,6 +6250,14 @@ materialRenderStatusApi()
     require(bar->currentMessage().trimmed() == "Render elapsed: 700 ms", "slow single frames report elapsed time");
     view->renderProgress(0, 0, true, 10);
     require(bar->currentMessage().trimmed() == "Render elapsed: 700 ms", "ordinary frames retain the transient timing");
+    view->renderProgress(1, 5, false, 10, true);
+    require(bar->currentMessage().trimmed() == "Preparing materials 0 / 1",
+            "an assignment shows preparation immediately without a scene-wide count");
+    view->renderProgress(0, 5, false, 10);
+    require(bar->currentMessage().trimmed() == "Preparing materials 1 / 1",
+            "assignment preparation stays visible until the viewport converges");
+    view->renderProgress(0, 5, true, 10);
+    require(bar->currentMessage().trimmed() == "Ready", "a finished assignment clears preparation status");
     stageviz::session()->notifyStatus(stageviz::Session::Notify::Status::Error, "Render status test error");
     const auto error = bar->currentMessage();
     const auto style = bar->styleSheet();
@@ -5789,7 +6289,7 @@ viewportCapturePathsApi()
     instance.GetPrim().GetReferences().AddInternalReference(source.GetPath());
     instance.GetPrim().SetInstanceable(true);
     instance.GetPrim().GetAttribute(TfToken("xformOp:translate")).Set(GfVec3d(2, 0, 0));
-    auto* camera = current->viewState()->camera();
+    auto* camera = current->viewState()->viewCamera();
     camera->setCameraUp(stageviz::ViewCamera::CameraUp::Y);
     camera->setAxisYaw(0);
     camera->setAxisPitch(0);
@@ -6779,6 +7279,47 @@ viewportGizmoClippingApi()
 }
 
 void
+viewportLookThroughGizmoApi()
+{
+    auto* current = stageviz::session();
+    require(current->newStage(), "new look-through gizmo stage");
+    const auto camera = UsdGeomCamera::Define(current->stage(), SdfPath("/Camera"));
+    const auto cube = UsdGeomCube::Define(current->stage(), SdfPath("/Cube"));
+    ViewportTestHost host;
+    stageviz::ViewportSelection selection(host);
+    host.selection = &selection;
+    stageviz::ViewportTransform transform(host);
+    host.selected = { camera.GetPath() };
+    transform.setMode(stageviz::ViewportTransform::Mode::Move, true);
+    const auto visible = [&] {
+        transform.updateGeometry();
+        const UsdGeomImageable gizmo(host.auxiliary->GetPrimAtPath(stageviz::paths::auxiliary::transform));
+        return gizmo && gizmo.ComputeVisibility() != UsdGeomTokens->invisible;
+    };
+    require(visible(), "selected camera has handles in the View camera");
+    host.viewState()->setCameraPath(camera.GetPath());
+    require(!visible(), "sole selected look-through camera hides the existing gizmo");
+    require(transform.hasActiveHandle(), "camera numeric transform fields remain available");
+    QImage overlay(640, 480, QImage::Format_ARGB32_Premultiplied);
+    overlay.fill(Qt::transparent);
+    const QImage empty = overlay;
+    {
+        QPainter painter(&overlay);
+        transform.draw(painter);
+    }
+    require(overlay == empty, "look-through camera draws no transform overlay");
+
+    host.selected.append(cube.GetPath());
+    transform.selectionChanged(false);
+    require(visible(), "mixed selection still has handles while looking through the camera");
+    host.selected = { camera.GetPath() };
+    transform.selectionChanged(false);
+    require(!visible(), "returning to the camera-only selection hides the gizmo again");
+    host.viewState()->setCameraPath({});
+    require(visible(), "returning to the View camera restores handles without reselection");
+}
+
+void
 viewportGizmoDefaultFrameApi()
 {
     const stageviz::ViewportGizmo::Frame frame;
@@ -7305,7 +7846,7 @@ main(int argc, char** argv)
 {
     std::unique_ptr<QTemporaryDir> selectionTrace;
     if (argc == 2
-        && (std::string(argv[1]) == "render_coincident_selection_api"
+        && (std::string(argv[1]) == "render_coincident_selection_api" || std::string(argv[1]) == "material_handoff_api"
             || std::string(argv[1]) == "render_display_mode_warmup_api"
             || std::string(argv[1]) == "material_swatch_color_view_api"
             || std::string(argv[1]) == "material_preview_worker_api"
@@ -7333,6 +7874,7 @@ main(int argc, char** argv)
         { "save_material_handoff_api", saveMaterialHandoffApi },
         { "viewer_tools_panel_api", viewerToolsPanelApi },
         { "viewport_lights_api", viewportLightsApi },
+        { "viewport_scene_camera_api", viewportSceneCameraApi },
         { "viewport_evaluation_time_api", viewportEvaluationTimeApi },
         { "viewport_animated_clipping_api", viewportAnimatedClippingApi },
         { "viewport_transform_pivot_api", viewportTransformPivotApi },
@@ -7340,6 +7882,7 @@ main(int argc, char** argv)
         { "viewport_gizmo_affine_frame_api", viewportGizmoAffineFrameApi },
         { "viewport_transform_isolated_parent_api", viewportTransformIsolatedParentApi },
         { "property_matrix_summary_api", propertyMatrixSummaryApi },
+        { "property_refresh_layout_api", propertyRefreshLayoutApi },
         { "viewer_multi_file_drop_api", viewerMultiFileDropApi },
         { "viewer_directory_drop_api", viewerDirectoryDropApi },
         { "composition_batch_python_api", compositionBatchPythonApi },
@@ -7350,6 +7893,7 @@ main(int argc, char** argv)
         { "viewport_transform_individual_scale_api", viewportTransformIndividualScaleApi },
         { "viewport_transform_planes_api", viewportTransformPlanesApi },
         { "viewport_gizmo_default_frame_api", viewportGizmoDefaultFrameApi },
+        { "viewport_look_through_gizmo_api", viewportLookThroughGizmoApi },
         { "viewport_gizmo_clipping_api", viewportGizmoClippingApi },
         { "viewport_transform_selection_refresh_api", viewportTransformSelectionRefreshApi },
         { "transform_operation_applied_api", transformOperationAppliedApi },
@@ -7372,6 +7916,7 @@ main(int argc, char** argv)
         { "render_coincident_selection_api", renderCoincidentSelectionApi },
         { "render_display_mode_warmup_api", renderDisplayModeWarmupApi },
         { "render_color_management_api", []() { renderColorManagementApi(false); } },
+        { "render_cpu_display_image_api", renderCpuDisplayImageApi },
         { "render_color_management_gl_api", []() { renderColorManagementApi(true); } },
         { "renderengine_hdri_api", renderEngineHdriApi },
         { "material_browser_api", materialBrowserApi },

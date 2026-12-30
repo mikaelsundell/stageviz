@@ -7,18 +7,72 @@
 #include <QHash>
 #include <QMutex>
 #include <QMutexLocker>
+#include <algorithm>
 #include <cmath>
 #include <pxr/imaging/hdx/fullscreenShader.h>
 #include <pxr/imaging/hgi/hgi.h>
 #include <pxr/imaging/hgi/sampler.h>
 #include <pxr/imaging/hgi/shaderFunctionDesc.h>
 #include <pxr/imaging/hgi/tokens.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <string>
 #include <vector>
 
 namespace OCIO = OCIO_NAMESPACE;
 
 namespace stageviz {
+
+namespace {
+    const char* ocioRenderingSpace(RenderingSpace space)
+    {
+        return space == RenderingSpace::ACEScg ? "ACEScg" : "Linear Rec.709 (sRGB)";
+    }
+}  // namespace
+
+TfToken
+renderingSpaceToken(RenderingSpace space)
+{
+    return space == RenderingSpace::ACEScg ? TfToken("lin_ap1_scene") : TfToken("lin_rec709_scene");
+}
+
+std::optional<RenderingSpace>
+parseRenderingSpace(const TfToken& token)
+{
+    if (token.IsEmpty() || token == renderingSpaceToken(RenderingSpace::LinearRec709) || token == TfToken("lin_rec709"))
+        return RenderingSpace::LinearRec709;
+    if (token == renderingSpaceToken(RenderingSpace::ACEScg) || token == TfToken("acescg"))
+        return RenderingSpace::ACEScg;
+    return std::nullopt;
+}
+
+std::array<float, 8>
+renderingSpaceChromaticities(RenderingSpace space)
+{
+    // Keep the original AP1 primaries and ACES white point. OpenUSD 25.11's GfColorSpace uses D65-adapted AP1.
+    constexpr std::array<float, 8> acesCg { 0.713f, 0.293f, 0.165f, 0.830f, 0.128f, 0.044f, 0.32168f, 0.33767f };
+    constexpr std::array<float, 8> rec709 { 0.640f, 0.330f, 0.300f, 0.600f, 0.150f, 0.060f, 0.3127f, 0.3290f };
+    return space == RenderingSpace::ACEScg ? acesCg : rec709;
+}
+
+float
+srgbToLinear(float value)
+{
+    return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
+}
+
+float
+linearToSrgb(float value)
+{
+    return value <= 0.0031308f ? value * 12.92f : 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
+}
+
+float
+cameraExposureScale(const UsdGeomCamera& camera, UsdTimeCode time)
+{
+    const float scale = camera ? camera.ComputeLinearExposureScale(time) : 1.0f;
+    return std::isfinite(scale) && scale >= 0.0f ? scale : 1.0f;
+}
+
 class ColorTransformPrivate {
 public:
     explicit ColorTransformPrivate(Hgi* hgi);
@@ -33,8 +87,9 @@ public:
     static OCIO::ConstConfigRcPtr config();
     static QString configName();
     static QStringList views();
-    static OCIO::ConstCPUProcessorRcPtr displayProcessor(const QString& view);
-    static QImage displayImage(const QImage& linear, const QString& view);
+    static OCIO::DisplayViewTransformRcPtr displayTransform(const ColorManagementSettings& settings);
+    static OCIO::ConstCPUProcessorRcPtr displayProcessor(const ColorManagementSettings& settings);
+    static QImage displayImage(const QImage& linear, const ColorManagementSettings& settings);
 
     struct Data {
         Hgi* hgi = nullptr;
@@ -42,6 +97,7 @@ public:
         HgiTextureHandleVector textures;
         HgiSamplerHandleVector samplers;
         QString view;
+        RenderingSpace renderingSpace = RenderingSpace::LinearRec709;
         HgiFormat format = HgiFormatInvalid;
         bool valid = false;
     } d;
@@ -126,6 +182,46 @@ ColorTransformPrivate::configName()
     return QStringLiteral("studio-config-v2.2.0_aces-v1.3_ocio-v2.4");
 }
 
+GfVec4f
+renderingColorFromSrgb(const QColor& color, RenderingSpace space)
+{
+    GfVec4f result(srgbToLinear(color.redF()), srgbToLinear(color.greenF()), srgbToLinear(color.blueF()),
+                   color.alphaF());
+    if (space == RenderingSpace::ACEScg) {
+        static const auto processor = ColorTransformPrivate::config()
+                                          ->getProcessor(ocioRenderingSpace(RenderingSpace::LinearRec709),
+                                                         ocioRenderingSpace(space))
+                                          ->getDefaultCPUProcessor();
+        processor->applyRGB(result.data());
+    }
+    return result;
+}
+
+QColor
+displayColorFromSrgb(const QColor& color, const ColorManagementSettings& settings)
+{
+    if (!color.isValid())
+        return {};
+
+    // Preview the straight color even when the background carries coverage.
+    // A one-pixel image uses the same exposure, view, gamma, and byte encoding as IPR.
+    QImage linear(1, 1, QImage::Format_RGBA32FPx4_Premultiplied);
+    if (linear.isNull())
+        return {};
+    const auto scene = renderingColorFromSrgb(color, settings.renderingSpace);
+    auto* rgba = reinterpret_cast<float*>(linear.bits());
+    rgba[0] = scene[0];
+    rgba[1] = scene[1];
+    rgba[2] = scene[2];
+    rgba[3] = 1.0f;
+    const auto display = colorManagementImage(linear, settings);
+    if (display.isNull())
+        return {};
+    QColor result = display.pixelColor(0, 0);
+    result.setAlphaF(color.alphaF());
+    return result;
+}
+
 QStringList
 ColorTransformPrivate::views()
 {
@@ -146,57 +242,83 @@ ColorTransformPrivate::replaceAll(std::string& text, const std::string& from, co
     }
 }
 
+OCIO::DisplayViewTransformRcPtr
+ColorTransformPrivate::displayTransform(const ColorManagementSettings& settings)
+{
+    const auto transform = OCIO::DisplayViewTransform::Create();
+    transform->setSrc(ocioRenderingSpace(settings.renderingSpace));
+    transform->setDisplay("sRGB - Display");
+    transform->setView(settings.view.toUtf8().constData());
+    return transform;
+}
+
 OCIO::ConstCPUProcessorRcPtr
-ColorTransformPrivate::displayProcessor(const QString& view)
+ColorTransformPrivate::displayProcessor(const ColorManagementSettings& settings)
 {
     // Share the four immutable view processors across material renderers. OCIO's
     // CPU optimization/LUT setup must not repeat for every visible shaderball.
     static QMutex mutex;
     static QHash<QString, OCIO::ConstCPUProcessorRcPtr> processors;
     QMutexLocker lock(&mutex);
-    const auto cached = processors.constFind(view);
+    const auto space = ocioRenderingSpace(settings.renderingSpace);
+    const QString key = QString::fromLatin1(space) + QLatin1Char('/') + settings.view;
+    const auto cached = processors.constFind(key);
     if (cached != processors.cend())
         return cached.value();
-    const auto transform = OCIO::DisplayViewTransform::Create();
-    transform->setSrc("Linear Rec.709 (sRGB)");
-    transform->setDisplay("sRGB - Display");
-    transform->setView(view.toUtf8().constData());
-    const auto processor = config()->getProcessor(transform)->getDefaultCPUProcessor();
-    processors.insert(view, processor);
+    const auto processor = config()->getProcessor(displayTransform(settings))->getDefaultCPUProcessor();
+    processors.insert(key, processor);
     return processor;
 }
 
 QImage
-ColorTransformPrivate::displayImage(const QImage& linear, const QString& view)
+ColorTransformPrivate::displayImage(const QImage& linear, const ColorManagementSettings& settings)
 {
     if (linear.isNull() || linear.format() != QImage::Format_RGBA32FPx4_Premultiplied)
         return {};
-    PerfScope scope("material.swatch.display_transform");
+    PerfScope scope("color_management.cpu_display_transform");
     try {
+        const float exposure = settings.cameraExposure * std::exp2(settings.exposure);
+        const float inverseGamma = 1.0f / settings.gamma;
         QImage image = linear.copy();
+        if (image.isNull())
+            return {};
         for (int y = 0; y < image.height(); ++y) {
             auto* row = reinterpret_cast<float*>(image.scanLine(y));
             for (int x = 0; x < image.width(); ++x) {
                 float* pixel = row + x * 4;
                 for (int c = 0; c < 3; ++c)
-                    pixel[c] = pixel[3] > 0.0f ? pixel[c] / pixel[3] : 0.0f;
+                    pixel[c] = pixel[3] > 0.0f ? (pixel[c] / pixel[3]) * exposure : 0.0f;
             }
         }
-        if (view != QStringLiteral("Raw")) {
-            const auto processor = displayProcessor(view);
+        if (settings.view != QStringLiteral("Raw")) {
+            const auto processor = displayProcessor(settings);
             OCIO::PackedImageDesc pixels(image.bits(), image.width(), image.height(), 4, OCIO::BIT_DEPTH_F32,
                                          sizeof(float), 4 * sizeof(float), image.bytesPerLine());
             processor->apply(pixels);
         }
+        QImage display(image.size(), QImage::Format_RGBA8888_Premultiplied);
+        if (display.isNull())
+            return {};
+        const auto encode = [](float value) {
+            return uchar(qRound(255.0f * std::clamp(std::isnan(value) ? 0.0f : value, 0.0f, 1.0f)));
+        };
         for (int y = 0; y < image.height(); ++y) {
-            auto* row = reinterpret_cast<float*>(image.scanLine(y));
-            for (int x = 0; x < image.width(); ++x)
-                for (int c = 0; c < 3; ++c)
-                    row[x * 4 + c] *= row[x * 4 + 3];
+            const auto* row = reinterpret_cast<const float*>(image.constScanLine(y));
+            auto* output = display.scanLine(y);
+            for (int x = 0; x < image.width(); ++x) {
+                const auto* pixel = row + x * 4;
+                for (int c = 0; c < 3; ++c) {
+                    float value = pixel[c];
+                    if (inverseGamma != 1.0f)
+                        value = std::copysign(std::pow(std::abs(value), inverseGamma), value);
+                    output[x * 4 + c] = std::min(encode(value * pixel[3]), encode(pixel[3]));
+                }
+                output[x * 4 + 3] = encode(pixel[3]);
+            }
         }
-        return image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+        return display;
     } catch (const std::exception& error) {
-        qWarning() << "Material OCIO transform failed:" << error.what();
+        qWarning() << "CPU OCIO display transform failed:" << error.what();
         return {};
     }
 }
@@ -204,7 +326,13 @@ ColorTransformPrivate::displayImage(const QImage& linear, const QString& view)
 QImage
 colorManagementImage(const QImage& linear, const QString& view)
 {
-    return ColorTransformPrivate::displayImage(linear, view);
+    return colorManagementImage(linear, ColorManagementSettings { 0.0f, 1.0f, view });
+}
+
+QImage
+colorManagementImage(const QImage& linear, const ColorManagementSettings& settings)
+{
+    return ColorTransformPrivate::displayImage(linear, settings);
 }
 
 QString
@@ -227,11 +355,12 @@ ColorTransform::~ColorTransform() = default;
 bool
 ColorTransform::prepare(const ColorManagementSettings& settings, HgiFormat format)
 {
-    if (p->d.view == settings.view && p->d.format == format)
+    if (p->d.view == settings.view && p->d.renderingSpace == settings.renderingSpace && p->d.format == format)
         return p->d.valid;
     PerfScope scope("color_management.program.create");
     p->clear();
     p->d.view = settings.view;
+    p->d.renderingSpace = settings.renderingSpace;
     p->d.format = format;
     p->d.valid = false;
     try {
@@ -246,11 +375,7 @@ ColorTransform::prepare(const ColorManagementSettings& settings, HgiFormat forma
         std::string code;
         std::string arguments;
         if (settings.view != QStringLiteral("Raw")) {
-            const auto transform = OCIO::DisplayViewTransform::Create();
-            transform->setSrc("Linear Rec.709 (sRGB)");
-            transform->setDisplay("sRGB - Display");
-            transform->setView(settings.view.toUtf8().constData());
-            const auto processor = p->config()->getProcessor(transform)->getDefaultGPUProcessor();
+            const auto processor = p->config()->getProcessor(p->displayTransform(settings))->getDefaultGPUProcessor();
             auto desc = OCIO::GpuShaderDesc::CreateShaderDesc();
             desc->setFunctionName("stagevizDisplay");
             desc->setResourcePrefix("stagevizOcio");
@@ -311,7 +436,7 @@ void
 ColorTransform::draw(const HgiTextureHandle& input, const HgiTextureHandle& output,
                      const ColorManagementSettings& settings)
 {
-    const float constants[] = { std::exp2(settings.exposure), 1.0f / settings.gamma };
+    const float constants[] = { settings.cameraExposure * std::exp2(settings.exposure), 1.0f / settings.gamma };
     HgiTextureHandleVector textures { input };
     textures.insert(textures.end(), p->d.textures.begin(), p->d.textures.end());
     HgiSamplerHandleVector samplers(1);

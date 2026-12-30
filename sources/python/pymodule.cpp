@@ -7,6 +7,7 @@
 #include "mcp/mcpserver.h"
 #include "pyapplication.h"
 #include "pycommand.h"
+#include "pyhydrarenderer.h"
 #include "pyplugins.h"
 #include "pyrender.h"
 #include "pyrenderengine.h"
@@ -182,6 +183,9 @@ PyInit_stageviz(void)
     if (!initPyRenderEngineType())
         return nullptr;
 
+    if (!initPyHydraRendererType())
+        return nullptr;
+
     if (!initPyViewCameraType())
         return nullptr;
 
@@ -216,6 +220,11 @@ PyInit_stageviz(void)
     }
 
     if (addPyRenderEngineType(module) < 0) {
+        Py_DECREF(module);
+        return nullptr;
+    }
+
+    if (addPyHydraRendererType(module) < 0) {
         Py_DECREF(module);
         return nullptr;
     }
@@ -337,13 +346,14 @@ PyInit_stageviz(void)
     PyModule_AddIntConstant(module, "ColorError", static_cast<int>(UI::ColorRole::Error));
 
     PyModule_AddIntConstant(module, "IconArrow", static_cast<int>(UI::IconRole::Arrow));
-    PyModule_AddIntConstant(module, "IconDisplay", static_cast<int>(UI::IconRole::Display));
     PyModule_AddIntConstant(module, "IconBranchClosed", static_cast<int>(UI::IconRole::BranchClosed));
     PyModule_AddIntConstant(module, "IconBranchOpen", static_cast<int>(UI::IconRole::BranchOpen));
+    PyModule_AddIntConstant(module, "IconCamera", static_cast<int>(UI::IconRole::Camera));
     PyModule_AddIntConstant(module, "IconChecked", static_cast<int>(UI::IconRole::Checked));
     PyModule_AddIntConstant(module, "IconClear", static_cast<int>(UI::IconRole::Clear));
     PyModule_AddIntConstant(module, "IconCode", static_cast<int>(UI::IconRole::Code));
     PyModule_AddIntConstant(module, "IconCollapse", static_cast<int>(UI::IconRole::Collapse));
+    PyModule_AddIntConstant(module, "IconDisplay", static_cast<int>(UI::IconRole::Display));
     PyModule_AddIntConstant(module, "IconDropdown", static_cast<int>(UI::IconRole::DropDown));
     PyModule_AddIntConstant(module, "IconExpand", static_cast<int>(UI::IconRole::Expand));
     PyModule_AddIntConstant(module, "IconExport", static_cast<int>(UI::IconRole::Export));
@@ -358,7 +368,9 @@ PyInit_stageviz(void)
     PyModule_AddIntConstant(module, "IconMaterial", static_cast<int>(UI::IconRole::Material));
     PyModule_AddIntConstant(module, "IconOpen", static_cast<int>(UI::IconRole::Open));
     PyModule_AddIntConstant(module, "IconPartiallyChecked", static_cast<int>(UI::IconRole::PartiallyChecked));
+    PyModule_AddIntConstant(module, "IconPause", static_cast<int>(UI::IconRole::Pause));
     PyModule_AddIntConstant(module, "IconPayload", static_cast<int>(UI::IconRole::Payload));
+    PyModule_AddIntConstant(module, "IconPlay", static_cast<int>(UI::IconRole::Play));
     PyModule_AddIntConstant(module, "IconPrim", static_cast<int>(UI::IconRole::Prim));
     PyModule_AddIntConstant(module, "IconRedo", static_cast<int>(UI::IconRole::Redo));
     PyModule_AddIntConstant(module, "IconRight", static_cast<int>(UI::IconRole::Right));

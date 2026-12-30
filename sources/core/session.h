@@ -231,6 +231,7 @@ public:
      *
      * Clears any existing stage and initializes a fresh one.
      *
+     * @param policy Initial payload loading policy.
      * @return True if creation succeeded.
      */
     bool newStage(LoadPolicy policy = LoadPolicy::All);

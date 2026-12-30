@@ -80,7 +80,7 @@ public:
 QPointF
 ViewportGizmoPrivate::axisDirection(int axis)
 {
-    const GfMatrix4d view = d.host->viewCamera()->camera().GetFrustum().ComputeViewMatrix();
+    const GfMatrix4d view = d.host->viewportCamera().GetFrustum().ComputeViewMatrix();
     const GfVec3d worldAxis = d.frame.mode == Mode::Scale ? scaleAxisVector(axis) : axisVector(axis);
     if (worldAxis.GetLengthSq() < 1e-12)
         return {};
@@ -111,7 +111,7 @@ ViewportGizmoPrivate::projectPoint(const GfVec3d& world, QPointF& screen)
     transform.SetScale(handleRadius());
     transform *= d.frame.orientation;
     transform.SetTranslateOnly(d.frame.pivot);
-    const auto camera = gizmoprojection::camera(d.host->viewCamera()->camera(), transform);
+    const auto camera = gizmoprojection::camera(d.host->viewportCamera(), transform);
     return gizmoprojection::project(camera, d.host->cameraGateRect(), world, screen);
 }
 
@@ -159,7 +159,7 @@ ViewportGizmoPrivate::worldPerPixel(const GfVec3d& pivot)
     // camera-space depth for perspective sizing so off-axis selections do not
     // get oversized from their Euclidean distance to the camera.
     const int height = std::max(1, d.host->widget()->height());
-    const GfCamera camera = d.host->viewCamera()->camera();
+    const GfCamera camera = d.host->viewportCamera();
     const GfFrustum frustum = camera.GetFrustum();
     const double windowHeight = frustum.GetWindow().GetSize()[1];
     if (!std::isfinite(windowHeight) || windowHeight <= 0.0)

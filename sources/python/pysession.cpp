@@ -11,6 +11,7 @@
 #include "pyviewstate.h"
 #include <QReadWriteLock>
 #include <limits>
+#include <pxr/base/tf/pyLock.h>
 
 namespace stageviz::python {
 
@@ -647,7 +648,13 @@ PySession_stage(PySessionObject* self, PyObject*)
     if (!checkSession(self->session))
         return nullptr;
 
-    return wrapUsdStage(self->session->stage());
+    UsdStageRefPtr stage;
+    {
+        // A stage writer can deliver Python USD notices while holding the lock.
+        pxr::TfPyEnsureGILUnlockedObj allowPythonThreads;
+        stage = self->session->stage();
+    }
+    return wrapUsdStage(stage);
 }
 
 static PyObject*
@@ -678,7 +685,12 @@ PySession_primsUpdate(PySessionObject* self, PyObject*)
     if (!checkSession(self->session))
         return nullptr;
 
-    return PyLong_FromLong(static_cast<long>(self->session->primsUpdate()));
+    Session::PrimsUpdate update;
+    {
+        pxr::TfPyEnsureGILUnlockedObj allowPythonThreads;
+        update = self->session->primsUpdate();
+    }
+    return PyLong_FromLong(static_cast<long>(update));
 }
 
 static PyObject*
@@ -742,7 +754,7 @@ PySession_viewState(PySessionObject* self, PyObject*)
     if (!checkSession(self->session))
         return nullptr;
 
-    return createPyViewState(self->session->viewState());
+    return createPyViewState(self->session);
 }
 
 static PyObject*

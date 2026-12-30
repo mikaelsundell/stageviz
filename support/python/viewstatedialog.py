@@ -52,7 +52,7 @@ class ViewStateDialog(QtWidgets.QDialog):
 
         self._session = stageviz.session()
         self._view_state = self._session.viewState()
-        self._camera = self._view_state.camera()
+        self._camera = self._view_state.viewCamera()
 
         layout = QtWidgets.QVBoxLayout(self)
 
@@ -620,7 +620,7 @@ class ViewStateDialog(QtWidgets.QDialog):
 
     def frame_all(self):
         try:
-            self._camera.frameAll()
+            self._camera.frame(self._session.boundingBox())
             self.refresh_controls()
 
         except Exception:

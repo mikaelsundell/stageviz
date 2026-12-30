@@ -183,7 +183,7 @@ MaterialSwatch::paintEvent(QPaintEvent* event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-    const QColor backgroundColor = stageviz::ui()->color(UI::ColorRole::Render);
+    const QColor backgroundColor = stageviz::ui()->color(UI::ColorRole::ItemAlt);
     const QColor border = stageviz::ui()->color(UI::ColorRole::BorderAlt);
 
     painter.fillRect(rect(), backgroundColor);

@@ -510,7 +510,7 @@ ProgressDialogPrivate::updateStatus(size_t completed, size_t expected)
 }
 
 ProgressDialog::ProgressDialog(QWidget* parent)
-    : QDialog(parent)
+    : QWidget(parent)
     , p(new ProgressDialogPrivate())
 {
     p->d.dialog = this;

@@ -109,7 +109,11 @@ PythonDialogPrivate::init()
     QObject::connect(session(), &Session::stageChanged, this, &PythonDialogPrivate::stageChanged);
 
     auto* find = new QShortcut(QKeySequence::Find, d.dialog.data());
+    find->setContext(Qt::WidgetWithChildrenShortcut);
     QObject::connect(find, &QShortcut::activated, this, [this]() { focusFind(); });
+    auto* run = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), d.dialog.data());
+    run->setContext(Qt::WidgetWithChildrenShortcut);
+    QObject::connect(run, &QShortcut::activated, d.ui->run, &QAbstractButton::click);
 
     updateClearButton();
 }
@@ -433,10 +437,10 @@ PythonDialogPrivate::showEditorContextMenu(const QPoint& pos)
     QAction* findAction = menu->addAction(tr("Find"));
     QObject::connect(findAction, &QAction::triggered, this, [this]() { focusFind(); });
 
-    QAction* findNextAction = menu->addAction(tr("Find Next"));
+    QAction* findNextAction = menu->addAction(tr("Find next"));
     QObject::connect(findNextAction, &QAction::triggered, this, [this]() { findNext(); });
 
-    QAction* findPreviousAction = menu->addAction(tr("Find Previous"));
+    QAction* findPreviousAction = menu->addAction(tr("Find previous"));
     QObject::connect(findPreviousAction, &QAction::triggered, this, [this]() { findPrevious(); });
 
     menu->exec(d.ui->editor->viewport()->mapToGlobal(pos));
@@ -457,7 +461,7 @@ PythonDialogPrivate::clear()
 }
 
 PythonDialog::PythonDialog(QWidget* parent)
-    : QDialog(parent)
+    : QWidget(parent)
     , p(new PythonDialogPrivate())
 {
     p->d.dialog = this;

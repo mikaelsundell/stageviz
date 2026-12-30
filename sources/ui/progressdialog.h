@@ -5,8 +5,8 @@
 #pragma once
 
 #include "stageviz.h"
-#include <QDialog>
 #include <QScopedPointer>
+#include <QWidget>
 
 namespace stageviz {
 
@@ -16,7 +16,7 @@ class ProgressDialogPrivate;
  * @class ProgressDialog
  * @brief Tool dialog hosting the application progress view.
  */
-class ProgressDialog : public QDialog {
+class ProgressDialog : public QWidget {
     Q_OBJECT
 public:
     /**

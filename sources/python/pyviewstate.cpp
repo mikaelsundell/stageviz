@@ -5,8 +5,11 @@
 #include "pyviewstate.h"
 #include "pyutils.h"
 #include "pyviewcamera.h"
+#include "session.h"
+#include <QReadLocker>
 #include <algorithm>
 #include <cmath>
+#include <pxr/usd/usdGeom/camera.h>
 
 namespace stageviz::python {
 
@@ -20,18 +23,38 @@ static PyObject*
 PyViewState_new(PyTypeObject* type, PyObject*, PyObject*)
 {
     PyViewStateObject* self = reinterpret_cast<PyViewStateObject*>(type->tp_alloc(type, 0));
-    if (self)
+    if (self) {
         self->viewState = nullptr;
+        self->session = nullptr;
+    }
     return reinterpret_cast<PyObject*>(self);
 }
 
 static PyObject*
-PyViewState_camera(PyViewStateObject* self, PyObject*)
+PyViewState_viewCamera(PyViewStateObject* self, PyObject*)
 {
     if (!checkViewState(self->viewState))
         return nullptr;
 
-    return createPyViewCamera(self->viewState->camera());
+    return createPyViewCamera(self->viewState->viewCamera());
+}
+
+static PyObject*
+PyViewState_currentCamera(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+
+    const auto path = self->viewState->cameraPath();
+    if (path.IsPrimPath()) {
+        QReadLocker locker(self->session->stageLock());
+        const auto stage = self->session->stageUnsafe();
+        const pxr::UsdGeomCamera camera(stage ? stage->GetPrimAtPath(path) : pxr::UsdPrim());
+        if (camera)
+            return createGfCameraCapsule(camera.GetCamera(pxr::UsdTimeCode(self->viewState->viewportTime())));
+    }
+
+    return createGfCameraCapsule(self->viewState->viewCamera()->camera());
 }
 
 static PyObject*
@@ -636,6 +659,56 @@ PyViewState_showRender(PyViewStateObject* self, PyObject*)
 }
 
 static PyObject*
+PyViewState_materialPurpose(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    return PyUnicode_FromString(materialPurposeName(self->viewState->materialPurpose()).toUtf8().constData());
+}
+
+static PyObject*
+PyViewState_setMaterialPurpose(PyViewStateObject* self, PyObject* args)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    const char* name;
+    if (!PyArg_ParseTuple(args, "s:setMaterialPurpose", &name))
+        return nullptr;
+    const auto purpose = parseMaterialPurpose(QString::fromUtf8(name));
+    if (!purpose) {
+        PyErr_SetString(PyExc_ValueError, "Expected default, preview or full");
+        return nullptr;
+    }
+    self->viewState->setMaterialPurpose(*purpose);
+    Py_RETURN_NONE;
+}
+
+static PyObject*
+PyViewState_iprMaterialPurpose(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    return PyUnicode_FromString(materialPurposeName(self->viewState->iprMaterialPurpose()).toUtf8().constData());
+}
+
+static PyObject*
+PyViewState_setIprMaterialPurpose(PyViewStateObject* self, PyObject* args)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    const char* name;
+    if (!PyArg_ParseTuple(args, "s:setIprMaterialPurpose", &name))
+        return nullptr;
+    const auto purpose = parseMaterialPurpose(QString::fromUtf8(name));
+    if (!purpose) {
+        PyErr_SetString(PyExc_ValueError, "Expected default, preview or full");
+        return nullptr;
+    }
+    self->viewState->setIprMaterialPurpose(*purpose);
+    Py_RETURN_NONE;
+}
+
+static PyObject*
 PyViewState_setShowRender(PyViewStateObject* self, PyObject* args)
 {
     if (!checkViewState(self->viewState))
@@ -826,6 +899,52 @@ PyViewState_setPerformanceStatsEnabled(PyViewStateObject* self, PyObject* args)
 }
 
 static PyObject*
+PyViewState_renderingSpaceVisible(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+
+    return PyBool_FromLong(self->viewState->renderingSpaceVisible());
+}
+
+static PyObject*
+PyViewState_setRenderingSpaceVisible(PyViewStateObject* self, PyObject* args)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+
+    int visible = 0;
+    if (!PyArg_ParseTuple(args, "p", &visible))
+        return nullptr;
+
+    self->viewState->setRenderingSpaceVisible(visible != 0);
+    Py_RETURN_NONE;
+}
+
+static PyObject*
+PyViewState_viewTransformVisible(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+
+    return PyBool_FromLong(self->viewState->viewTransformVisible());
+}
+
+static PyObject*
+PyViewState_setViewTransformVisible(PyViewStateObject* self, PyObject* args)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+
+    int visible = 0;
+    if (!PyArg_ParseTuple(args, "p", &visible))
+        return nullptr;
+
+    self->viewState->setViewTransformVisible(visible != 0);
+    Py_RETURN_NONE;
+}
+
+static PyObject*
 PyViewState_cameraAxisEnabled(PyViewStateObject* self, PyObject*)
 {
     if (!checkViewState(self->viewState))
@@ -845,6 +964,101 @@ PyViewState_setCameraAxisEnabled(PyViewStateObject* self, PyObject* args)
         return nullptr;
 
     self->viewState->setCameraAxisEnabled(enabled != 0);
+    Py_RETURN_NONE;
+}
+
+static PyObject*
+PyViewState_cameraNameEnabled(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+
+    return PyBool_FromLong(self->viewState->cameraNameEnabled());
+}
+
+static PyObject*
+PyViewState_setCameraNameEnabled(PyViewStateObject* self, PyObject* args)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+
+    int enabled = 0;
+    if (!PyArg_ParseTuple(args, "p", &enabled))
+        return nullptr;
+
+    self->viewState->setCameraNameEnabled(enabled != 0);
+    Py_RETURN_NONE;
+}
+
+static PyObject*
+PyViewState_cameraFilmbackLensEnabled(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    return PyBool_FromLong(self->viewState->cameraFilmbackLensEnabled());
+}
+
+static PyObject*
+PyViewState_setCameraFilmbackLensEnabled(PyViewStateObject* self, PyObject* args)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+
+    int enabled = 0;
+    if (!PyArg_ParseTuple(args, "p", &enabled))
+        return nullptr;
+
+    self->viewState->setCameraFilmbackLensEnabled(enabled != 0);
+    Py_RETURN_NONE;
+}
+
+static PyObject*
+PyViewState_cameraExposureEnabled(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    return PyBool_FromLong(self->viewState->cameraExposureEnabled());
+}
+
+static PyObject*
+PyViewState_setCameraExposureEnabled(PyViewStateObject* self, PyObject* args)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+
+    int enabled = 0;
+    if (!PyArg_ParseTuple(args, "p", &enabled))
+        return nullptr;
+
+    self->viewState->setCameraExposureEnabled(enabled != 0);
+    Py_RETURN_NONE;
+}
+
+static PyObject*
+PyViewState_cameraPath(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    return PyUnicode_FromString(self->viewState->cameraPath().GetText());
+}
+
+static PyObject*
+PyViewState_cameraSettingsEnabled(PyViewStateObject* self, PyObject*)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    return PyBool_FromLong(self->viewState->cameraSettingsEnabled());
+}
+
+static PyObject*
+PyViewState_setCameraSettingsEnabled(PyViewStateObject* self, PyObject* args)
+{
+    if (!checkViewState(self->viewState))
+        return nullptr;
+    int enabled = 0;
+    if (!PyArg_ParseTuple(args, "p", &enabled))
+        return nullptr;
+    self->viewState->setCameraSettingsEnabled(enabled != 0);
     Py_RETURN_NONE;
 }
 
@@ -942,6 +1156,12 @@ PyViewState_setColorView(PyViewStateObject* self, PyObject* args)
 }
 
 static PyMethodDef PyViewState_methods[] = {
+    { "cameraPath", reinterpret_cast<PyCFunction>(PyViewState_cameraPath), METH_NOARGS,
+      "Get the active scene camera path" },
+    { "cameraSettingsEnabled", reinterpret_cast<PyCFunction>(PyViewState_cameraSettingsEnabled), METH_NOARGS,
+      "Get whether to apply scene camera exposure in the viewport and IPR" },
+    { "setCameraSettingsEnabled", reinterpret_cast<PyCFunction>(PyViewState_setCameraSettingsEnabled), METH_VARARGS,
+      "Set whether to apply scene camera exposure in the viewport and IPR" },
     { "exposure", reinterpret_cast<PyCFunction>(PyViewState_exposure), METH_NOARGS, "Get viewport exposure" },
     { "setExposure", reinterpret_cast<PyCFunction>(PyViewState_setExposure), METH_VARARGS, "Set viewport exposure" },
     { "gamma", reinterpret_cast<PyCFunction>(PyViewState_gamma), METH_NOARGS, "Get viewport gamma" },
@@ -950,7 +1170,11 @@ static PyMethodDef PyViewState_methods[] = {
     { "colorViews", reinterpret_cast<PyCFunction>(PyViewState_colorViews), METH_NOARGS, "Viewport OCIO view" },
     { "setColorView", reinterpret_cast<PyCFunction>(PyViewState_setColorView), METH_VARARGS, "Viewport OCIO view" },
 
-    { "camera", reinterpret_cast<PyCFunction>(PyViewState_camera), METH_NOARGS, "Get the view camera wrapper" },
+    { "camera", reinterpret_cast<PyCFunction>(PyViewState_viewCamera), METH_NOARGS, "Alias for viewCamera()" },
+    { "viewCamera", reinterpret_cast<PyCFunction>(PyViewState_viewCamera), METH_NOARGS,
+      "Get the viewport camera controller" },
+    { "currentCamera", reinterpret_cast<PyCFunction>(PyViewState_currentCamera), METH_NOARGS,
+      "Get a capsule containing the evaluated active camera" },
 
     { "backgroundColor", reinterpret_cast<PyCFunction>(PyViewState_backgroundColor), METH_NOARGS,
       "Get the viewport background color as (r, g, b, a)" },
@@ -1067,6 +1291,14 @@ static PyMethodDef PyViewState_methods[] = {
       "Get viewport render purpose visibility" },
     { "setShowRender", reinterpret_cast<PyCFunction>(PyViewState_setShowRender), METH_VARARGS,
       "Set viewport render purpose visibility" },
+    { "materialPurpose", reinterpret_cast<PyCFunction>(PyViewState_materialPurpose), METH_NOARGS,
+      "Get the viewport material binding purpose" },
+    { "setMaterialPurpose", reinterpret_cast<PyCFunction>(PyViewState_setMaterialPurpose), METH_VARARGS,
+      "Set the viewport material binding purpose" },
+    { "iprMaterialPurpose", reinterpret_cast<PyCFunction>(PyViewState_iprMaterialPurpose), METH_NOARGS,
+      "Get the IPR material binding purpose" },
+    { "setIprMaterialPurpose", reinterpret_cast<PyCFunction>(PyViewState_setIprMaterialPurpose), METH_VARARGS,
+      "Set the IPR material binding purpose" },
     { "sceneMaterialsEnabled", reinterpret_cast<PyCFunction>(PyViewState_sceneMaterialsEnabled), METH_NOARGS,
       "Get the scene material state" },
     { "setSceneMaterialsEnabled", reinterpret_cast<PyCFunction>(PyViewState_setSceneMaterialsEnabled), METH_VARARGS,
@@ -1100,10 +1332,33 @@ static PyMethodDef PyViewState_methods[] = {
     { "setPerformanceStatsEnabled", reinterpret_cast<PyCFunction>(PyViewState_setPerformanceStatsEnabled), METH_VARARGS,
       "Set the performance statistics display state" },
 
+    { "renderingSpaceVisible", reinterpret_cast<PyCFunction>(PyViewState_renderingSpaceVisible), METH_NOARGS,
+      "Get the rendering space overlay visibility" },
+    { "setRenderingSpaceVisible", reinterpret_cast<PyCFunction>(PyViewState_setRenderingSpaceVisible), METH_VARARGS,
+      "Set the rendering space overlay visibility" },
+
+    { "viewTransformVisible", reinterpret_cast<PyCFunction>(PyViewState_viewTransformVisible), METH_NOARGS,
+      "Get the view transform overlay visibility" },
+    { "setViewTransformVisible", reinterpret_cast<PyCFunction>(PyViewState_setViewTransformVisible), METH_VARARGS,
+      "Set the view transform overlay visibility" },
+
     { "cameraAxisEnabled", reinterpret_cast<PyCFunction>(PyViewState_cameraAxisEnabled), METH_NOARGS,
       "Get the camera axis display state" },
     { "setCameraAxisEnabled", reinterpret_cast<PyCFunction>(PyViewState_setCameraAxisEnabled), METH_VARARGS,
       "Set the camera axis display state" },
+
+    { "cameraNameEnabled", reinterpret_cast<PyCFunction>(PyViewState_cameraNameEnabled), METH_NOARGS,
+      "Get the camera name display state" },
+    { "setCameraNameEnabled", reinterpret_cast<PyCFunction>(PyViewState_setCameraNameEnabled), METH_VARARGS,
+      "Set the camera name display state" },
+    { "cameraFilmbackLensEnabled", reinterpret_cast<PyCFunction>(PyViewState_cameraFilmbackLensEnabled), METH_NOARGS,
+      "Get the camera filmback and lens display state" },
+    { "setCameraFilmbackLensEnabled", reinterpret_cast<PyCFunction>(PyViewState_setCameraFilmbackLensEnabled),
+      METH_VARARGS, "Set the camera filmback and lens display state" },
+    { "cameraExposureEnabled", reinterpret_cast<PyCFunction>(PyViewState_cameraExposureEnabled), METH_NOARGS,
+      "Get the camera exposure row display state" },
+    { "setCameraExposureEnabled", reinterpret_cast<PyCFunction>(PyViewState_setCameraExposureEnabled), METH_VARARGS,
+      "Set the camera exposure row display state" },
 
     { nullptr }
 };
@@ -1137,8 +1392,9 @@ addPyViewStateType(PyObject* module)
 }
 
 PyObject*
-createPyViewState(ViewState* viewState)
+createPyViewState(Session* session)
 {
+    auto* viewState = session ? session->viewState() : nullptr;
     if (!viewState)
         Py_RETURN_NONE;
 
@@ -1152,7 +1408,9 @@ createPyViewState(ViewState* viewState)
     if (!object)
         return nullptr;
 
-    reinterpret_cast<PyViewStateObject*>(object)->viewState = viewState;
+    auto* wrapper = reinterpret_cast<PyViewStateObject*>(object);
+    wrapper->viewState = viewState;
+    wrapper->session = session;
     return object;
 }
 

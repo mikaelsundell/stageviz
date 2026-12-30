@@ -194,6 +194,10 @@ overlay enabled. It checks unchanged handle topology, finite transforms, selecti
 and rendered color bounds to detect spikes that only occur on the GPU. The
 external MCP regression controller records independent stage/selection evidence.
 
+`viewport_look_through_gizmo_api` checks that the viewport hides transform
+handles for the sole selected look-through camera, keeps its numeric controls
+available, and restores the handles when the camera or selection changes.
+
 `viewport_gizmo_clipping_api` checks perspective and orthographic gizmo bounds
 outside the document clipping range, unchanged viewport framing, and rejection
 behind the eye. The scene, grid and gizmo rendering changes are also exercised
@@ -336,6 +340,42 @@ APIs, argument/keyword drift, constant/enum drift and invalid Python syntax.
 Run them without a build using `python3 CTest/check_python_documentation.py` and
 `python3 CTest/test_python_documentation.py`. These checks do not initialize USD,
 Qt or the viewer, and do not replace behavior regressions or graphics checks.
+
+`stageviz.hydra_renderer_discovery` verifies metadata-only Hydra plugin discovery,
+including repeated enumeration of a registered plugin with a missing library.
+It requires neither RenderMan nor a graphics context. The embedded companion is
+`python/testhydrarenderer.py`. Set `STAGEVIZ_TEST_HYDRA_RENDERER` to a registered
+CPU renderer ID to exercise camera motion, geometry and light edits, and
+undo/redo in a disposable process. Discovery also checks that changing the
+RenderMan preference leaves the active bundle unchanged until restart. With
+the RenderMan RIS loader and `RMANTREE` set, the suite exercises standalone
+installation discovery or the packaged Runtime controls, and verifies that
+a newly created spotlight lights the scene. It covers live Light menu changes
+and verifies that an open preview switches to the replacement stage.
+The RIS color-space check switches between explicit and stage-default
+RenderSettings. It verifies the native render option from OSL, samples a
+MaterialX texture in both working spaces, and checks OCIO display agreement
+and ACEScg EXR pixels and chromaticities.
+The suite also checks display refresh, viewport camera switching, independent
+framing and resolution, multi-AOV and single-pass float EXR, display PNG
+export, typed delegate overrides, and undo for authored sample settings. It checks the startup
+checkerboard and verifies that the Render background changes display pixels
+while preserving the raw Beauty sample. The pixel picker is exercised while
+zoomed, with unclipped HDR and data samples, narrow-panel wrapping and
+restoration of the current render status. The shelf check also corrects an
+unsupported rendering space and verifies that the open IPR recovers.
+Both dock actions, the close control, and the shared RenderMan
+pause state are also covered.
+`STAGEVIZ_TEST_PRMAN_XPU=1` checks a direct XPU start, the two working spaces,
+display matching and EXR chromaticities, followed by a RIS → XPU → RIS switch. Set
+`RMAN_XPU_CPUCONFIG=0` and `RMAN_XPU_GPUCONFIG=0` to verify GPU-only use.
+The standalone attribute editor is exercised on
+cameras, lights and meshes, including applying a schema when editing a value
+and undoing both edits. The suite also checks a live MaterialX Standard Surface
+assignment.
+Run `python3 CTest/test_renderman_preflight.py`
+from the repository root for standalone binary compatibility preflight tests.
+See [Hydra rendering](../docs/hydra-renderer.md) for the current phase boundary.
 
 This directory registers native C++ regression tests through CTest. Enable
 them with `BUILD_TESTING=ON` in a configured Stageviz development build. The
@@ -487,8 +527,11 @@ pivot values, and releases it only after command completion.
 switches, failed opens preserving the active file, append/truncate, synchronous
 stop, and continued console capture. `python/testconsole.py` checks the public
 logging bindings. `python/testscenestats.py` checks that File > Close resets the
-viewport's stats to an empty-stage image, including closing with stats hidden;
-it requires a disposable viewer. These scripts expose `run()` and do not autorun.
+viewport's stats to an empty-stage image, including closing with stats hidden.
+It also verifies the independent camera HUD toggle and scene camera optics
+readout, and docks Material Editor, Python and Progress on both sides while
+keeping Console separate. It requires a disposable viewer. These scripts
+expose `run()` and do not autorun.
 
 
 `viewport_color_query_api` covers hue wraparound, RGB tolerances, shaded magenta,
@@ -795,19 +838,32 @@ are unchanged; this does not prevent explicit sleep or closing the lid.
 against OCIO's CPU reference for every bundled sRGB display view, including HDR,
 negative and partially transparent samples, exposure and viewing gamma.
 `render_color_management_gl_api` exercises HgiGL explicitly on Windows/Linux;
+`render_cpu_display_image_api` verifies that the CPU display transform separates
+HDR highlights through ACES and applies Raw exposure and gamma before encoding.
 macOS uses Metal because HgiGL requires OpenGL 4.5, beyond macOS support.
-`testcolormanagement.py` checks the embedded `PyOpenColorIO` import, Display menu
+`testcolormanagement.py` checks the embedded `PyOpenColorIO` import, Render menu
 structure and preset separators, bidirectional ViewState/Python/preset updates,
 custom values with no checked preset, validation, remembered
 state and selection outline colors. It requires a disposable app process and
-writes viewer captures and a Qt snapshot. Depth/ID capture and coincident-outline
-regressions remain separate focused checks.
+writes viewer captures and a Qt snapshot. With the Storm working-space backport,
+it also switches the rendering space on the same stage, checks undo and redo,
+and checks tagged and untagged material inputs through the framebuffer and
+display transform. It verifies the menu selection and switches again in
+isolation mode. It also checks the undoable Python command and reopens a saved
+ACEScg USD without a companion state file to verify the viewport's working space.
+Depth/ID capture and coincident-outline regressions remain separate focused checks.
 
-The initial viewport OCIO configuration is the built-in
-`studio-config-v2.2.0_aces-v1.3_ocio-v2.4`, with explicit Linear Rec.709 input and
-`sRGB - Display` output. Un-tone-mapped is the default view. Raw bypasses OCIO
-but keeps exposure/gamma adjustments. This does not change USD/MaterialX texture
-input authoring or infer arbitrary source texture color spaces.
+The `renderman-rendering-space` and `renderman-xpu-rendering-space` phases of
+`testhydrarenderer.py` check working-space changes, float EXR pixels and
+chromaticities for both Beauty-image and AOV exports.
+See the [color management walkthrough](../docs/color-management/README.md)
+for the synthetic texture, light, and HDRI comparisons and renderer limits.
+
+The viewport uses the built-in `studio-config-v2.2.0_aces-v1.3_ocio-v2.4`.
+The framebuffer's rendering space is the OCIO input and `sRGB - Display` is
+the output. Un-tone-mapped is the default view. Raw bypasses OCIO and keeps
+exposure and gamma adjustments. USD and MaterialX source-space tags control
+conversion before shading.
 
 For a packaged application, run
 `python3 CTest/benchmark/check_ocio_deployment.py --app <executable>`.
@@ -832,8 +888,8 @@ trace assertions. Both cases use synthetic materials.
 
 The material renderer keeps one linear image and one current display image per
 cached swatch in a 128 MiB LRU cache. It applies the selected session view with
-neutral exposure/gamma; texture-node image thumbnails retain their existing
-OpenImageIO preview path. Browser images remain visible while replacements are
+neutral exposure/gamma. Texture-node image thumbnails use their effective source
+tags for sRGB conversion. Browser images remain visible while replacements are
 requested, and only visible/requested swatches are reprocessed after view changes.
 Cached conversions use the same progressive queue as geometry renders, keeping
 menu changes responsive. Queued conversions retain source requests rather than
@@ -958,7 +1014,9 @@ Generic opinion clearing retains its existing override-only behavior.
 
 `testmaterialassignment` checks rendered colors for ordinary, parent and proxy
 assignments, whole-instance changes, Material Editor Assign/Select, viewport
-material drops, and undo/redo. The Outliner and viewport context menu share
+material drops, and undo/redo. It docks the Material Editor on each side and
+checks that adding, undoing, and redoing a sublayer updates the open browser.
+The Outliner and viewport context menu share
 Material > Source / divider / Clear below Transform. The suite checks these
 labels, Pivot > Center / divider / Reset, source selection, and Clear availability
 when only a weaker binding remains. Captures pair Qt state with composed bindings
@@ -974,23 +1032,43 @@ covers overriding a cached deployment configuration. `--no-build` leaves the
 existing configuration and binaries unchanged.
 
 Release embedded checks also wait for the numeric inspector's queued selection
-refresh and locate the Color menu through its current `displayColor` object name.
+refresh.
 
 ### Grouped prim context menu
 
 `testcontextmenu` checks the shared Outliner/viewport menu hierarchy, disabled
 Show/Hide and Clear headers, the divider before Other, native material provenance
 (inherited, stronger ancestor, instance owner and mixed owners), Source/Owner
-navigation, generic relationship targets, visibility commands and relationship
+navigation for distinct Default, Preview and Full bindings, generic relationship
+targets, visibility commands and relationship
 clearing with exact undo/redo. External MCP prim and selection queries bracket
 the phases. Generic relationship Clear removes current-target relationship specs;
 it does not promote proxy properties or traverse ancestors. Material clearing
 retains the explicit instance-owner promotion used by material assignment.
 
+The camera phase checks **Create → Camera**, **Look through**, projection
+presets, undo and redo, and fallback when the active camera is deleted. It
+switches a scene camera to orthographic in the Property Editor and checks the
+sphere against the effective viewport range and the authored clipping limits.
+`viewport_scene_camera_api` also checks world-space camera guide picking,
+time-sampled parent transforms, and restoration of the free camera pose. It
+covers Frame All with camera and light guides on guide-only and mixed stages,
+guide visibility beyond the authored clip range, and dolly speed with an
+empty geometry range and a distant lens focus. It also checks that navigation
+reuses the matrix on a simple camera, folds legacy offsets with undo and redo,
+and preserves authored transforms on animated and multi-op cameras. Editing
+an animated offset keys the playhead and preserves surrounding samples,
+including keys inherited from a weaker layer. Portrait
+and scope framing preserve the free and scene camera projections, and a crop
+leaves an off-center light guide pickable at the same viewport coordinates.
+An off-axis scene camera orbits around the stage origin on entry even when
+geometry is away from the origin. Reset moves the active camera on an empty
+stage, preserves its optics and the free view, and supports undo.
+
 `relationship_opinions_api` covers complete relationship-spec removal, weaker
 fallback targets, exact metadata restoration, original edit targets, variant path
 mapping, locked layers and read-only proxies. The property inspector uses Clear
-for values, dependencies and opinions. MaterialX Default Value remains a distinct
+for values, dependencies and opinions. The MaterialX Default value action remains a distinct
 authoring operation because restoring a NodeDef default can write a value.
 
 Python opinion-removal commands now use `clear_*` names: `clear_opinions`,
@@ -1052,11 +1130,12 @@ read-only inspection does not need an embedded Python execution.
 
 ### Independent material containers across layers
 
-`material_container_layers` creates Preview Surface, MaterialX Standard Surface and
-OpenPBR materials in a different layer from the original `/Materials` definition.
-It checks that muting the original layer retains the new material and that undo
+`material_container_layers` creates Preview Surface, MaterialX Standard Surface,
+OpenPBR, and glTF PBR materials in a different layer from the original
+`/Materials` definition. It checks the stock shader defaults, that muting the original layer
+retains the new material, and that undo
 restores the exact previous container and metadata, including an existing `over`.
-`testmaterialcontainer` exercises the Material Browser creation signal, undo/redo,
+`testmaterialcontainer` exercises glTF PBR creation with its stock base color, undo/redo,
 layer mute/unmute and both browser and Outliner presentation in a disposable app.
 The external MCP controller independently checks the material's defining layer.
 
@@ -1065,7 +1144,9 @@ The external MCP controller independently checks the material's defining layer.
 `testmaterialcomposition` constructs a shared material path with a universal
 Preview Surface output in one layer and a MaterialX output in another, plus
 nested empty root-layer overs. It compares live mute/unmute transitions with
-independently rendered compositions, samples the browser and large preview,
+independently rendered fixtures that contain only the active sublayers. Each
+cold reference has its own runner phase. It samples the browser and large preview,
+expands all Material Editor property groups and verifies their lazy rows populate,
 checks that displayed property inputs belong to existing composed shader nodes,
 checks material removal/restoration, reloads a different document at the same
 material path, and records switching time and Qt event-loop gaps. Timings include
@@ -1181,6 +1262,13 @@ purposes, rendered/captured object paths, independent isolation masks and saved
 view state. An external MCP check verifies filtered geometry remains composed.
 Default-purpose geometry stays included by USD's native rendering controls.
 
+`testmaterialpurpose` switches Default, Preview and Full against three
+emissive materials. It checks live Storm pixels, inherited bindings,
+purpose-specific assignment, undo/redo and clearing only the chosen
+relationship. With `STAGEVIZ_TEST_HYDRA_RENDERER` and optionally
+`STAGEVIZ_TEST_PRMAN_XPU` set, it checks that each IPR switches those same
+bindings independently of the viewport.
+
 ### Material assignment to packaged face subsets
 
 `material_assignment_subsets_api` verifies that assigning a whole mesh overrides
@@ -1200,7 +1288,7 @@ selected subsets and a stronger edit layer over an unchanged source mesh binding
 `material_follow_selection_api` checks the Material Editor's Follow button,
 default-off state, direct-material selection, scrolling in all three browser
 views and synchronization when reopening. The packaged live test drives Select
-on a subset's material binding in the Property Tree and verifies editor selection
+on a subset's material binding in the Property Editor and verifies editor selection
 and visible scrolling with Follow enabled.
 Follow responds only to explicitly selected material prims. Selecting geometry,
 groups or subsets preserves the editor selection and never adds their bound
@@ -1220,6 +1308,15 @@ property swatches before/after a real numeric scrub, transient USD preservation,
 commit, undo/redo and reopening. `material_utils_api` exports the colliding names,
 checks the preserved material name, and resolves the imported material-interface
 connection with USD's value-producing-attribute API to verify the roundtrip color.
+
+`testtexturecolorspace.py` drives the Material Editor's texture color-space
+control for MaterialX color and scalar textures and USD Preview Surface.
+It checks edit-layer inheritance, USD shader defaults on unauthored inputs,
+undo/redo, and the saved USD opinions. It also checks that the texture preview
+updates in place when the same image is tagged Linear Rec.709, ACEScg, sRGB,
+or Raw, including after undo and redo.
+For USD Preview Surface, it also compares a linear EXR thumbnail in Auto, sRGB,
+and Raw modes.
 
 MaterialX viewport preparation presents fallback shading first, then enables
 bounded material batches with progress in the viewport. Batch size adapts to
@@ -1249,12 +1346,18 @@ draw-batch garbage collection. Retention is limited to 256 idle functions,
 64 MiB of accounted source/generated-code/native-resource bytes, and 120 seconds
 of idle time (expired entries are removed on cache activity or a render frame).
 Drivers do not necessarily report their full allocation size; the entry count is
-also bounded. Active leases are never evicted. Geometry, textures, programs and
-pipelines keep their ordinary Storm lifetimes. Native presentation uses the real
-backend driver; only the registry uses the forwarding cache. Opt-in performance
-logs distinguish `shader_cache.compile` from `shader_cache.reuse`.
+also bounded. Active leases are never evicted. On OpenGL, the registry can also
+reuse idle linked programs with matching stages. It retains up to 96 idle
+programs, 64 MiB of accounted program and referenced-function bytes, and 120
+seconds of idle time. Active programs have independent mutable GL state.
+Geometry, textures and pipelines keep their ordinary Storm lifetimes. Native
+presentation uses the real backend driver. Opt-in performance logs distinguish
+`shader_cache.compile` from `shader_cache.reuse`, and `shader_cache.program_link`
+from `shader_cache.program_reuse`.
 `shader_function_cache_api` checks binding/source identity, shared live leases,
 reuse after release, and count/byte/age eviction using the configured backend.
+On OpenGL it also checks reuse of a linked program, program lease isolation,
+and shader lifetime across program cache eviction.
 The focused embedded `testmaterialpreparation` suite also repeats visibility,
 isolation and activation changes, checking restored bindings and framebuffer
 colors after every cycle.
@@ -1270,7 +1373,9 @@ the previous completed render's shader functions are still retained, one batch o
 material groups can render in the same paint. This avoids extra queued paints
 on warm full activation. Readiness records contain identities only and do not
 pin resources or extend retention. Expensive passes, new networks and missing functions keep
-the yielding path. `material_handoff_api` repeats full mesh activation and checks
+the yielding path. MaterialX selection draws IDs when requested.
+`material_handoff_api` checks that selection presents an outline without a separate
+full-scene warmup. It also repeats full mesh activation and checks
 that intermediate frames contain only hidden geometry or the final material.
 Clipping-only camera notifications caused by changed scene bounds do not start
 the navigation debounce. The embedded preparation suite checks navigation state
@@ -1317,7 +1422,7 @@ Mesh conversion: `stageviz.convert_to_mesh_api` checks six implicit shapes, topo
 
 Live transform clipping: `stageviz.camera_preview_clipping_api` and `stageviz.gui.viewport_transform_clipping_api` cover temporary far-plane expansion, unchanged camera navigation, deferred bounds notifications, release cleanup and undo/redo. `testdragclipping.py` verifies real axis dragging beyond stale bounds, rendered visibility and restored USD state.
 
-Tools panel visibility: `stageviz.gui.viewer_tools_panel_api` covers both stacked pages, the migrated Playback preference and saved Tools visibility. `testtoolspanel.py` checks View > Tools across Select/Move/Rotate/Scale, selection changes, released viewport space and Qt screenshots.
+Tools panel visibility: `stageviz.gui.viewer_tools_panel_api` covers the timeline and manipulator pages, the migrated Playback preference and saved Tools visibility. `testtoolspanel.py` checks View > Tools across Select/Move/Rotate/Scale, selection changes, released viewport space and Qt screenshots. It also checks the Sample tool's fixed-width readout, full clipboard text, live view-transform updates, and return to Select with Esc.
 
 Spin-box keyboard focus belongs only to explicit double-click text editing. Numeric editor regressions check focus-free mouse scrubbing and arrow steps, application complexity shortcuts after release, manual-entry shortcut ownership, and undo/redo.
 
@@ -1368,9 +1473,11 @@ Export excludes it when read-only, and Stageviz adapters cannot shadow it.
 callbacks while repeatedly creating prims, undoing, redoing and clearing history
 through both command bindings and Qt menu actions that bypass those bindings.
 Worker callbacks yield and reacquire the GIL while holding the stage write lock,
-exercising command-stack signals that refresh the Layer Tree. The controller uses
-a bounded timeout and captures independent MCP state between phases; Qt snapshots
-and screenshots cover the live presentation.
+exercising command-stack signals that refresh the Layer Tree. Concurrent Python
+readers verify that `Session.stage()` and `Session.primsUpdate()` let the worker
+finish its callback. The controller uses a bounded timeout and captures
+independent MCP state between phases. Qt snapshots and screenshots cover the
+live presentation.
 
 On macOS, `stageviz.macos_document_types` compares the built bundle's Finder
 associations with a headless native USD discovery tool. Synthetic plugin metadata
@@ -1402,7 +1509,9 @@ cells [2] and [3] in the Property Editor, checks all sixteen authored elements,
 affine gizmo geometry during preview, and single-step undo/redo. It captures
 Qt snapshots and viewer screenshots in a disposable process.
 
-`property_matrix_summary_api` checks eight-decimal row summaries, signed zero,
+`property_refresh_layout_api` checks in-place updates to non-camera properties,
+the filter and scroll position, and restoration of expanded rows after an array
+changes size. `property_matrix_summary_api` checks eight-decimal row summaries, signed zero,
 fixed notation and preservation of authored precision.
 
 `viewer_multi_file_drop_api` drops ten synthetic USD assets through all four
@@ -1533,8 +1642,10 @@ selected nodes, zoom, scroll positions, splitter layout, and stage selection
 through first save, native format changes, typed conversion, and cross-directory
 Save As. `testmaterialsaves.py` checks textured shading without save-only render preparation.
 
-`testmaterialbrowserlayout.py` exercises a scrolled material library with both
-inspector and graph panels collapsed through ordinary resave, the viewer
+`testmaterialbrowserlayout.py` checks that the graph pane starts collapsed and
+reveals on the browser's drag-start signal while preserving selection. It
+exercises a scrolled material library with both inspector and graph panels
+collapsed through ordinary resave, the viewer
 modal Save As action using a Qt file dialog, and editor reopening. Native
 `material_follow_selection_api` also checks collapsed panes and scroll retention
 on reshow while retaining Follow behavior for selection changes made while hidden.
@@ -1555,9 +1666,9 @@ GUI fixture covers both nested and root-level creation of Plane, Sphere, Cube
 and populated Mesh prims, including undo/redo and per-frame material preparation.
 
 Root-level material retention is covered by `stageviz.root_prim_editing_order`
-and `testmaterialrootupdates.py`: delete, duplicate, instance and reorder with
-undo/redo, implicit and explicit root ordering, plus frame-by-frame checks that
-unrelated MaterialX surfaces stay shaded without renewed preparation. The same
+and `testmaterialrootupdates.py`: delete, duplicate, instance, reorder and rename
+with undo/redo and implicit and explicit ordering. Frame-by-frame checks verify
+that MaterialX surfaces stay shaded during root edits and nested renames. The same
 embedded test changes the stage up axis and checks authored metadata, camera
 orientation, shading and undo/redo. `material_handoff_api` also checks the first
 frame after each axis change and a material rebind queued with an axis change.
